@@ -55,6 +55,12 @@ const UNREACHABLE_STATUSES: ReadonlySet<WorkerStatus> = new Set<WorkerStatus>([
 
 export type RoutingMode = "team" | "solo";
 
+export class WriteConflictError extends Error {
+	constructor(readonly owners: string, readonly token: string) {
+		super(`Write scope overlaps ${owners}. Narrow the scope, defer until settlement, or explicitly override with writeScopeOverride=${token}.`);
+	}
+}
+
 export interface DelegateTaskRequest extends TaskBrief {
 	model?: string;
 	orchestratorModel?: string;
@@ -75,7 +81,7 @@ export interface DelegateTaskRequest extends TaskBrief {
 	writeScopeOverride?: string;
 }
 
-function validateBrief(brief: TaskBrief): void {
+export function validateBrief(brief: TaskBrief): void {
 	const { title, goal, profileName, cwd, pathScope, skills, expectedOutput, contextHints, acceptanceCriteria, requiredChecks } = brief;
 	const lists = [pathScope?.roots, skills, contextHints, acceptanceCriteria, requiredChecks];
 	if (lists.some(list => list && (!Array.isArray(list) || list.length > 128))) throw new Error("Use at most 128 entries per brief list.");
@@ -291,6 +297,10 @@ export class TeamManager {
 		return this.registry.snapshot();
 	}
 
+	listWriteOwners(): WriteOwner[] {
+		return Array.from(this.writers.values(), ({ workerId, taskId, roots }) => ({ workerId, taskId, roots: [...roots] }));
+	}
+
 	private currentWriters() {
 		// Keep original roots reserved, but bind approvals to the current physical targets.
 		return Array.from(this.writers.values(), owner => {
@@ -314,7 +324,7 @@ export class TeamManager {
 			const token = createHash("sha256").update(JSON.stringify(key)).digest("hex");
 			if (override !== token) {
 				const owners = conflicts.map(c => `${c.workerId}/${c.taskId} ${JSON.stringify(c.roots)}`).join(", ");
-				throw new Error(`Write scope overlaps ${owners}. Narrow the scope, defer until settlement, or explicitly override with writeScopeOverride=${token}.`);
+				throw new WriteConflictError(owners, token);
 			}
 		}
 		const owner = {

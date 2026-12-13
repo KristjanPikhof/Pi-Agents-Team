@@ -12,6 +12,7 @@ import type { AssistantChunk, WorkerActivityEvent, WorkerConsoleEvent } from "..
 import { extractFinalAnswer, parseFinalAnswerSummaryFields } from "../runtime/final-answer.js";
 import { type PersistedTeamState, type WorkerRuntimeState, type WorkerStatus } from "../types.js";
 import { aggregateWorkerUsage, hasWorkerUsage } from "../usage.js";
+import { TaskComposer } from "./task-composer.js";
 import { copyToClipboard } from "../util/clipboard.js";
 import { buildCopyPayload } from "./copy-payload.js";
 import { buildRosterSections, buildTeamDashboardText, type WorkerAttentionGroup } from "./dashboard.js";
@@ -1086,7 +1087,8 @@ interface OverlayTeamManager {
 	pruneTerminalWorkers?(): Promise<unknown[]>;
 	delegateTask?(request: DelegateTaskRequest): Promise<unknown>;
 	routingMode?: "team" | "solo";
-	config?: { profiles: Array<{ name: string }> };
+	config?: Pick<TeamManager["config"], "profiles">;
+	listWriteOwners?: TeamManager["listWriteOwners"];
 	displayCost?: boolean;
 }
 
@@ -1137,6 +1139,7 @@ export function createTeamDashboardOverlayComponent(
 		helpExpanded: false,
 		costScroll: 0,
 	};
+	let composer: TaskComposer | undefined;
 	let statusMessage: string | undefined;
 	let statusExpires = 0;
 	let lastRenderMetrics: RenderMetrics = { listPageSize: 8, bodyPageSize: 10 };
@@ -1193,6 +1196,7 @@ export function createTeamDashboardOverlayComponent(
 	const dispose = () => {
 		if (disposed) return;
 		disposed = true;
+		composer = undefined;
 		updateConsoleAnimation(false);
 		offChunk?.();
 		offActivity?.();
@@ -1303,17 +1307,17 @@ export function createTeamDashboardOverlayComponent(
 			setStatus("Team routing off. Run /team-enable on to delegate.");
 			return;
 		}
-		const profile = currentWorker()?.profileName ?? teamManager.config?.profiles[0]?.name;
-		if (!profile) {
-			setStatus("No profile available for new task");
-			return;
-		}
-		const newTaskLabel = `New task (${profile}): `;
-		const newTaskInput = new LabeledInput(newTaskLabel);
-		newTaskInput.focused = true;
-		newTaskInput.onSubmit = () => { void submitModal(); };
-		newTaskInput.onEscape = () => { state.modal = undefined; setStatus("(cancelled)"); };
-		state.modal = { kind: "new_task", label: newTaskLabel, workerId: currentWorker()?.workerId, input: newTaskInput };
+		const roles = teamManager.config?.profiles;
+		if (!roles?.length) return setStatus("No profile available for new task");
+		updateConsoleAnimation(false);
+		composer = new TaskComposer(roles, currentWorker()?.profileName, options.cwd ?? process.cwd(), async request => {
+			if (teamManager.routingMode === "solo") throw new Error("Team routing off. Run /team-enable on to delegate.");
+			await teamManager.delegateTask!({ ...request, ...options.launchDefaults?.() });
+			if (disposed) return;
+			composer = undefined;
+			setStatus(`Created ${request.profileName} agent.`);
+			refreshSnapshot();
+		}, () => { composer = undefined; setStatus("(cancelled)"); });
 	};
 
 	const submitModal = async () => {
@@ -1332,28 +1336,6 @@ export function createTeamDashboardOverlayComponent(
 			} else if (modal.kind === "message" && modal.workerId) {
 				const result = await teamManager.messageWorker?.(modal.workerId, trimmed, "auto");
 				setStatus(result ? formatAgentMessageResult(result) : `Messaged agent ${modal.workerId}.`);
-			} else if (modal.kind === "new_task") {
-				if (teamManager.routingMode === "solo") {
-					setStatus("Team routing off. Run /team-enable on to delegate.");
-					return;
-				}
-				const profile = currentWorker()?.profileName ?? teamManager.config?.profiles[0]?.name;
-				if (!profile) {
-					setStatus("No profile available");
-					return;
-				}
-				// Always delegate fresh: forwarding reuseWorkerId silently from the
-				// selected worker would reset its <final_answer>/summary on submit,
-				// which is surprising when the operator just had it open to read.
-				await teamManager.delegateTask?.({
-					...options.launchDefaults?.(),
-					title: trimmed.slice(0, 60),
-					goal: trimmed,
-					profileName: profile,
-					cwd: options.cwd ?? process.cwd(),
-				});
-				setStatus(`Created ${profile} agent.`);
-				refreshSnapshot();
 			}
 		} catch (error) {
 			setStatus(`Action failed: ${error instanceof Error ? error.message : String(error)}`, 4000);
@@ -1533,6 +1515,7 @@ export function createTeamDashboardOverlayComponent(
 			const cap = Math.min(width, Math.max(1, tui.terminal.columns));
 			const innerWidth = Math.max(1, cap - 4); // outer frame: │ + space + content + space + │
 			const totalRows = computeOverlayRows(tui.terminal.rows);
+			if (composer) return composer.render(cap, totalRows, teamManager.listWriteOwners?.() ?? [], currentPalette);
 			const routingMode = teamManager.routingMode ?? "team";
 			const status = activeStatus();
 
@@ -1574,7 +1557,7 @@ export function createTeamDashboardOverlayComponent(
 
 			const footerLines: string[] = [];
 			if (state.modal) {
-				const inputLines = state.modal.input.render(innerWidth);
+				const inputLines = [...state.modal.input.render(innerWidth)];
 				const hint = dim("  (enter submit · esc cancel)");
 				if (inputLines.length > 0) {
 					const lastIndex = inputLines.length - 1;
@@ -1591,7 +1574,7 @@ export function createTeamDashboardOverlayComponent(
 				`[s]teer  [r]${rLabel}  [?]help  [q]uit`,
 				`[r]${rLabel}  [?]help  [q]uit`,
 			]));
-			if (status) footerLines.push(accent(`» ${status}`));
+			if (status) footerLines.push(accent(`» ${sanitizeTerminalText(status).replace(/\n/g, " ")}`));
 
 			// Reserve rows: top frame (1) + header lines + blank + body + blank + footer + bottom frame (1).
 			const overhead = 1 + headerLines.length + 1 + 1 + footerLines.length + 1;
@@ -1616,6 +1599,13 @@ export function createTeamDashboardOverlayComponent(
 			dispose();
 		},
 		handleInput(data: string) {
+			if (disposed) return;
+			if (composer) {
+				const pending = composer.handleInput(data);
+				pending?.then(() => { if (!disposed) requestRender(); });
+				requestRender();
+				return;
+			}
 			if (handleModalInput(data)) {
 				requestRender();
 				return;

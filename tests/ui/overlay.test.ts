@@ -5,6 +5,8 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { createDefaultTeamState, DEFAULT_TEAM_CONFIG } from "../../src/config";
 import { CompactPersistenceJournal } from "../../src/control-plane/persistence";
 import { TeamManager } from "../../src/control-plane/team-manager";
+import { WorkerManager } from "../../src/runtime/worker-manager";
+import { MockWorkerHandle, MockWorkerTransport } from "../runtime/test-helpers";
 import {
 	buildTabBar,
 	createTeamDashboardOverlayComponent,
@@ -1528,11 +1530,89 @@ test("new task modal calls delegateTask fresh (never reuses the selected worker)
 	assert.ok(lines.some((line) => line.includes("New task (reviewer):")));
 	for (const ch of "ship the doc") component.handleInput(ch);
 	component.handleInput("\r");
+	assert.equal(calls.delegates.length, 0);
+	component.handleInput("y");
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(calls.delegates.length, 1);
 	assert.equal(calls.delegates[0]!.profileName, "reviewer");
 	assert.equal(calls.delegates[0]!.goal, "ship the doc");
 	assert.equal(calls.delegates[0]!.reuseWorkerId, undefined, "expected fresh delegate, not silent reuse");
+});
+
+test("compose fixer work with live owners, retain rejected input and require explicit override", async t => {
+	const transports: MockWorkerTransport[] = [];
+	const runtime = new WorkerManager(() => {
+		const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+		transports.push(transport);
+		return new MockWorkerHandle(transport);
+	});
+	const team = new TeamManager({ workerManager: runtime });
+	t.after(() => team.dispose());
+	await team.delegateTask({ title: "First", goal: "Edit", cwd: process.cwd(), profileName: "fixer",
+		pathScope: { roots: ["src"], allowWrite: true, allowReadOutsideRoots: false } });
+	const tui = { terminal: { rows: 24, columns: 140 }, requestRender() {} };
+	const component = createTeamDashboardOverlayComponent(tui, team, team.snapshot(), () => {}, {
+		launchDefaults: () => ({ projectTrusted: false, projectTrustRoot: process.cwd(), orchestratorModel: "demo/model" }),
+	});
+	t.after(() => component.dispose());
+	const send = (keys: string) => { for (const key of keys) component.handleInput(key); };
+	const tick = () => new Promise(resolve => setImmediate(resolve));
+	send("n界 fix\r");
+	assert.match(renderPlain(component, 100).join("\n"), /explicit writable root/);
+	send("\tsrc/ui\x0etests/ui\tWorks\tnpm test\tKeep API\r");
+	for (const width of [32, 140]) {
+		const frame = component.render(width);
+		assert.ok(frame.every(line => visibleWidth(line) <= width));
+		assert.ok(frame.length <= 21);
+		assert.match(plainLines(frame).join("\n"), /Owner w1\/t1/);
+	}
+	send("yy");
+	await tick();
+	assert.match(renderPlain(component, 100).join("\n"), /Overlap: w1\/t1[\s\S]*n\]arrow.*d\]efer.*o\]verride/);
+	send("n");
+	assert.match(renderPlain(component, 100).join("\n"), /界 fix[\s\S]*> Root[\s\S]*npm test/);
+	send("\ry");
+	await tick();
+	send("d");
+	assert.match(renderPlain(component, 100).join("\n"), /Deferred/);
+	send("y");
+	await tick();
+	send("o");
+	assert.equal(transports.length, 1);
+	assert.match(renderPlain(component, 100).join("\n"), /Override overlap/);
+	send("yy");
+	await tick();
+	assert.equal(transports.length, 2);
+	const worker = team.listWorkers().find(w => w.workerId !== "w1")!;
+	assert.equal(worker.profileName, "fixer");
+	assert.equal(worker.currentTask?.pathScope?.allowWrite, true);
+	assert.equal(worker.currentTask?.pathScope?.roots.length, 2);
+	assert.deepEqual(worker.currentTask?.requiredChecks, ["npm test"]);
+	assert.deepEqual(worker.currentTask?.acceptanceCriteria, ["Works"]);
+	assert.deepEqual(worker.currentTask?.contextHints, ["Keep API"]);
+	assert.equal(runtime.getLaunchSnapshot(worker.workerId)?.projectTrust, "no-approve");
+	assert.equal(runtime.getLaunchSnapshot(worker.workerId)?.model, "demo/model");
+});
+
+test("composer cycles configured roles, rejects hostile paste and respects solo, cancel and disposal", async () => {
+	const { component, manager, calls } = makeComponent({ state: makeState(0), rows: 12, cols: 32 });
+	component.handleInput("n");
+	component.handleInput("\x12");
+	assert.match(renderPlain(component, 32).join("\n"), /fixer/);
+	component.handleInput("\x1b[200~\x1b]52;bad\x07");
+	component.handleInput("\r");
+	component.handleInput("\x1b[201~");
+	assert.doesNotMatch(component.render(32).join(""), /52;bad/);
+	component.handleInput("\x1b");
+	for (const key of "nRead\r") component.handleInput(key);
+	Object.assign(manager, { routingMode: "solo" });
+	component.handleInput("y");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.match(renderPlain(component, 32).join("\n"), /Team routing off[\s\S]*Read/);
+	Object.assign(manager, { routingMode: "team" });
+	component.dispose();
+	component.handleInput("y");
+	assert.equal(calls.delegates.length, 0);
 });
 
 test("dispose unsubscribes the assistant-chunk listener (and is idempotent)", () => {
