@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildWorkerProcessArgs, resolveWorkerSpawnImplementation, selectWorkerSpawn, spawnWorkerProcess, terminateWindowsWorkerTree } from "../../src/runtime/worker-process";
+import { acquireWindowsWorkerJob, WINDOWS_JOB_SETUP_MS } from "../../src/runtime/windows-worker-job";
 import { DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS, WorkerManager } from "../../src/runtime/worker-manager";
 import { RpcClient } from "../../src/runtime/rpc-client";
 import { buildPiVersionArgs, HOST_PI_VERSION, probeWorkerPiVersion, type ProbeWorkerPiVersion } from "../../src/runtime/pi-version";
@@ -473,6 +474,41 @@ for (const resistant of [false, true]) {
 		assert.equal(output.includes("cleanup-complete"), !resistant);
 		// Only the descendant holds this pipe after the wrapper exits.
 		assert.equal(handle.transport.stdout.readableEnded, true);
+	});
+}
+
+if (process.platform === "win32") {
+	test("Windows rejects a newer root under a stale PID without terminating it", { timeout: 8000 }, async (t) => {
+		const handle = spawnWorkerProcess({ cwd: process.cwd(), command: process.execPath,
+			baseArgs: ["-e", "process.stdin.resume(); console.log('ready');"] });
+		t.after(() => handle.dispose("SIGTERM"));
+		await once(handle.transport.stdout, "data");
+		const start = performance.now();
+		assert.equal(await acquireWindowsWorkerJob(handle.pid!, 0), undefined);
+		assert.ok(performance.now() - start < WINDOWS_JOB_SETUP_MS + 500);
+		assert.equal(process.kill(handle.pid!, 0), true);
+	});
+
+	test("Windows captures grandchildren created during job setup before wrapper EOF", { timeout: 12_000 }, async () => {
+		const child = `
+			process.stdin.once('data', () => setTimeout(() => {
+				require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { stdio: ['ignore', 'inherit', 'inherit'] });
+				console.log('spawned');
+			}, 100));
+			console.log('ready');`;
+		const wrapper = `
+			const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: ['pipe', 'inherit', 'inherit'] });
+			process.stdin.on('data', data => child.stdin.write(data));
+			process.stdin.on('end', () => { console.log('eof'); process.exit(0); });`;
+		const handle = spawnWorkerProcess({ cwd: process.cwd(), command: process.execPath, baseArgs: ["-e", wrapper] });
+		let output = "";
+		handle.transport.stdout.on("data", chunk => { output += chunk; });
+		await once(handle.transport.stdout, "data");
+		const ended = once(handle.transport.stdout, "end", { signal: AbortSignal.timeout(DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS + 500) });
+		handle.transport.stdin.write("spawn");
+		assert.equal((await handle.dispose()).code, 0);
+		await ended;
+		assert.match(output, /ready\s+spawned\s+eof/);
 	});
 }
 

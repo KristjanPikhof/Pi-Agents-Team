@@ -175,6 +175,7 @@ class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandl
 	private readonly exitPromise: Promise<ExitInfo>;
 	private disposePromise?: Promise<ExitInfo>;
 	private exited = false;
+	private readonly spawnedBy = Date.now();
 
 	constructor(
 		readonly transport: WorkerTransport,
@@ -242,7 +243,7 @@ class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandl
 	private async disposeProcess(signal?: NodeJS.Signals): Promise<ExitInfo> {
 		if (this.platform === "win32") {
 			if (this.exited) return this.exitPromise;
-			const finishJob = !signal && this.pid ? await acquireWindowsWorkerJob(this.pid) : undefined;
+			const finishJob = !signal && this.pid ? await acquireWindowsWorkerJob(this.pid, this.spawnedBy) : undefined;
 			if (finishJob) {
 				// Never act on a job acquired after the original root disappeared.
 				if (this.exited) {

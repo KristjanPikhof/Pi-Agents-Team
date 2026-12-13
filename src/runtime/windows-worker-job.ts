@@ -22,20 +22,26 @@ public static class WorkerJob {
 '@
 $job = [WorkerJob]::CreateJobObject([IntPtr]::Zero, $null)
 $root = [Diagnostics.Process]::GetProcessById([int]$env:PI_WORKER_JOB_PID)
-if (![WorkerJob]::AssignProcessToJobObject($job, $root.Handle)) { exit 1 }
+$rootHandle = $root.Handle
+$spawnedBy = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$env:PI_WORKER_SPAWNED_BY + 1)
+if ($root.HasExited -or $root.StartTime.ToUniversalTime() -gt $spawnedBy.UtcDateTime) { exit 1 }
+if (![WorkerJob]::AssignProcessToJobObject($job, $rootHandle)) { exit 1 }
 $tree = @{}
 $tree[$root.Id] = $root
-$snapshotStart = [DateTime]::UtcNow
-$rows = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId
 do {
+    # Assignment is not retroactive. Refresh after every growing pass to catch
+    # descendants born between enumeration and assignment of their parent.
     $before = $tree.Count
+    $snapshotStart = [DateTime]::UtcNow
+    $rows = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId
     foreach ($row in $rows) {
         $id = [int]$row.ProcessId
         $parent = $tree[[int]$row.ParentProcessId]
         if (!$parent -or $tree.ContainsKey($id)) { continue }
-        try { $child = [Diagnostics.Process]::GetProcessById($id) } catch [ArgumentException] { continue }
+        if ($parent.HasExited) { exit 1 }
+        $child = [Diagnostics.Process]::GetProcessById($id)
         $handle = $child.Handle
-        if ($child.StartTime -lt $parent.StartTime) { continue }
+        if ($child.HasExited -or $child.StartTime -lt $parent.StartTime) { exit 1 }
         $member = $false
         if (![WorkerJob]::IsProcessInJob($handle, $job, [ref]$member)) { exit 1 }
         if (!$member) {
@@ -44,18 +50,21 @@ do {
         }
         $tree[$id] = $child
     }
+    foreach ($owned in $tree.Values) {
+        if ($owned.HasExited) { exit 1 }
+    }
 } while ($tree.Count -gt $before)
 [Console]::WriteLine('ready')
 if ([Console]::ReadLine() -eq 'stop' -and [WorkerJob]::TerminateJobObject($job, 1)) { exit 0 }
 exit 1`;
 
 /** No EOF until the helper confirms ownership. On setup failure the caller can still use taskkill on the live root. */
-export async function acquireWindowsWorkerJob(pid: number): Promise<((terminate: boolean) => Promise<boolean>) | undefined> {
+export async function acquireWindowsWorkerJob(pid: number, spawnedBy: number): Promise<((terminate: boolean) => Promise<boolean>) | undefined> {
 	const root = process.env.SystemRoot;
 	if (!root) return undefined;
 	const helper = spawn(join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
 		"-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
-	], { env: { ...process.env, PI_WORKER_JOB_PID: String(pid) }, windowsHide: true });
+	], { env: { ...process.env, PI_WORKER_JOB_PID: String(pid), PI_WORKER_SPAWNED_BY: String(spawnedBy) }, windowsHide: true });
 	const ready = createDeferred<boolean>();
 	const stopped = createDeferred<boolean>();
 	const failed = () => { ready.resolve(false); stopped.resolve(false); };
