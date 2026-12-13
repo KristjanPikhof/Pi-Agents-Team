@@ -98,7 +98,7 @@ Each role uses short, machine-friendly fields:
 
 Canonical file-list labels are `read_files` and `changed_files`. The summary parser still accepts legacy aliases such as `files_read`, `files_changed`, and display labels like `Read files`, but new prompts and examples should use the canonical labels.
 
-Group each one-line `relay_question:` with its own `assumption:`, optional `urgency:` (`low`, `medium`, `high`) and optional `choices:` bullet list. Send up to three decisions together. An assumption is not approval: ask the user if the decision exceeds the orchestrator's authority. Never reply with a default on the user's behalf.
+Group each one-line `relay_question:` with its own `assumption:`, optional `urgency:` (`low`, `medium`, `high`) and optional `choices:` bullet list. Send up to three decisions together. An assumption is not approval: ask the user if the decision exceeds the orchestrator's authority. Never reply with a default on the user's behalf. The worker receives the matched question, assumption, urgency and choices as quoted JSON context. Only the separate `Answer:` section conveys the orchestrator's decision.
 
 ### Placeholder relays are filtered
 

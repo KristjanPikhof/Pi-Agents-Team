@@ -377,6 +377,31 @@ test("duplicate-only relay replays do not replace unrelated pending decisions", 
 	assert.equal((await waiting).reason, "timeout");
 });
 
+for (const delivery of ["steer", "follow_up", "prompt"] as const) {
+	test(`${delivery} quotes only the matched decision metadata before the explicit answer`, async () => {
+		const { team, workerId, transport, pending } = await openRelayPair();
+		transport.completePrompt([
+			"relay_question: Allow writes?", "assumption: write to staging", "urgency: low", "choices:", "- staging", "- cancel",
+			"relay_question: Allow writes?", "assumption: use \"scratch\" only", "urgency: high", "choices:", "- scratch", "- wait",
+		].join("\n"));
+		await waitForMicrotasks();
+		if (delivery === "prompt") await settleTransport(transport);
+		const [first, second] = pending();
+		assert.ok(first && second);
+		assert.notEqual(first.relayId, second.relayId);
+		const result = await team.messageWorker(workerId, "Wait for review.", delivery === "prompt" ? "auto" : delivery, second.relayId);
+		assert.equal(result.delivery, delivery);
+		const wire = transport.commands.findLast(command => command.type === delivery)!.message!;
+		const [context, answer] = wire.split("\nAnswer:\n");
+		assert.equal(answer, "Wait for review.");
+		assert.ok(context?.includes(second.relayId));
+		assert.deepEqual(JSON.parse(context.slice(context.indexOf("{"))), {
+			question: "Allow writes?", assumption: 'use "scratch" only', urgency: "high", choices: ["scratch", "wait"],
+		});
+		assert.deepEqual(pending(), [first]);
+	});
+}
+
 test("conflicting concurrent replies reserve the decision before RPC", async () => {
 	const { team, workerId, transport, pending, a, b } = await openRelayPair();
 	const [first, second] = await Promise.allSettled([
