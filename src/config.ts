@@ -114,6 +114,7 @@ export const TeamProjectConfigSchema = Type.Object({
 	routingMode: Type.Optional(Type.Union([Type.Literal("team"), Type.Literal("solo")])),
 	workerAccess: Type.Optional(TeamProjectWorkerAccessSchema),
 	display: Type.Optional(TeamProjectDisplaySchema),
+	nativeUsage: Type.Optional(Type.Boolean()),
 	roles: Type.Optional(Type.Record(Type.String(), ProjectRoleConfigSchema)),
 }, { additionalProperties: false });
 

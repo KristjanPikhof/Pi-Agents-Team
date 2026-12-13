@@ -18,6 +18,10 @@ beforeEach(() => {
 });
 
 import extension from "../../extensions/pi-agent-team/index";
+import { TeamManager } from "../../src/control-plane/team-manager";
+import { WorkerManager } from "../../src/runtime/worker-manager";
+import { MockWorkerHandle, MockWorkerTransport, waitForMicrotasks } from "../runtime/test-helpers";
+import { responseIdentity, type WorkerCharge } from "../../src/runtime/event-normalizer";
 import { createDefaultTeamState, DEFAULT_TEAM_CONFIG } from "../../src/config";
 import {
 	TEAM_PROFILE_NAMES,
@@ -62,7 +66,7 @@ function withGlobalConfigPath<T>(path: string, run: () => T): T {
 	}
 }
 
-function createExtensionHarness(notifications: Array<{ message: string; level?: string }> = []) {
+function createExtensionHarness(notifications: Array<{ message: string; level?: string }> = [], appendUsage?: (record: unknown) => void) {
 	const tools: RegisteredTool[] = [];
 	const handlers = new Map<string, (...args: any[]) => Promise<unknown> | unknown>();
 
@@ -75,6 +79,7 @@ function createExtensionHarness(notifications: Array<{ message: string; level?: 
 			handlers.set(event, handler);
 		},
 		appendEntry() {},
+		appendUsage,
 		sendMessage() {},
 	} as any);
 
@@ -130,6 +135,95 @@ function buildConfig(
 		},
 	};
 }
+
+test("native reporting stays off by default, when hidden, and on hosts without appendUsage", async t => {
+	const subscribe = t.mock.method(TeamManager.prototype, "onWorkerCharge");
+	for (const mode of ["default", "hidden", "unsupported"]) {
+		const root = mkdtempSync(join(tmpdir(), "pi-team-native-"));
+		writeProjectConfig(root, buildConfig({}, mode === "default" ? {} : { nativeUsage: true, display: { cost: mode !== "hidden" } }));
+		const { handlers, notifications } = createExtensionHarness([], mode === "unsupported" ? undefined : () => assert.fail());
+		const ctx = createSessionContext(root, notifications);
+		ctx.sessionManager.getSessionId = () => "host";
+		await handlers.get("session_start")?.({ reason: "startup" }, ctx);
+		assert.equal(notifications.some(n => /Native worker usage unsupported/.test(n.message)), mode === "unsupported");
+		await handlers.get("session_shutdown")?.({}, ctx);
+	}
+	assert.equal(subscribe.mock.callCount(), 0);
+});
+
+test("worker RPC to Pi appends once; settlement, active ping and prune retain the independent team total", async t => {
+	const root = mkdtempSync(join(tmpdir(), "pi-team-native-"));
+	writeProjectConfig(root, buildConfig({}, { nativeUsage: true }));
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+	t.mock.method(TeamManager.prototype, "onWorkerCharge", team.onWorkerCharge.bind(team));
+	const append = t.mock.fn();
+	const { handlers, notifications } = createExtensionHarness([], append);
+	const ctx = createSessionContext(root, notifications);
+	ctx.sessionManager.getSessionId = () => "host";
+	await handlers.get("session_start")?.({ reason: "startup" }, ctx);
+	try {
+		await team.delegateTask({ title: "test", goal: "test", profileName: "reviewer", cwd: root });
+		const entry = { type: "usage", id: "e", provider: "p", model: "m", kind: "cache_warm",
+			usage: { input: 0, output: 0, cacheRead: 1, cacheWrite: 0, totalTokens: 1,
+				cost: { input: 0, output: 0, cacheRead: 0.000123, cacheWrite: 0, total: 0.000123 } } };
+		transport.writeEvent({ type: "entry_appended", entry });
+		transport.completePrompt();
+		transport.writeEvent({ type: "agent_settled" });
+		transport.writeEvent({ type: "entry_appended", entry });
+		await waitForMicrotasks();
+		await team.pingWorkers({ mode: "active" });
+		assert.equal(team.aggregateUsage().costUsd, 0.01);
+		assert.equal((await team.pruneTerminalWorkers()).length, 1);
+		assert.equal(team.aggregateUsage().costUsd, 0.01);
+		assert.equal(append.mock.callCount(), 1);
+	} finally {
+		await team.dispose();
+		await handlers.get("session_shutdown")?.({}, ctx);
+	}
+});
+
+test("Pi totals accept one precise worker record, not host charges, sibling replays or stale callbacks", async t => {
+	const root = mkdtempSync(join(tmpdir(), "pi-team-native-"));
+	writeProjectConfig(root, buildConfig({}, { nativeUsage: true }));
+	const listeners: Array<(charge: WorkerCharge) => void> = [];
+	t.mock.method(TeamManager.prototype, "onWorkerCharge", (listener: (charge: WorkerCharge) => void) => {
+		listeners.push(listener);
+		return () => {};
+	});
+	const entries: unknown[] = [{ type: "message", message: { role: "assistant", provider: "p", responseId: "host" } }];
+	let fail = false;
+	const { handlers, notifications } = createExtensionHarness([], record => {
+		entries.push({ type: "usage", ...record as object });
+		if (fail) throw new Error("uncertain append");
+	});
+	const ctx = createSessionContext(root, notifications);
+	ctx.sessionManager = { getSessionId: () => "host", getBranch: () => [], getEntries: () => entries };
+	const usage = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.000123456789, totalFromProvider: true } };
+	const charge = { provider: "p", model: "response", identity: responseIdentity("p", "worker"), usage };
+	await handlers.get("session_start")?.({ reason: "startup" }, ctx);
+	assert.ok(notifications.some(n => /partial.*agents-only/.test(n.message)));
+	listeners[0]!({ ...charge, identity: responseIdentity("p", "host") });
+	listeners[0]!(charge);
+	listeners[0]!(charge);
+	assert.deepEqual(entries.slice(1), [{ type: "usage", kind: "pi-agents-team", provider: "p", model: "response", usage, note: `worker:${charge.identity}` }]);
+	const reload = handlers.get("session_start")?.({ reason: "reload" }, ctx);
+	listeners[0]!({ ...charge, identity: "during-reload" });
+	await reload;
+	listeners[0]!({ ...charge, identity: "stale" });
+	listeners[1]!(charge);
+	await handlers.get("session_tree")?.({ oldLeafId: "old" }, ctx);
+	listeners[1]!({ ...charge, identity: "old-branch" });
+	listeners[2]!(charge);
+	assert.equal(entries.length, 2);
+	fail = true;
+	listeners[2]!({ ...charge, identity: "new" });
+	listeners[2]!({ ...charge, identity: "new" });
+	assert.equal(entries.length, 3);
+	assert.ok(notifications.some(n => /paused/.test(n.message)));
+	await handlers.get("session_shutdown")?.({}, ctx);
+});
 
 function makeWorkerState() {
 	const state = createDefaultTeamState(DEFAULT_TEAM_CONFIG, 1);

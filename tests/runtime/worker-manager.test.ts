@@ -836,6 +836,23 @@ test("attributable charges survive retries and reuse without replay from mixed s
 	} finally { await manager.dispose(); }
 });
 
+test("native reporting fails closed at capacity without evicting old charges or stopping team accounting", async () => {
+	const transport = new MockWorkerTransport();
+	const manager = await launchRuntimeTestWorker("capacity", transport);
+	let reports = 0;
+	manager.onWorkerCharge(() => reports++);
+	const entry = { type: "usage", kind: "cache_warm", provider: "p", model: "m",
+		usage: { input: 0, output: 0, cacheRead: 1, cacheWrite: 0, totalTokens: 1,
+			cost: { input: 0, output: 0, cacheRead: 0.001, cacheWrite: 0, total: 0.001 } } };
+	try {
+		for (let i = 0; i <= 4096; i++) transport.writeEvent({ type: "entry_appended", entry: { ...entry, id: String(i) } });
+		transport.writeEvent({ type: "entry_appended", entry: { ...entry, id: "0" } });
+		await waitForMicrotasks();
+		assert.equal(reports, 4096);
+		assert.equal(manager.getWorker("capacity")?.state.usage.costUsd, 0.01);
+	} finally { await manager.dispose(); }
+});
+
 test("late usage during a pending settlement refresh forces a trailing read; reuse invalidates old replies", async () => {
 	const transport = new MockWorkerTransport({ hangCommands: ["get_session_stats"] });
 	const manager = await launchRuntimeTestWorker("race", transport);

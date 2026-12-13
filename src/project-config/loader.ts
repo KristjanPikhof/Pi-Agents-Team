@@ -1033,6 +1033,7 @@ export function loadActiveTeamConfig(options: LoadActiveTeamConfigOptions = { cw
 		delegationEnabled: true,
 		persistedRoutingMode,
 		displayCost,
+		nativeUsage: winningLayer.parsed.nativeUsage === true,
 		thinkingLevelWarnings,
 	};
 }

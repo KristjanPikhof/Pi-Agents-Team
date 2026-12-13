@@ -25,7 +25,7 @@ import { buildTeamStatusLine, buildTeamWidgetLines, getTeamStatusTip, hasAnimate
 import { formatRelayToast, formatWorkerLabel, formatWorkerStartedToast, formatWorkerTerminalToast, formatWorkersStartedToast, formatWorkersTerminalToast } from "../../src/ui/display-grammar.js";
 import { formatAgentMessageResult, formatAgentResultNotReady, formatDelegateTaskResult, formatWaitForAgentsResult, formatWorkerCompact, formatWorkers, type WaitForAgentsFormatInput } from "../../src/ui/tool-formatters.js";
 import { renderAgentToolCallTitle } from "../../src/ui/tool-renderers.js";
-import type { NormalizedWorkerEvent } from "../../src/runtime/event-normalizer.js";
+import { responseIdentity, type NormalizedWorkerEvent } from "../../src/runtime/event-normalizer.js";
 import type { WorkerPiVersionMismatchEvent } from "../../src/runtime/worker-manager.js";
 import { THINKING_LEVELS, type LoadedTeamProjectConfig, type PersistedTeamState, type TeamConfig, type TeamPersistenceRecord, type ThinkingLevel, type ThinkingLevelConfigWarning, type WorkerRuntimeState } from "../../src/types.js";
 
@@ -832,9 +832,48 @@ export default function (pi: ExtensionAPI): void {
 		if (!attemptBoundedPersistenceFlush()) warnPersistenceFailure(PERSISTENCE_FLUSH_WARNING);
 	}
 
+	function attachNativeUsage(manager: TeamManager): () => void {
+		const ctx = activeContext;
+		if (!ctx || !isTeamActive(activeProjectConfig) || !activeProjectConfig.nativeUsage || !activeProjectConfig.displayCost) {
+			return () => {};
+		}
+		const session = ctx.sessionManager;
+		const sessionId = session.getSessionId?.();
+		if (typeof pi.appendUsage !== "function" || !sessionId || typeof session.getEntries !== "function") {
+			if (ctx.hasUI) ctx.ui.notify("Native worker usage unsupported by this Pi host; team totals only.", "warning");
+			return () => {};
+		}
+		if (ctx.hasUI) ctx.ui.notify("Pi session totals now combine host and attributable worker usage. Coverage is partial; team Σ stays agents-only.", "info");
+		let active = true;
+		const unsubscribe = manager.onWorkerCharge(({ identity, provider, model, usage }) => {
+			if (!active || reloading || teamManager !== manager || !activeContext) return;
+			try {
+				if (activeContext.sessionManager !== session || session.getSessionId() !== sessionId
+					|| persistenceIntegrityBlockedManagers.has(session)) return;
+				assertPersistenceAppendStillOnOriginBranch();
+				// Pi totals span the whole session, not just getBranch(). Check siblings
+				// and host responses without retaining a second unbounded identity set.
+				const note = `worker:${identity}`;
+				for (const entry of session.getEntries()) {
+					if (entry.type === "usage" && entry.kind === "pi-agents-team" && entry.note === note) return;
+					if (entry.type === "message" && entry.message.role === "assistant" && entry.message.provider === provider
+						&& entry.message.responseId && responseIdentity(entry.message.provider, entry.message.responseId) === identity) return;
+				}
+				pi.appendUsage({ kind: "pi-agents-team", provider, model, usage, note });
+				observePersistenceAppendLeaf();
+			} catch {
+				// An append may have committed before throwing. Never retry it.
+				active = false;
+				if (ctx.hasUI) ctx.ui.notify("Native worker usage paused; Pi totals may be incomplete. Team accounting continues.", "warning");
+			}
+		});
+		return () => { active = false; unsubscribe(); };
+	}
+
 	function attachTeamManagerListener(manager: TeamManager): void {
 		detachTeamManagerListener();
 		resetUiTracking();
+		const detachNativeUsage = attachNativeUsage(manager);
 		const detachBeforePromptListener = manager.onBeforePrompt((state) => {
 			teamState = state;
 			const checkpointRecords = persistenceJournal.prepareDetachedWorkers(teamState, activeProjectConfig.config);
@@ -915,6 +954,7 @@ export default function (pi: ExtensionAPI): void {
 			// old pending data before replacement, and this old listener must not
 			// derive or append another old-branch candidate at the new leaf.
 			if (flushPersistence && !provisionalTreeNavigation?.confirmed) flushPendingPersistence();
+			detachNativeUsage();
 			detachBeforePromptListener();
 			detachStateListener();
 			detachWorkerEventListener();
@@ -1331,6 +1371,7 @@ export default function (pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
+		reloading = true;
 		stopSpinner();
 		stopTipRotation();
 		if (provisionalTreeNavigation && !provisionalTreeNavigation.confirmed) provisionalTreeNavigation = undefined;

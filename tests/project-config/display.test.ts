@@ -17,6 +17,21 @@ function writeProjectConfig(root: string, config: Partial<TeamProjectConfigFile>
 	return path;
 }
 
+test("nativeUsage requires an explicit boolean in the trusted winning layer", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "pi-team-native-"));
+	const globalConfigPath = writeProjectConfig(mkdtempSync(join(tmpdir(), "pi-team-global-")), { schemaVersion: 4, nativeUsage: true });
+	assert.equal(loadActiveTeamConfig({ cwd, globalConfigPath }).nativeUsage, true);
+	writeProjectConfig(cwd, { schemaVersion: 4 });
+	assert.equal(loadActiveTeamConfig({ cwd, globalConfigPath }).nativeUsage, false);
+	writeProjectConfig(cwd, { schemaVersion: 4, nativeUsage: true });
+	assert.equal(loadActiveTeamConfig({ cwd, globalConfigPath: null }).nativeUsage, true);
+	assert.ok(!loadActiveTeamConfig({ cwd, globalConfigPath: null, projectConfigTrusted: false }).nativeUsage);
+	writeFileSync(projectConfigPath(cwd), JSON.stringify({ schemaVersion: 4, nativeUsage: "true" }));
+	const invalid = loadActiveTeamConfig({ cwd, globalConfigPath });
+	assert.equal(invalid.status, "invalid");
+	assert.ok(!invalid.nativeUsage);
+});
+
 test("display.cost: missing display block → displayCost defaults to true", () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-agent-team-display-missing-"));
 	mkdirSync(join(root, "app"), { recursive: true });

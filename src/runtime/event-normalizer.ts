@@ -215,6 +215,10 @@ function completeUsage(value: unknown): Usage | undefined {
 	return { ...tokens, cost: { ...prices, ...(cost.totalFromProvider !== undefined && { totalFromProvider: cost.totalFromProvider }) } } as Usage;
 }
 
+export function responseIdentity(provider: string, id: string): string {
+	return createHash("sha256").update(JSON.stringify(["response", provider, id])).digest("hex");
+}
+
 // Only these two authoritative event shapes carry an unambiguous model and ID.
 // A message's requested model may be a router, not the model that responded.
 export function extractWorkerCharge(event: RpcEvent, sessionId: string): WorkerCharge | undefined {
@@ -229,8 +233,8 @@ export function extractWorkerCharge(event: RpcEvent, sessionId: string): WorkerC
 	if (!identifier(provider) || !identifier(model) || !identifier(id)) return;
 	const usage = completeUsage(source.usage);
 	if (!usage) return;
-	const key = assistant ? ["response", provider, id] : ["entry", sessionId, id];
-	const identity = createHash("sha256").update(JSON.stringify(key)).digest("hex");
+	const identity = assistant ? responseIdentity(provider, id)
+		: createHash("sha256").update(JSON.stringify(["entry", sessionId, id])).digest("hex");
 	return { identity, provider, model, usage };
 }
 

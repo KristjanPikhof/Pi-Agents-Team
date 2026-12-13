@@ -279,6 +279,8 @@ Valid settlement, usage-bearing `entry_appended` events, `message_end` with `too
 
 A separate, optional runtime listener receives only complete Pi usage from assistant `message_end` (provider, response ID and concrete `responseModel` required) or `entry_appended` usage entries (worker session ID, entry ID, provider and model required). Tool, summary, loop and stats signals cannot supply records. The manager reserves at most 4,096 hashed identities across retries, reuse and pruning; saturation stops forwarding instead of evicting identities. No event bodies or identifiers enter team state.
 
+With `nativeUsage` and cost visibility enabled, the extension subscribes through `TeamManager` only on supported hosts. Before synchronous `appendUsage` it checks the live manager, host session and navigation guard. Pi counts all session entries, so the duplicate check covers sibling branches as well as host assistant response IDs. The opaque `worker:` note identifies the charge across reloads. A failed append pauses this subscription; no stats, restore or persistence path replays charges. Native entries never feed team totals.
+
 Usage cost is also an ownership boundary. Pi's RPC message usage and `get_session_stats().cost` are authoritative, including fractional tier-derived or long-context costs. The team retains, sums, prunes once, and formats worker-reported `costUsd`; it does not infer price from token counters, model metadata, or provider tiers, and it excludes orchestrator cost.
 
 ## Compact persistence journal
