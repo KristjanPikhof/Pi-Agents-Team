@@ -78,9 +78,19 @@ const WorkerIdSchema = Type.Object({
 	workerId: Type.String({ description: "Target worker id" }),
 }, { additionalProperties: false });
 
+// Pi records toolResult.details independently of the compact team journal.
+// Keep identifiers for correlation, never the live brief (including dashboard drafts).
+function workerDetails({ currentTask, ...worker }: WorkerRuntimeState) {
+	return currentTask ? { ...worker, taskId: currentTask.taskId } : worker;
+}
+
+function resultDetails<T extends AgentResult>({ worker, task, ...metadata }: T) {
+	return { ...metadata, worker: workerDetails(worker), ...(task && { task: { taskId: task.taskId } }) };
+}
+
 type AgentResultDetails =
 	| { workerId: string; status: WorkerRuntimeState["status"]; ready: false }
-	| AgentResult;
+	| ReturnType<typeof resultDetails<AgentResult>>;
 
 const WaitForAgentsSchema = Type.Object({
 	workerIds: Type.Optional(Type.Array(Type.String(), { description: "Worker ids to wait on, or omit to wait on every tracked worker." })),
@@ -1089,7 +1099,7 @@ export default function (pi: ExtensionAPI): void {
 						text: formatDelegateTaskResult({ ...result, reuseWorkerId: params.reuseWorkerId ?? undefined }),
 					},
 				],
-				details: result,
+				details: resultDetails(result),
 			};
 		},
 	});
@@ -1107,7 +1117,7 @@ export default function (pi: ExtensionAPI): void {
 				? [teamManager.getWorkerStatus(resolvedId)].filter((worker): worker is WorkerRuntimeState => Boolean(worker))
 				: teamManager.listWorkers();
 			const decorated = workers.map((worker) => ({
-				...worker,
+				...workerDetails(worker),
 				reusable: worker.status === "idle" || worker.status === "waiting_followup",
 			}));
 			return {
@@ -1143,7 +1153,7 @@ export default function (pi: ExtensionAPI): void {
 			const compactResult = formatWorkerCompact(result.worker);
 			return {
 				content: [{ type: "text", text: compactResult }],
-				details: result,
+				details: resultDetails(result),
 			};
 		},
 	});
@@ -1163,7 +1173,7 @@ export default function (pi: ExtensionAPI): void {
 			const result = await teamManager.messageWorker(workerId, params.message, delivery, params.relayId, undefined, params.writeScopeOverride);
 			return {
 				content: [{ type: "text", text: formatAgentMessageResult(result) }],
-				details: result,
+				details: resultDetails(result),
 			};
 		},
 	});
@@ -1181,7 +1191,7 @@ export default function (pi: ExtensionAPI): void {
 			const results = await teamManager.pingWorkers({ workerIds: resolvedIds, mode });
 			return {
 				content: [{ type: "text", text: formatWorkers(results.map((result) => result.worker)) }],
-				details: { mode, results },
+				details: { mode, results: results.map(resultDetails) },
 			};
 		},
 	});
@@ -1212,7 +1222,7 @@ export default function (pi: ExtensionAPI): void {
 			});
 			return {
 				content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
-				details,
+				details: { ...details, workers: details.workers.map(workerDetails) },
 			};
 		},
 	});
@@ -1230,7 +1240,7 @@ export default function (pi: ExtensionAPI): void {
 			const result = await teamManager.cancelWorker(workerId);
 			return {
 				content: [{ type: "text", text: `Cancelled ${formatWorkerLabel(result.worker)}.` }],
-				details: result,
+				details: resultDetails(result),
 			};
 		},
 	});

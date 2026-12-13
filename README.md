@@ -97,7 +97,7 @@ Roles can also declare `access.extensions` when a worker needs a custom provider
 
 In `/team`, press `n` to compose a fresh task. Cycle roles with Ctrl+R, move between fields with Tab, and give `fixer` an explicit writable root. Enter previews the brief and current owners; `y` confirms launch. On conflict, narrow, defer or explicitly approve the overlap.
 
-A brief can include `acceptanceCriteria` and `requiredChecks` as lists of strings. Workers report checks; the extension does not execute them. For writable tasks supply `pathScopeRoots` and `pathScopeAllowWrite: true`.
+A brief can include `acceptanceCriteria` and `requiredChecks` as lists of strings. Workers report checks; the extension does not execute them. Team tools return task IDs rather than copying live briefs into Pi result metadata. For writable tasks supply `pathScopeRoots` and `pathScopeAllowWrite: true`.
 
 `delegate_task` shows a launch title such as `Launching fixer agent` (or `Reusing fixer agent (w1)` for warm reuse), then returns one compact receipt line such as `w1 · Build seam (t1)`.
 

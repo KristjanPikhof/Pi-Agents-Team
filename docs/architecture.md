@@ -16,7 +16,7 @@ Three opinionated choices:
 2. **Background workers only.** Workers talk to the orchestrator, not to the user.
 3. **Compact state over transcripts.** Live runtime state holds summaries, relay questions, status, usage, and a `<final_answer>` block per worker. Persistence keeps only a smaller allowlist of terminal identity, summary, and usage fields. The orchestrator does not mirror full worker conversations back into the main context.
 
-Tool and dashboard launches share session guards, trust, model and thinking defaults. `TeamManager` validates a bounded `TaskBrief` before launch or reuse. Criteria and required checks remain in live task data, not compact team records.
+Tool and dashboard launches share session guards, trust, model and thinking defaults. `TeamManager` validates a bounded `TaskBrief` before launch or reuse. Criteria and required checks remain in live task data, not compact team records. Pi persists `toolResult.details` separately: all seven tools project `worker.currentTask` to `worker.taskId` and any result `task` to its ID only, without modifying live workers.
 
 ## Write scope comparisons
 

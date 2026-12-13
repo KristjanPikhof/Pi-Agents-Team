@@ -397,7 +397,7 @@ A writer reserves its roots before launch, reuse or an idle wake. Equal or neste
 
 A conflict names worker/task owners and roots. Narrow `pathScopeRoots` or wait for the owner to finish. Only if the overlap is explicitly approved, retry `delegate_task` or the targeted `agent_message` with `writeScopeOverride` set to the exact token from the error. A new owner or different physical roots require a new decision, including symlinks retargeted before prompting. Broadcasts and dashboard actions never override automatically. This cannot expand role or project permissions and does not sandbox processes or coordinate separate Pi sessions.
 
-Optional `acceptanceCriteria` and `requiredChecks` are string lists for the worker, not automatic commands. Keep the brief within 32,768 characters and each list within 128 items. Blank roots are rejected rather than expanded to the working directory.
+Optional `acceptanceCriteria` and `requiredChecks` are string lists for the worker, not automatic commands. Keep the brief within 32,768 characters and each list within 128 items. Blank roots are rejected rather than expanded to the working directory. Team tool result metadata uses `worker.taskId` instead of `worker.currentTask` and retains only `task.taskId` for a returned task. Pi can still record tool arguments, visible titles and worker output; do not include secrets.
 
 If a profile can write files (today, only `fixer`), provide an explicit writable path scope (`pathScopeRoots` and `pathScopeAllowWrite: true`). Launch policy rejects write-capable tasks without one.
 
