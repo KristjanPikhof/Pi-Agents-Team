@@ -9,7 +9,7 @@ import {
 	normalizeRpcEvent,
 	type NormalizedWorkerEvent,
 } from "./event-normalizer.js";
-import { RpcClient, type RpcSessionState, type RpcSessionStats } from "./rpc-client.js";
+import { RpcClient, RpcOutcomeUnknownError, type RpcSessionState, type RpcSessionStats } from "./rpc-client.js";
 import {
 	HOST_PI_VERSION,
 	MINIMUM_WORKER_PI_VERSION,
@@ -654,6 +654,7 @@ export class WorkerManager {
 				if (record.closing || UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) return;
 				const normalizedEvent: NormalizedWorkerEvent = {
 					type: "worker_error",
+					outcomeUnknown: error instanceof RpcOutcomeUnknownError,
 					error: error.message,
 					timestamp: Date.now(),
 				};
@@ -862,6 +863,7 @@ export class WorkerManager {
 			this.appendConsole(record, { ts: timestamp, kind: "error", text: errorMessage });
 			this.emitter.emit("event", this.snapshot(workerId), {
 				type: "worker_error",
+				outcomeUnknown: error instanceof RpcOutcomeUnknownError,
 				error: errorMessage,
 				timestamp,
 			});

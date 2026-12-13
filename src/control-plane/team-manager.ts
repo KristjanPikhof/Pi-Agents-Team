@@ -155,7 +155,8 @@ type ActiveRefreshOutcome =
 interface WriteReservation extends WriteOwner {
 	scope: TeamPathScope;
 	cwd: string;
-	approved: Set<string>;
+	approved: Map<string, string[]>;
+	stopping?: "pending" | "failed";
 	generation: string;
 	prompted: boolean;
 }
@@ -190,12 +191,18 @@ export class TeamManager {
 		this.activePingTimeoutMs = options?.activePingTimeoutMs ?? ACTIVE_PING_REFRESH_TIMEOUT_MS;
 		this.broadcastTimeoutMs = options?.broadcastTimeoutMs ?? 5_000;
 		this.displayCost = options?.displayCost !== false;
-		this.workerManager.onEvent((worker) => {
+		this.workerManager.onEvent((worker, event) => {
 			const { workerId, status } = worker.state;
 			const owner = this.writers.get(workerId);
-			// Stats refresh during reuse can still publish the previous idle task.
-			if (owner && (UNREACHABLE_STATUSES.has(status) || (owner.prompted && status === "idle"))) {
+			if (owner && event.type === "worker_error" && event.outcomeUnknown && !owner.stopping) {
+				// Transport failure is not proof Pi rejected the prompt. Stop the process
+				// even when the caller already timed out and no longer observes the RPC.
+				void this.stopWriter(owner).catch(() => { /* Keep ownership until a confirmed exit. */ });
+			} else if (owner?.stopping === "failed" && event.type === "worker_exit") {
 				this.writers.delete(workerId);
+			} else if (owner && (UNREACHABLE_STATUSES.has(status) || (owner.prompted && status === "idle"))) {
+				// Stats refresh during reuse can still publish the previous idle task.
+				this.releaseWrite(owner);
 			}
 			this.registry.upsertWorker(worker.state);
 			this.events.emit("state_change", this.snapshot());
@@ -277,11 +284,12 @@ export class TeamManager {
 		return this.registry.snapshot();
 	}
 
-	private currentWriters(): WriteReservation[] {
-		// Keep the original reservation as well as any newly resolved symlink targets.
-		return Array.from(this.writers.values(), owner => ({
-			...owner, roots: [...new Set([...owner.roots, ...writeRoots(owner.scope, owner.cwd)])],
-		}));
+	private currentWriters() {
+		// Keep original roots reserved, but bind approvals to the current physical targets.
+		return Array.from(this.writers.values(), owner => {
+			const current = writeRoots(owner.scope, owner.cwd);
+			return { ...owner, current, roots: [...new Set([...owner.roots, ...current])] };
+		});
 	}
 
 	private reserveWrite(workerId: string, task: DelegatedTaskInput, action: "launch" | "reuse" | "wake", override?: string): WriteReservation | undefined {
@@ -290,10 +298,12 @@ export class TeamManager {
 		const roots = writeRoots(scope, task.cwd);
 		if (this.writers.has(workerId)) throw new Error(`Worker ${workerId} already has a reserved write task.`);
 		const conflicts = this.registry.writeConflicts(roots, this.currentWriters());
+		const stopping = conflicts.find(c => c.stopping);
+		if (stopping) throw new Error(`Write scope overlaps ${stopping.workerId}/${stopping.taskId} during shutdown. Narrow or defer until it stops.`);
 		if (conflicts.length) {
 			// Fresh retries allocate new IDs. Reuse and wake must target the same worker.
 			const target = action === "launch" ? task.profileName : workerId;
-			const key = [action, target, roots, conflicts.map(c => [c.generation, c.roots])];
+			const key = [action, target, roots, conflicts.map(c => [c.generation, c.roots, c.current])];
 			const token = createHash("sha256").update(JSON.stringify(key)).digest("hex");
 			if (override !== token) {
 				const owners = conflicts.map(c => `${c.workerId}/${c.taskId} ${JSON.stringify(c.roots)}`).join(", ");
@@ -302,7 +312,7 @@ export class TeamManager {
 		}
 		const owner = {
 			workerId, taskId: task.taskId, scope, cwd: task.cwd, roots, generation: randomUUID(), prompted: false,
-			approved: new Set(conflicts.map(c => c.generation)),
+			approved: new Map(conflicts.map(c => [c.generation, c.current])),
 		};
 		this.writers.set(workerId, owner);
 		return owner;
@@ -318,7 +328,11 @@ export class TeamManager {
 		}
 		// Any original overlap was explicitly approved by the later reservation.
 		for (const other of this.registry.writeConflicts(owner.roots, this.currentWriters())) {
-			if (other.workerId !== owner.workerId && !owner.approved.has(other.generation) && !other.approved.has(owner.generation)) {
+			if (other.workerId === owner.workerId) continue;
+			const approvedByOwner = orderedArrayEqual(owner.approved.get(other.generation), other.current);
+			const approvedByPeer = orderedArrayEqual(other.approved.get(owner.generation), owner.roots)
+				&& orderedArrayEqual(this.writers.get(other.workerId)?.roots, other.current);
+			if (other.stopping || (!approvedByOwner && !approvedByPeer)) {
 				throw new Error(`Write scope changed for ${other.workerId}/${other.taskId}. Narrow or defer and retry.`);
 			}
 		}
@@ -326,7 +340,19 @@ export class TeamManager {
 	}
 
 	private releaseWrite(owner: WriteReservation | undefined): void {
-		if (owner && this.writers.get(owner.workerId) === owner) this.writers.delete(owner.workerId);
+		if (owner && !owner.stopping && this.writers.get(owner.workerId) === owner) this.writers.delete(owner.workerId);
+	}
+
+	private async stopWriter(owner: WriteReservation): Promise<void> {
+		owner.stopping = "pending";
+		try {
+			await this.workerManager.shutdownWorker(owner.workerId);
+		} catch (error) {
+			owner.stopping = "failed";
+			throw error;
+		}
+		owner.stopping = undefined;
+		this.releaseWrite(owner);
 	}
 
 	private async promptTask(workerId: string, task: DelegatedTaskInput, owner?: WriteReservation): Promise<void> {
@@ -853,8 +879,20 @@ export class TeamManager {
 	}
 
 	async cancelWorker(workerId: string): Promise<AgentResult> {
-		await this.workerManager.abortWorker(workerId);
-		await this.workerManager.shutdownWorker(workerId);
+		const owner = this.writers.get(workerId);
+		if (owner) {
+			// abortWorker premarks aborted before clear_queue; late events during
+			// that interval must not advertise the roots as available.
+			owner.stopping = "pending";
+			try {
+				await this.workerManager.abortWorker(workerId);
+			} finally {
+				await this.stopWriter(owner);
+			}
+		} else {
+			await this.workerManager.abortWorker(workerId);
+			await this.workerManager.shutdownWorker(workerId);
+		}
 		const worker = this.registry.markWorkerExited(workerId, "Worker cancelled by orchestrator.");
 		if (!worker) {
 			throw new Error(`Unknown worker: ${workerId}`);
@@ -865,12 +903,13 @@ export class TeamManager {
 
 	async dispose(): Promise<void> {
 		this.activeRefreshes.clear();
-		this.writers.clear();
 		await this.workerManager.dispose();
+		this.writers.clear();
 	}
 
 	async pruneTerminalWorkers(): Promise<WorkerRuntimeState[]> {
-		const terminal = this.registry.listWorkers().filter((worker) => isTerminalWorkerStatus(worker.status));
+		const terminal = this.registry.listWorkers().filter((worker) =>
+			isTerminalWorkerStatus(worker.status) && !this.writers.get(worker.workerId)?.stopping);
 		// Reserve all attached targets before yielding. Slow stats reads share
 		// the cleanup window instead of multiplying the deadline by team size.
 		await Promise.allSettled(terminal.map(({ workerId }) => {

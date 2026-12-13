@@ -105,6 +105,7 @@ export interface WorkerSettledEvent {
 
 export interface WorkerErrorEvent {
 	type: "worker_error";
+	outcomeUnknown?: boolean;
 	error: string;
 	timestamp: number;
 }

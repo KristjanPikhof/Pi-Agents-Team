@@ -128,6 +128,84 @@ test("a targeted wake override keeps ownership through a timed out broadcast rec
 	await assert.rejects(team.delegateTask(writer), /defer/);
 });
 
+test("writer cancellation holds ownership across late deltas, abort and delayed teardown", async t => {
+	const { workerManager, transports } = createMockWorkerManager({ autoCompletePrompt: false, hangCommands: ["clear_queue"] });
+	const team = new TeamManager({ workerManager });
+	t.after(() => team.dispose());
+	await team.delegateTask(writer);
+	const transport = transports[0]!;
+	const kill = transport.kill.bind(transport);
+	let stopping = false;
+	transport.kill = () => stopping = true;
+	t.after(() => kill());
+	const cancellation = team.cancelWorker("w1");
+	const clear = transport.commands.find(c => c.type === "clear_queue")!;
+	transport.writeEvent({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "late" } });
+	await waitForMicrotasks();
+	await assert.rejects(team.delegateTask(writer), /overlaps w1/);
+	transport.writeEvent({ type: "response", command: clear.type, id: clear.id, success: true, data: { steering: [], followUp: [] } });
+	await waitForMicrotasks();
+	assert.equal(stopping, true);
+	await assert.rejects(team.delegateTask(writer), /overlaps w1/);
+	kill();
+	await cancellation;
+	await team.delegateTask(writer);
+});
+
+for (const action of ["launch", "reuse", "broadcast"] as const) {
+	test(`uncertain writer ${action} forces shutdown and holds ownership until teardown`, async t => {
+		const options = { autoCompletePrompt: false, hangCommands: [] as string[] };
+		const { workerManager, transports } = createMockWorkerManager(options);
+		const team = new TeamManager({ workerManager });
+		if (action !== "launch") {
+			await team.delegateTask(writer);
+			await settleTransport(transports[0]);
+		}
+		options.hangCommands.push("prompt");
+		const pending = action === "broadcast" ? team.messageAllWorkers("wake").then(receipts => {
+			assert.equal(receipts[0]?.outcome, "uncertain");
+		}) : assert.rejects(team.delegateTask({ ...writer, reuseWorkerId: action === "reuse" ? "w1" : undefined }), /Malformed RPC/);
+		await waitForMicrotasks();
+		const transport = transports[0]!;
+		const kill = transport.kill.bind(transport);
+		t.after(async () => { kill(); await team.dispose(); });
+		let stopping = false;
+		transport.kill = () => stopping = true;
+		const prompt = transport.commands.filter(c => c.type === "prompt").at(-1)!;
+		transport.writeEvent({ type: "agent_start" });
+		transport.writeEvent({ type: "response", command: "prompt", id: prompt.id, success: true, data: { disposition: "unknown" } });
+		await waitForMicrotasks();
+		assert.equal(stopping, true);
+		options.hangCommands.length = 0;
+		await assert.rejects(team.delegateTask(writer), /overlaps w1/);
+		await team.pruneTerminalWorkers();
+		await assert.rejects(team.delegateTask(writer), /overlaps w1/);
+		kill();
+		await pending;
+		await waitForMicrotasks();
+		await team.delegateTask(writer);
+	});
+}
+
+test("approved overlap expires when the original writer changes physical targets before prompt", async t => {
+	const cwd = mkdtempSync(join(process.cwd(), "tests/writer-"));
+	t.after(() => rmSync(cwd, { force: true, recursive: true }));
+	mkdirSync(join(cwd, "src"));
+	mkdirSync(join(cwd, "docs"));
+	const { workerManager } = createMockWorkerManager({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager });
+	t.after(() => team.dispose());
+	await team.delegateTask({ ...writer, cwd, pathScope: { ...writer.pathScope, roots: ["src/runtime"] } });
+	const request = { ...writer, cwd, pathScope: { ...writer.pathScope, roots: ["src", "docs"] } };
+	let token = "";
+	await assert.rejects(team.delegateTask(request), (error: Error) => {
+		token = /writeScopeOverride=([a-f0-9]+)/.exec(error.message)?.[1] ?? "";
+		return !!token;
+	});
+	team.onBeforePrompt(() => symlinkSync(join(cwd, "docs"), join(cwd, "src/runtime"), "junction"));
+	await assert.rejects(team.delegateTask({ ...request, writeScopeOverride: token }), /scope changed for w1/);
+});
+
 test("checkpoint rechecks other owners when a missing parent becomes a symlink", async t => {
 	const cwd = mkdtempSync(join(tmpdir(), "writer-"));
 	t.after(() => rmSync(cwd, { force: true, recursive: true }));
