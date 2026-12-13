@@ -807,6 +807,35 @@ test("a timed out settlement read retains the answer and allows later warming co
 	await manager.dispose();
 });
 
+test("attributable charges survive retries and reuse without replay from mixed signals or stats", async () => {
+	const transport = new MockWorkerTransport();
+	const manager = await launchRuntimeTestWorker("charges", transport);
+	const charges: string[] = [];
+	manager.onWorkerCharge(charge => charges.push(charge.model));
+	const usage = { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.000123456789 } };
+	const message = { role: "assistant", provider: "p", responseModel: "real", responseId: "r1", usage, stopReason: "error" };
+	const entry = { type: "usage", id: "e", provider: "p", model: "warm", kind: "cache_warm", usage };
+	try {
+		await manager.promptWorker("charges", "first");
+		transport.writeEvent({ type: "message_end", message });
+		transport.writeEvent({ type: "auto_retry_start", attempt: 1 });
+		transport.writeEvent({ type: "message_end", message: { ...message, responseId: "r2", stopReason: "stop" } });
+		transport.writeEvent({ type: "entry_appended", entry });
+		transport.writeEvent({ type: "agent_settled" });
+		await waitForMicrotasks();
+		await manager.reuseWorker("charges", "second", taskInput("next", "second"));
+		transport.writeEvent({ type: "entry_appended", entry });
+		transport.writeEvent({ type: "message_end", message });
+		transport.writeEvent({ type: "agent_end", messages: [message] });
+		transport.writeEvent({ type: "compaction_end", result: { usage } });
+		await waitForMicrotasks();
+		await manager.refreshStats("charges");
+		assert.deepEqual(charges, ["real", "real", "warm"]);
+		assert.equal(manager.getWorker("charges")?.state.usage.costUsd, 0.01);
+	} finally { await manager.dispose(); }
+});
+
 test("late usage during a pending settlement refresh forces a trailing read; reuse invalidates old replies", async () => {
 	const transport = new MockWorkerTransport({ hangCommands: ["get_session_stats"] });
 	const manager = await launchRuntimeTestWorker("race", transport);

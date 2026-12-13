@@ -277,6 +277,8 @@ The internal `awaitingSettlement` guard is not part of this canonical view. Addi
 
 Valid settlement, usage-bearing `entry_appended` events, `message_end` with `toolResult` usage and `compaction_end.result.usage` schedule a bounded background `get_session_stats` read. A burst shares one read, with a trailing read for new signals during flight. Runtime-only revisions invalidate replies overtaken by newer reads, assistant usage, prompt changes or exit. A usage update notifies registry listeners without changing settlement, summary or activity recency. Reuse still requires its own context check.
 
+A separate, optional runtime listener receives only complete Pi usage from assistant `message_end` (provider, response ID and concrete `responseModel` required) or `entry_appended` usage entries (worker session ID, entry ID, provider and model required). Tool, summary, loop and stats signals cannot supply records. The manager reserves at most 4,096 hashed identities across retries, reuse and pruning; saturation stops forwarding instead of evicting identities. No event bodies or identifiers enter team state.
+
 Usage cost is also an ownership boundary. Pi's RPC message usage and `get_session_stats().cost` are authoritative, including fractional tier-derived or long-context costs. The team retains, sums, prunes once, and formats worker-reported `costUsd`; it does not infer price from token counters, model metadata, or provider tiers, and it excludes orchestrator cost.
 
 ## Compact persistence journal
