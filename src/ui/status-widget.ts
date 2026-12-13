@@ -76,13 +76,14 @@ function statusGlyph(worker: WorkerRuntimeState, frame: number): string {
 function buildUsageLine(state: PersistedTeamState, palette: ThemedPalette, width: number): string | undefined {
 	const usage = aggregateWorkerUsage(Object.values(state.activeWorkers), state.prunedWorkerUsageTotals);
 	if (!hasWorkerUsage(usage)) return undefined;
-	const base = `${palette.accent("Σ")} turns=${usage.turns} · in=${formatCompactTokenCount(usage.inputTokens)} · out=${formatCompactTokenCount(usage.outputTokens)} · $${usage.costUsd.toFixed(4)}`;
+	const label = palette.accent(usage.bestEffort ? "Σ (best effort)" : "Σ");
+	const base = `${label} turns=${usage.turns} · in=${formatCompactTokenCount(usage.inputTokens)} · out=${formatCompactTokenCount(usage.outputTokens)} · $${usage.costUsd.toFixed(4)}`;
 	const cache = formatCacheUsage(usage);
 	if (!cache) return truncateToWidth(base, width);
 	const cacheWithHit = formatCacheUsageWithHit(usage) ?? cache;
-	const withCacheAndHit = `${palette.accent("Σ")} turns=${usage.turns} · in=${formatCompactTokenCount(usage.inputTokens)} · out=${formatCompactTokenCount(usage.outputTokens)} · ${cacheWithHit} · $${usage.costUsd.toFixed(4)}`;
+	const withCacheAndHit = `${label} turns=${usage.turns} · in=${formatCompactTokenCount(usage.inputTokens)} · out=${formatCompactTokenCount(usage.outputTokens)} · ${cacheWithHit} · $${usage.costUsd.toFixed(4)}`;
 	if (visibleWidth(withCacheAndHit) <= width) return truncateToWidth(withCacheAndHit, width);
-	const withCache = `${palette.accent("Σ")} turns=${usage.turns} · in=${formatCompactTokenCount(usage.inputTokens)} · out=${formatCompactTokenCount(usage.outputTokens)} · ${cache} · $${usage.costUsd.toFixed(4)}`;
+	const withCache = `${label} turns=${usage.turns} · in=${formatCompactTokenCount(usage.inputTokens)} · out=${formatCompactTokenCount(usage.outputTokens)} · ${cache} · $${usage.costUsd.toFixed(4)}`;
 	return truncateToWidth(visibleWidth(withCache) <= width ? withCache : base, width);
 }
 

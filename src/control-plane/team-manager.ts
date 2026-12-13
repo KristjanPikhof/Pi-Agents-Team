@@ -688,8 +688,8 @@ export class TeamManager {
 			createdAt: Date.now(),
 		};
 
-		this.registry.registerTask(task);
 		const preparedWorker = this.workerManager.prepareWorkerReuse(resolvedId, task);
+		this.registry.registerTask(task);
 		this.registry.upsertWorker(preparedWorker.state);
 		try {
 			signal?.throwIfAborted();
@@ -768,16 +768,15 @@ export class TeamManager {
 
 	async pruneTerminalWorkers(): Promise<WorkerRuntimeState[]> {
 		const terminal = this.registry.listWorkers().filter((worker) => isTerminalWorkerStatus(worker.status));
+		// Reserve all attached targets before yielding. Slow stats reads share
+		// the cleanup window instead of multiplying the deadline by team size.
+		await Promise.allSettled(terminal.map(({ workerId }) => {
+			this.activeRefreshes.delete(workerId);
+			return this.workerManager.removeWorker(workerId);
+		}));
 		const removed: WorkerRuntimeState[] = [];
 		for (const worker of terminal) {
-			this.activeRefreshes.delete(worker.workerId);
-			if (this.workerManager.hasWorker(worker.workerId)) {
-				try {
-					await this.workerManager.removeWorker(worker.workerId);
-				} catch {
-					// Best-effort: don't let runtime cleanup failure block dashboard prune.
-				}
-			}
+			// The runtime may have published a newer total during disposal.
 			const result = this.registry.removeWorker(worker.workerId);
 			if (result) removed.push(result);
 		}

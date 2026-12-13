@@ -118,6 +118,7 @@ export const TeamProjectConfigSchema = Type.Object({
 }, { additionalProperties: false });
 
 export const WorkerUsageStatsSchema = Type.Object({
+	bestEffort: Type.Optional(Type.Boolean()),
 	turns: Type.Number({ default: 0 }),
 	inputTokens: Type.Number({ default: 0 }),
 	outputTokens: Type.Number({ default: 0 }),
@@ -131,6 +132,7 @@ export const WorkerUsageStatsSchema = Type.Object({
 });
 
 export const WorkerUsageAggregateSchema = Type.Object({
+	bestEffort: Type.Optional(Type.Boolean()),
 	workers: Type.Number({ default: 0 }),
 	turns: Type.Number({ default: 0 }),
 	inputTokens: Type.Number({ default: 0 }),

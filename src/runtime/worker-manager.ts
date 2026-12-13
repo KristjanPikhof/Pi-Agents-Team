@@ -218,6 +218,9 @@ interface WorkerRuntimeRecord extends ManagedWorkerRecord {
 	finalAnswerMarkerCarry: string;
 	unsubscribers: Array<() => void>;
 	closing: boolean;
+	cleanup?: Promise<void>;
+	exited?: boolean;
+	finalUsageRevision?: number;
 	awaitingSettlement: boolean;
 	lateWake?: AbortController;
 	assistantFailure?: { status: "error" | "aborted"; message: string };
@@ -640,7 +643,7 @@ export class WorkerManager {
 		);
 
 		const exitPromise = handle.waitForExit().then((exitInfo) => {
-			if (launchCommitted) {
+			if (launchCommitted && this.workers.get(record.workerId) === record) {
 				const event = createWorkerExitEvent(exitInfo.code, exitInfo.signal, handle.stderrBuffer, exitInfo.error?.message);
 				this.applyNormalizedEvent(record, event);
 			} else {
@@ -708,13 +711,12 @@ export class WorkerManager {
 	async removeWorker(workerId: string): Promise<void> {
 		const record = this.workers.get(workerId);
 		if (!record) return;
-		if (REUSABLE_STATUSES.has(record.state.status)) {
-			try {
-				await this.closeWorker(workerId, "Worker auto-closed on removal.");
-			} catch {
-				// Best-effort: still drop the map entry below.
-			}
+		try {
+			await this.finishWorker(record);
+		} catch {
+			// A failed process cleanup must not prevent retention of observed charges.
 		}
+		if (this.workers.get(workerId) !== record) return;
 		for (const off of record.unsubscribers) off();
 		record.client.dispose("Worker removed");
 		this.workers.delete(workerId);
@@ -722,7 +724,7 @@ export class WorkerManager {
 
 	prepareWorkerReuse(workerId: string, task: DelegatedTaskInput): ManagedWorkerRecord {
 		const record = this.requireWorker(workerId);
-		if (!REUSABLE_STATUSES.has(record.state.status)) {
+		if (record.closing || !REUSABLE_STATUSES.has(record.state.status)) {
 			throw new Error(
 				`Worker ${workerId} cannot be reused (status=${record.state.status}). Only idle and waiting_followup workers retain a live RPC session.`,
 			);
@@ -769,9 +771,8 @@ export class WorkerManager {
 				`Worker ${workerId} cannot be closed (status=${record.state.status}). Only idle and waiting_followup workers can be closed; running workers need /team-stop.`,
 			);
 		}
-		record.closing = true;
 		record.state.error = reason;
-		await this.disposeHandleBounded(record.handle, `close for ${workerId}`);
+		await this.finishWorker(record);
 	}
 
 	private endSettlement(record: WorkerRuntimeRecord): void {
@@ -966,6 +967,7 @@ export class WorkerManager {
 	async refreshState(workerId: string, signal?: AbortSignal): Promise<RpcSessionState> {
 		const record = this.requireWorker(workerId);
 		const state = await record.client.getState(signal);
+		if (this.workers.get(workerId) !== record || record.closing) throw new Error(`Worker ${workerId} is closing`);
 		this.applyNormalizedEvent(record, createWorkerStateEvent(state));
 		return state;
 	}
@@ -990,6 +992,12 @@ export class WorkerManager {
 
 	async refreshStats(workerId: string, signal?: AbortSignal): Promise<RpcSessionStats> {
 		const record = this.requireWorker(workerId);
+		if (record.closing) throw new Error(`Worker ${workerId} is closing`);
+		return this.readStats(record, signal);
+	}
+
+	private async readStats(record: WorkerRuntimeRecord, signal?: AbortSignal): Promise<RpcSessionStats> {
+		const { workerId } = record;
 		record.usageDirty = false;
 		const revision = ++record.usageRevision;
 		let stats: RpcSessionStats;
@@ -1005,8 +1013,13 @@ export class WorkerManager {
 			throw new Error(`Stale usage snapshot for ${workerId}`);
 		}
 		record.state.usage = this.updateUsage(record.state.usage, stats);
-		this.emitter.emit("event", this.snapshot(workerId), { type: "worker_usage_updated", timestamp: Date.now() });
+		if (record.closing && stats.cost !== undefined && !record.awaitingSettlement) record.finalUsageRevision = revision;
+		this.publishUsage(record);
 		return stats;
+	}
+
+	private publishUsage(record: WorkerRuntimeRecord): void {
+		this.emitter.emit("event", this.snapshot(record.workerId), { type: "worker_usage_updated", timestamp: Date.now() });
 	}
 
 	getWorker(workerId: string): ManagedWorkerRecord | undefined {
@@ -1169,8 +1182,41 @@ export class WorkerManager {
 	}
 
 	async shutdownWorker(workerId: string, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
-		const record = this.requireWorker(workerId);
-		await this.disposeHandleBounded(record.handle, `shutdown for ${workerId}`, signal);
+		await this.finishWorker(this.requireWorker(workerId), signal);
+	}
+
+	private finishWorker(record: WorkerRuntimeRecord, signal?: NodeJS.Signals): Promise<void> {
+		if (record.exited) return Promise.resolve();
+		record.closing = true;
+		return record.cleanup ??= this.reconcileAndDispose(record, signal);
+	}
+
+	private async reconcileAndDispose(record: WorkerRuntimeRecord, signal?: NodeJS.Signals): Promise<void> {
+		// Supersede any pre-close snapshot. A late usage entry gets one trailing
+		// read under the same deadline, never a new timeout per signal.
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), Math.min(250, this.statsTimeoutMs));
+		try {
+			for (let attempt = 0; attempt < 2 && !record.exited && !controller.signal.aborted; attempt++) {
+				try {
+					await this.readStats(record, controller.signal);
+				} catch {
+					// A missing final observation is marked below, not a cleanup failure.
+				}
+				if (!record.usageDirty) break;
+			}
+		} finally {
+			clearTimeout(timer);
+		}
+		if (record.exited) return;
+		try {
+			if (record.finalUsageRevision !== record.usageRevision) {
+				record.state.usage.bestEffort = true;
+				this.publishUsage(record);
+			}
+		} finally {
+			await this.disposeHandleBounded(record.handle, `worker cleanup for ${record.workerId}`, signal);
+		}
 	}
 
 	dispose(): Promise<void> {
@@ -1196,7 +1242,7 @@ export class WorkerManager {
 			this.disposePendingHandleBounded(launch, "pending launch cleanup"));
 		for (const record of this.workers.values()) {
 			if (pendingHandles.has(record.handle)) continue;
-			cleanupAttempts.push(this.disposeHandleBounded(record.handle, `worker cleanup for ${record.workerId}`));
+			cleanupAttempts.push(this.finishWorker(record));
 		}
 		const launchSettlements = pending.flatMap((launch) => launch.promise ? [launch.promise] : []);
 		const results = await Promise.allSettled([...cleanupAttempts, ...launchSettlements]);
@@ -1368,6 +1414,7 @@ export class WorkerManager {
 				const messageUsage = event.message.usage as Record<string, unknown> | undefined;
 				if (messageUsage) {
 					record.usageRevision++;
+					if (record.closing) record.usageDirty = true;
 					record.state.usage.inputTokens += Number(messageUsage.input ?? 0);
 					record.state.usage.outputTokens += Number(messageUsage.output ?? 0);
 					record.state.usage.cacheReadTokens += Number(messageUsage.cacheRead ?? 0);
@@ -1657,6 +1704,10 @@ export class WorkerManager {
 			case "thinking_clamped":
 				break;
 			case "worker_exit": {
+				record.exited = true;
+				if (record.finalUsageRevision !== record.usageRevision || event.signal === "SIGKILL" || event.error || event.code) {
+					record.state.usage.bestEffort = true;
+				}
 				record.usageRevision++;
 				record.usageDirty = false;
 				this.endSettlement(record);

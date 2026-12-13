@@ -299,6 +299,7 @@ export interface DelegatedTaskInput {
 }
 
 export interface WorkerUsageStats {
+	bestEffort?: boolean;
 	turns: number;
 	inputTokens: number;
 	outputTokens: number;
@@ -312,6 +313,7 @@ export interface WorkerUsageStats {
 }
 
 export interface WorkerUsageAggregate {
+	bestEffort?: boolean;
 	workers: number;
 	turns: number;
 	inputTokens: number;

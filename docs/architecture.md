@@ -251,7 +251,7 @@ Voluntary close and session disposal end stdin and allow 1,250 ms for Pi cleanup
 
 `closing` is a per-record flag on `WorkerRuntimeRecord`. `closeWorker` sets it before disposing the handle so the natural `worker_exit` event fired by the dispose can map to `exited` instead of the default `signal === "SIGTERM" ? "aborted" : "exited"` branch. Without the flag, an explicit close would arrive as a fake abort.
 
-`pruneTerminalWorkers` is async because `WorkerManager.removeWorker` awaits handle disposal for any reusable worker still holding a live session. Operators get a single-shot prune; the runtime guarantees no leaked processes after the await resolves. Usage retention happens in the registry removal path, so each removed worker is counted once and a later no-op prune cannot double-count it.
+`pruneTerminalWorkers` reserves attached terminal workers together and awaits their disposal. Close, prune, cancellation after abort, and manager shutdown share a per-worker cleanup promise. Before handle disposal, a final cumulative read and at most one trailing read share a 250 ms budget. This also covers reload while the old session’s persistence listener remains attached. Branch changes detach the old listener first to prevent cross-branch writes. Unconfirmed final usage carries an optional `bestEffort` boolean through the compact journal, retained aggregate and cost displays. Operators get a single-shot prune; the runtime guarantees no leaked processes after the await resolves. Usage retention happens in the registry removal path, so each removed worker is counted once and a later no-op prune cannot double-count it.
 
 ### Placeholder relays are filtered at parse time
 
@@ -267,7 +267,7 @@ Workers occasionally emit `relay_question: none` (or `n/a`, `-`, `null`, etc.) i
 - thinking: `requestedThinkingLevel`, `effectiveThinkingLevel`
 - output: `lastSummary` (headline + readFiles + changedFiles + risks + nextRecommendation), `finalAnswer`, bounded in-memory Activity events for Console/Inspect/copy rendering
 - supervision: `pendingRelayQuestions`
-- accounting: `usage` (turns, input/output tokens, cache, costUsd, contextTokens, contextWindow, contextPercent, contextRemainingTokens)
+- accounting: `usage` (turns, input/output tokens, cache, costUsd, bestEffort, contextTokens, contextWindow, contextPercent, contextRemainingTokens)
 
 `WorkerSummary` has hard caps from `config.summaries` (`maxHeadlineLength: 160`, `maxChangedFiles: 8`, `maxRelayQuestions: 3`, `maxItemsPerWorker: 3`). Transcripts stay in memory on `WorkerManager`. `record.textBuffer` holds the retained assistant-text tail, capped at 4,000 lines and 256 KiB; transcript reads add a `[transcript truncated: ...]` note when older text was dropped. The dashboard also keeps a bounded console ring (`CONSOLE_BUFFER_LIMIT`), a bounded Activity ring (`ACTIVITY_BUFFER_LIMIT`) exposed via `getWorkerActivity(workerId)` / `onActivityEvent(listener)`, and a per-worker assistant-chunk ring (`ASSISTANT_BUFFER_CHUNK_CAP = 4096`, `ASSISTANT_BUFFER_BYTE_CAP = 256 KB`) exposed via `getAssistantTail(workerId, fromIndex?)` / `onAssistantChunk(listener)`. Reuse resets the chunk buffer, activity ring, pending tool activity map, and `nextIndex`. Nothing here is persisted.
 

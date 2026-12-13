@@ -922,9 +922,14 @@ export default function (pi: ExtensionAPI): void {
 		};
 	}
 
-	async function replaceTeamManager(config: TeamConfig): Promise<void> {
-		detachTeamManagerListener();
-		await teamManager.dispose();
+	async function replaceTeamManager(config: TeamConfig, sameSessionReload = false): Promise<void> {
+		// Only reload can flush disposal-time usage to the current branch.
+		if (!sameSessionReload) detachTeamManagerListener();
+		try {
+			await teamManager.dispose();
+		} finally {
+			if (sameSessionReload) detachTeamManagerListener();
+		}
 		teamManager = new TeamManager({ config, routingMode: deriveInitialRoutingMode(activeProjectConfig), displayCost: activeProjectConfig.displayCost });
 		attachTeamManagerListener(teamManager);
 		teamState = createDefaultTeamState(config);
@@ -1170,7 +1175,7 @@ export default function (pi: ExtensionAPI): void {
 			});
 			updateDelegateTaskProfileDescription(activeProjectConfig.config);
 			updateDelegateTaskModelDescription((ctx as unknown as { scopedModels?: unknown }).scopedModels);
-			await replaceTeamManager(activeProjectConfig.config);
+			await replaceTeamManager(activeProjectConfig.config, event.reason === "reload");
 			const { state, markedCount, persistenceMeasurement } = restoreLatestState(ctx, event.reason, activeProjectConfig.config);
 			teamState = state;
 			provisionalTreeNavigation = undefined;
@@ -1337,6 +1342,7 @@ export default function (pi: ExtensionAPI): void {
 			teamState = teamManager.snapshot();
 			flushPendingPersistence();
 			detachTeamManagerListener(false);
+			stopSpinner();
 			clearUi(ctx, activeProjectConfig.config);
 			orchestratorWorking = false;
 			activeContext = undefined;
