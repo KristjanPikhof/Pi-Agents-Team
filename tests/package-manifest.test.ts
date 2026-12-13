@@ -31,7 +31,7 @@ test("package manifest exposes only the compiled extension and dist-contained as
 	});
 	assert.deepEqual(packageJson.pi?.extensions, ["./dist/extensions/index.js"]);
 	assert.deepEqual(packageJson.pi?.prompts, [], "internal worker prompts must not be exposed as Pi prompt resources");
-	assert.deepEqual(packageJson.files, ["dist", "README.md", "LICENSE"]);
+	assert.deepEqual(packageJson.files, ["dist", "README.md", "CHANGELOG.md", "LICENSE"]);
 	assert.ok(!packageJson.files?.includes("src"), "TypeScript sources must not be published");
 	assert.ok(!packageJson.files?.includes("extensions"), "source extension entries must not be published");
 	assert.ok(!packageJson.files?.includes("prompts"), "worker prompts ship under dist only");

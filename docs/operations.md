@@ -4,10 +4,9 @@
 
 Requires Node `>=22.19.0`. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`. Upgrade both the host Pi and any custom `rpc.command` before using this release. Use npm and `package-lock.json` as the authoritative dependency and lock workflow.
 
-Install dependencies and run the checks:
+For development, [install dependencies and prime both npm fixture caches](../CONTRIBUTING.md#local-setup), then run the checks:
 
 ```bash
-npm install
 npm run typecheck
 npm test
 ```
@@ -40,9 +39,9 @@ Run one test file:
 tsx --test tests/runtime/worker-manager.test.ts
 ```
 
-## Pi 1.1.0 upgrade
+## Pi 1.10.0 upgrade
 
-This extension release is `2026.10.8`. See the [compatibility review](pi-compatibility.md) for the changes from Pi 0.85.1 through 1.1.0.
+Install with `pi install npm:pi-agents-team`. On Pi 1.10.0, use `pi update --extensions` to refresh configured packages. Check `pi list`, restart Pi and open `/team`. See the [compatibility matrix and recovery steps](pi-compatibility.md) if commands are missing or worker probes fail.
 
 - Upgrade the host and any custom worker command to Pi `>=1.1.0`, then restart Pi.
 - Pi now defaults to fullscreen. `/team` uses the same overlay; select `tuiMode: "regular"` in Pi settings if you want terminal scrollback.

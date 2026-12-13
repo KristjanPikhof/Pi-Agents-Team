@@ -8,7 +8,7 @@ Pi main session acts as the coordinator, while background RPC workers execute th
 </p>
 
 - **Repo:** [`git@github.com:KristjanPikhof/pi-agents-team.git`](https://github.com/KristjanPikhof/Pi-Agents-Team)
-- **Release:** `2026.10.8`. See the [Pi compatibility review](docs/pi-compatibility.md) for changes since Pi 0.85.1.
+- **Updates:** See the [changelog](CHANGELOG.md) and [Pi compatibility matrix](docs/pi-compatibility.md) for upgrade and recovery steps.
 - **Requires:** Pi ([`@earendil-works/pi-coding-agent`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)) `>=1.1.0` (tested with `1.10.0`), Node `>=22.19.0`, and Git. npm and `package-lock.json` are the authoritative dependency workflow for this repository.
 
 Workers keep running through Pi retries and compaction. When Pi settles, the team reports unresolved provider failures, aborts, and output-limit stops instead of treating them as successful idle workers. Cancelling a worker clears its queued messages before aborting it.

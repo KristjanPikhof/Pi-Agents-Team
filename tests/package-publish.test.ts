@@ -242,12 +242,17 @@ test("the package publish timeout covers every subprocess budget and filesystem 
 });
 
 test("package docs distinguish the Pi 1.10.0 target from the 1.1.0 minimum", async () => {
-	const [readme, contributing, operations, architecture] = await Promise.all(
-		["README.md", "CONTRIBUTING.md", "docs/operations.md", "docs/architecture.md"].map((path) =>
+	const [readme, contributing, operations, architecture, compatibility, changelog] = await Promise.all(
+		["README.md", "CONTRIBUTING.md", "docs/operations.md", "docs/architecture.md", "docs/pi-compatibility.md", "CHANGELOG.md"].map((path) =>
 			readFile(join(projectRoot, path), "utf8"),
 		),
 	);
-	const combinedDocumentation = [readme, contributing, operations, architecture].join("\n");
+	const combinedDocumentation = [readme, contributing, operations, architecture, compatibility, changelog].join("\n");
+	assert.doesNotMatch(combinedDocumentation, /\b2026\.10\.8\b/);
+	for (const notes of [compatibility, changelog]) {
+		assert.match(notes, /\b1\.10\.0\b/);
+		assert.match(notes, /\b1\.1\.0\b/);
+	}
 
 	assert.doesNotMatch(combinedDocumentation, /\b0\.80\.7\b/);
 	assert.doesNotMatch(combinedDocumentation, /pi -e \.\/extensions\/index\.ts -p ["']\/team["']/);
@@ -286,7 +291,7 @@ async function verifyConsumer(fixture: string, version: string) {
 	try {
 		await Promise.all([mkdir(cleanSource), mkdir(artifacts), mkdir(consumer)]);
 
-		for (const file of ["package.json", "README.md", "LICENSE", "tsconfig.json", "tsconfig.publish.json"]) {
+		for (const file of ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "tsconfig.json", "tsconfig.publish.json"]) {
 			await cp(join(projectRoot, file), join(cleanSource, file));
 		}
 		for (const directory of ["extensions", "src", "prompts", "profiles", "scripts"]) {
@@ -317,6 +322,8 @@ async function verifyConsumer(fixture: string, version: string) {
 
 		const installedPackage = join(consumer, "node_modules", "pi-agents-team");
 		assert.equal(existsSync(join(installedPackage, "dist", "extensions", "index.js")), true);
+		assert.equal(existsSync(join(installedPackage, "dist", "extensions", "index.d.ts")), true);
+		assert.equal(await readFile(join(installedPackage, "CHANGELOG.md"), "utf8"), await readFile(join(projectRoot, "CHANGELOG.md"), "utf8"));
 		assert.equal(existsSync(join(installedPackage, "src")), false, "source must not leak into the package");
 		const installedManifest = JSON.parse(await readFile(join(installedPackage, "package.json"), "utf8")) as {
 			version?: string;
