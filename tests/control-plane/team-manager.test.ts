@@ -341,6 +341,64 @@ test("waitForTerminal wakes early when a running worker raises a new relay", asy
 	assert.match(resolved.newRelays![0]?.question ?? "", /narrow scope/);
 });
 
+async function openRelayPair() {
+	const options: ConstructorParameters<typeof MockWorkerTransport>[0] = { autoCompletePrompt: false };
+	const { workerManager, transports } = createMockWorkerManager(options);
+	const team = new TeamManager({ workerManager });
+	const { worker: { workerId } } = await team.delegateTask({ title: "Decisions", goal: "ask", profileName: "reviewer", cwd: process.cwd() });
+	const transport = transports[0]!;
+	transport.completePrompt("relay_question: Allow A?\nrelay_question: Allow B?");
+	await waitForMicrotasks();
+	const pending = () => team.getWorkerStatus(workerId)!.pendingRelayQuestions;
+	const [a, b] = pending();
+	assert.ok(a && b);
+	return { team, workerManager, workerId, transport, options, pending, a, b };
+}
+
+for (const delivery of ["steer", "follow_up"] as const) {
+	test(`handled ${delivery} keeps the decision pending and releases it for retry`, async () => {
+		const { team, workerId, options, pending, a, b } = await openRelayPair();
+		options.queueDisposition = "handled";
+		await assert.rejects(team.messageWorker(workerId, "no", delivery, b.relayId), /handled/i);
+		assert.deepEqual(pending(), [a, b]);
+		options.queueDisposition = "queued";
+		await team.messageWorker(workerId, "yes", delivery, b.relayId);
+		assert.deepEqual(pending(), [a]);
+	});
+}
+
+test("duplicate-only relay replays do not replace unrelated pending decisions", async () => {
+	const { team, workerId, transport, pending, a, b } = await openRelayPair();
+	await team.messageWorker(workerId, "no", "steer", b.relayId);
+	const waiting = team.waitForTerminal([workerId], { timeoutMs: 50 });
+	transport.completePrompt("relay_question: Allow B?");
+	await team.pingWorkers({ mode: "active" });
+	assert.deepEqual(pending(), [a]);
+	assert.equal((await waiting).reason, "timeout");
+});
+
+test("conflicting concurrent replies reserve the decision before RPC", async () => {
+	const { team, workerId, transport, pending, a, b } = await openRelayPair();
+	const [first, second] = await Promise.allSettled([
+		team.messageWorker(workerId, "yes", "steer", b.relayId),
+		team.messageWorker(workerId, "no", "follow_up", b.relayId),
+	]);
+	assert.equal(first.status, "fulfilled");
+	assert.equal(second.status, "rejected");
+	assert.deepEqual(transport.commands.filter(c => c.type === "steer" || c.type === "follow_up").map(c => c.type), ["steer"]);
+	assert.deepEqual(pending(), [a]);
+});
+
+test("post-ack refresh failure reports successful delivery with a warning", async (t) => {
+	const { team, workerManager, workerId, pending, a, b } = await openRelayPair();
+	t.mock.method(workerManager, "refreshState", async () => { throw new Error("get_state failed"); });
+	const result = await team.messageWorker(workerId, "yes", "steer", b.relayId);
+	assert.equal(result.relayId, b.relayId);
+	assert.match(result.refreshWarning ?? "", /refresh/i);
+	assert.deepEqual(pending(), [a]);
+	await assert.rejects(team.messageWorker(workerId, "no", "steer", b.relayId), /stale/i);
+});
+
 test("relay revisions wake once and acknowledge only successful targeted replies", async () => {
 	const options = { autoCompletePrompt: false, rejectPrompt: "" };
 	const transport = new MockWorkerTransport(options);

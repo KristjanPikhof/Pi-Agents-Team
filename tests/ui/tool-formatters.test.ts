@@ -380,6 +380,7 @@ test("delegate formatter can surface routing and validation warnings when availa
 test("agent message formatter names resolved delivery and wake/resume cases", () => {
 	const worker = makeWorker({ status: "running" });
 	assert.equal(formatAgentMessageResult({ worker, delivery: "steer", previousStatus: "running" }), "Steering running agent fixer (w1).");
+	assert.match(formatAgentMessageResult({ worker, delivery: "steer", refreshWarning: "Reply accepted; refresh failed." }), /Warning: Reply accepted; refresh failed/);
 	assert.equal(formatAgentMessageResult({ worker, delivery: "follow_up", previousStatus: "running" }), "Queued follow-up for fixer (w1).");
 	assert.equal(formatAgentMessageResult({ worker, delivery: "prompt", previousStatus: "idle" }), "Waking idle agent fixer (w1).");
 	assert.equal(formatAgentMessageResult({ worker, delivery: "prompt", previousStatus: "waiting_followup" }), "Resuming agent fixer (w1).");

@@ -227,9 +227,15 @@ export interface AgentMessageFormatInput {
 	worker: Pick<WorkerRuntimeState, "workerId" | "profileName" | "status">;
 	delivery: "steer" | "follow_up" | "prompt";
 	previousStatus?: WorkerStatus;
+	refreshWarning?: string;
 }
 
 export function formatAgentMessageResult(result: AgentMessageFormatInput): string {
+	const action = formatMessageAction(result);
+	return result.refreshWarning ? `${action}\nWarning: ${result.refreshWarning}` : action;
+}
+
+function formatMessageAction(result: AgentMessageFormatInput): string {
 	const previousStatus = result.previousStatus ?? result.worker.status;
 	const label = formatWorkerLabel(result.worker);
 	if (result.delivery === "steer") return `Steering running agent ${label}.`;

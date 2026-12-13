@@ -129,6 +129,7 @@ export interface AgentResult {
 
 export interface AgentMessageResult extends AgentResult {
 	relayId?: string;
+	refreshWarning?: string;
 	delivery: WorkerMessageDeliveryResolved;
 	previousStatus: WorkerStatus;
 }
@@ -151,6 +152,7 @@ export class TeamManager {
 	private taskCounter = 0;
 	private _routingMode: RoutingMode;
 	private readonly activePingTimeoutMs: number;
+	private readonly pendingReplies = new Set<string>();
 	private readonly activeRefreshes = new Map<string, Promise<ActiveRefreshOutcome>>();
 	readonly displayCost: boolean;
 
@@ -403,23 +405,36 @@ export class TeamManager {
 			const relay = worker.pendingRelayQuestions.find(q => q.relayId === relayId);
 			if (!relay) throw new Error(`Unknown or stale relay for ${workerId}.`);
 			if (!message.trim()) throw new Error("A relay reply requires an explicit answer.");
+			if (this.pendingReplies.has(relayId)) throw new Error(`A reply to relay ${relayId} is already in flight.`);
 			message = `Reply to ${relayId} (${JSON.stringify(relay.question)}):\n${message}`;
 		}
 		const nextDelivery = resolveWorkerMessageDelivery(worker.status, delivery);
 
-		if (nextDelivery === "steer") {
-			await this.workerManager.steerWorker(workerId, message);
-		} else if (nextDelivery === "follow_up") {
-			await this.workerManager.followUpWorker(workerId, message);
-		} else {
-			await this.workerManager.promptWorker(workerId, message);
+		if (relayId !== undefined) this.pendingReplies.add(relayId);
+		try {
+			if (nextDelivery === "steer") {
+				await this.workerManager.steerWorker(workerId, message);
+			} else if (nextDelivery === "follow_up") {
+				await this.workerManager.followUpWorker(workerId, message);
+			} else {
+				await this.workerManager.promptWorker(workerId, message);
+			}
+			if (relayId !== undefined) {
+				this.registry.upsertWorker(this.workerManager.acknowledgeRelay(workerId, relayId));
+				this.events.emit("state_change", this.snapshot());
+			}
+		} finally {
+			if (relayId !== undefined) this.pendingReplies.delete(relayId);
 		}
-
-		if (relayId !== undefined) {
-			this.registry.upsertWorker(this.workerManager.acknowledgeRelay(workerId, relayId));
-			this.events.emit("state_change", this.snapshot());
+		try {
+			await this.workerManager.refreshState(workerId);
+		} catch (error) {
+			if (relayId === undefined) throw error;
+			return {
+				...this.requireResult(workerId), delivery: nextDelivery, previousStatus, relayId,
+				refreshWarning: "Reply accepted, but worker status refresh failed. Do not resend the answer.",
+			};
 		}
-		await this.workerManager.refreshState(workerId);
 		const result = this.requireResult(workerId);
 		return { ...result, delivery: nextDelivery, previousStatus, ...(relayId ? { relayId } : {}) };
 	}

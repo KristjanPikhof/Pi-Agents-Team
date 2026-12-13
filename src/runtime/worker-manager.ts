@@ -768,7 +768,9 @@ export class WorkerManager {
 
 	private updateRelays(record: WorkerRuntimeRecord, text: string): void {
 		const questions = extractRelayQuestions(text, record.state);
-		if (!questions.length) return; // Ordinary updates do not answer pending decisions.
+		// Only a genuinely new decision can supersede the current set. A replay
+		// may contain just one already-answered member of a larger batch.
+		if (questions.every(question => record.relayReferences.has(question.relayId))) return;
 		const references = new Map<string, string>();
 		const pending = new Map(record.state.pendingRelayQuestions.map(q => [q.relayId, q]));
 		record.state.pendingRelayQuestions = questions.flatMap(question => {
@@ -795,12 +797,16 @@ export class WorkerManager {
 
 	async steerWorker(workerId: string, message: string): Promise<void> {
 		const record = this.requireMessageableWorker(workerId);
-		await record.client.steer(message);
+		if (await record.client.steer(message) === "handled") {
+			throw new Error("A Pi input handler handled the steer; it was not queued for the worker.");
+		}
 	}
 
 	async followUpWorker(workerId: string, message: string): Promise<void> {
 		const record = this.requireMessageableWorker(workerId);
-		await record.client.followUp(message);
+		if (await record.client.followUp(message) === "handled") {
+			throw new Error("A Pi input handler handled the follow-up; it was not queued for the worker.");
+		}
 	}
 
 	private requireMessageableWorker(workerId: string): WorkerRuntimeRecord {

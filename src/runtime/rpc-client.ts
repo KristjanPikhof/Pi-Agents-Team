@@ -175,12 +175,18 @@ export class RpcClient {
 		return result?.disposition;
 	}
 
-	async steer(message: string): Promise<void> {
-		await this.send<void>({ type: "steer", message });
+	async steer(message: string) {
+		return this.queueMessage("steer", message);
 	}
 
-	async followUp(message: string): Promise<void> {
-		await this.send<void>({ type: "follow_up", message });
+	async followUp(message: string) {
+		return this.queueMessage("follow_up", message);
+	}
+
+	private async queueMessage(type: "steer" | "follow_up", message: string) {
+		// Older Pi workers report success without disposition data.
+		const result = await this.send<{ disposition: "queued" | "handled" } | undefined>({ type, message });
+		return result?.disposition;
 	}
 
 	async clearQueue(signal?: AbortSignal): Promise<{ steering: string[]; followUp: string[] }> {

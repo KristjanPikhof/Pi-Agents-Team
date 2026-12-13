@@ -497,7 +497,7 @@ If the `<final_answer>` block is missing, do not synthesize from transcript tail
 
 `wait_for_agents` now wakes up early when any target raises a new relay question while others are still running (`wakeOnRelay: true` by default). When that happens the tool returns `reason: "relay_raised"` and `details.newRelays` lists which worker raised what.
 
-Inspect and `details.newRelays` show each question's `relayId`, urgency, optional choices and assumption. The assumption is not approval. Answer a specific decision with `agent_message`, for example `{"workerId":"w1","relayId":"w1:t1:1:2","message":"Use the dev branch."}`. Copy the actual ID from the decision. A stale ID is rejected; a failed delivery leaves it pending. Ordinary messages without a reference don't acknowledge decisions.
+Inspect and `details.newRelays` show each question's `relayId`, urgency, optional choices and assumption. The assumption is not approval. Answer a specific decision with `agent_message`, for example `{"workerId":"w1","relayId":"w1:t1:1:2","message":"Use the dev branch."}`. Copy the actual ID from the decision. A stale ID or concurrent reply to the same decision is rejected. Failed delivery, including a steer or follow-up consumed by a Pi input handler instead of queued, leaves the decision pending. A `refreshWarning` after acceptance means status is stale, not that delivery failed. Do not resend the answer. Ordinary messages without a reference don't acknowledge decisions.
 
 The orchestrator's pattern:
 
