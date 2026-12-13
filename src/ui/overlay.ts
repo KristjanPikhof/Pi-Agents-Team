@@ -293,6 +293,8 @@ function buildInspectText(worker: WorkerRuntimeState, transcript: string | undef
 	if (worker.error) operatorBody.push(palette.danger(sanitizeTerminalText(worker.error)));
 	for (const relay of worker.pendingRelayQuestions) {
 		operatorBody.push(`${warningBold(`[${relay.urgency}]`)} ${sanitizeTerminalText(relay.question)}`);
+		if (relay.relayId) operatorBody.push(fieldLine("relayId", sanitizeTerminalText(relay.relayId)));
+		if (relay.choices?.length) operatorBody.push(fieldLine("Choices", relay.choices.map(sanitizeTerminalText).join(", ")));
 		operatorBody.push(fieldLine("Assumption", sanitizeTerminalText(relay.assumption)));
 	}
 	if (operatorBody.length > 0) pushInspectBlock(lines, "Needs operator", operatorBody, palette, "attention");

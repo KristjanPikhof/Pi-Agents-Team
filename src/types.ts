@@ -335,6 +335,10 @@ export interface RelayQuestion {
 	resolution?: string;
 }
 
+export interface WaitRelay extends RelayQuestion {
+	profileName: string;
+}
+
 export interface WorkerSummary {
 	workerId: string;
 	taskId: string;

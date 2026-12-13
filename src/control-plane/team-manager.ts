@@ -14,6 +14,7 @@ import type {
 	TeamConfig,
 	TeamPathScope,
 	ThinkingLevel,
+	WaitRelay,
 	WorkerExtensionMode,
 	WorkerProjectTrustOverride,
 	WorkerRuntimeState,
@@ -127,6 +128,7 @@ export interface AgentResult {
 }
 
 export interface AgentMessageResult extends AgentResult {
+	relayId?: string;
 	delivery: WorkerMessageDeliveryResolved;
 	previousStatus: WorkerStatus;
 }
@@ -398,8 +400,10 @@ export class TeamManager {
 			);
 		}
 		if (relayId !== undefined) {
-			if (!worker.pendingRelayQuestions.some(q => q.relayId === relayId)) throw new Error(`Unknown or stale relay for ${workerId}.`);
+			const relay = worker.pendingRelayQuestions.find(q => q.relayId === relayId);
+			if (!relay) throw new Error(`Unknown or stale relay for ${workerId}.`);
 			if (!message.trim()) throw new Error("A relay reply requires an explicit answer.");
+			message = `Reply to ${relayId} (${JSON.stringify(relay.question)}):\n${message}`;
 		}
 		const nextDelivery = resolveWorkerMessageDelivery(worker.status, delivery);
 
@@ -417,7 +421,7 @@ export class TeamManager {
 		}
 		await this.workerManager.refreshState(workerId);
 		const result = this.requireResult(workerId);
-		return { ...result, delivery: nextDelivery, previousStatus };
+		return { ...result, delivery: nextDelivery, previousStatus, ...(relayId ? { relayId } : {}) };
 	}
 
 	async messageAllWorkers(message: string, delivery: "auto" | "steer" | "follow_up" = "auto"): Promise<AgentMessageResult[]> {
@@ -776,7 +780,7 @@ export class TeamManager {
 	): Promise<{
 		reason: "all_terminal" | "timeout" | "aborted" | "relay_raised";
 		workers: WorkerRuntimeState[];
-		newRelays?: Array<{ workerId: string; profileName: string; question: string; urgency: string }>;
+		newRelays?: WaitRelay[];
 	}> {
 		const resolved = targetIds
 			.map((id) => this.resolveWorkerId(id) ?? id)
@@ -800,17 +804,12 @@ export class TeamManager {
 			return workers.every((worker) => isTerminalWorkerStatus(worker.status));
 		};
 
-		const collectNewRelays = (): Array<{ workerId: string; profileName: string; question: string; urgency: string }> => {
-			const newRelays: Array<{ workerId: string; profileName: string; question: string; urgency: string }> = [];
+		const collectNewRelays = (): WaitRelay[] => {
+			const newRelays: WaitRelay[] = [];
 			for (const worker of snapshotTargets()) {
 				for (const relay of worker.pendingRelayQuestions) {
 					if (baselineRelays.has(relay.relayId)) continue;
-					newRelays.push({
-						workerId: worker.workerId,
-						profileName: worker.profileName,
-						question: relay.question,
-						urgency: relay.urgency,
-					});
+					newRelays.push({ ...relay, profileName: worker.profileName });
 				}
 			}
 			return newRelays;
@@ -837,7 +836,7 @@ export class TeamManager {
 				const payload: {
 					reason: typeof reason;
 					workers: WorkerRuntimeState[];
-					newRelays?: Array<{ workerId: string; profileName: string; question: string; urgency: string }>;
+					newRelays?: WaitRelay[];
 				} = { reason, workers: snapshotTargets() };
 				if (reason === "relay_raised") payload.newRelays = collectNewRelays();
 				resolve(payload);

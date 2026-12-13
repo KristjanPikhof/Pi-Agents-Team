@@ -23,7 +23,7 @@ import { registerTeamStopCommand } from "../../src/commands/team-stop.js";
 import { registerTeamAutocomplete } from "../../src/ui/autocomplete.js";
 import { buildTeamStatusLine, buildTeamWidgetLines, getTeamStatusTip, hasAnimatedWorkers } from "../../src/ui/status-widget.js";
 import { formatRelayToast, formatWorkerLabel, formatWorkerStartedToast, formatWorkerTerminalToast, formatWorkersStartedToast, formatWorkersTerminalToast } from "../../src/ui/display-grammar.js";
-import { formatAgentMessageResult, formatAgentResultNotReady, formatDelegateTaskResult, formatWaitForAgentsResult, formatWorkerCompact, formatWorkers } from "../../src/ui/tool-formatters.js";
+import { formatAgentMessageResult, formatAgentResultNotReady, formatDelegateTaskResult, formatWaitForAgentsResult, formatWorkerCompact, formatWorkers, type WaitForAgentsFormatInput } from "../../src/ui/tool-formatters.js";
 import { renderAgentToolCallTitle } from "../../src/ui/tool-renderers.js";
 import type { NormalizedWorkerEvent } from "../../src/runtime/event-normalizer.js";
 import type { WorkerPiVersionMismatchEvent } from "../../src/runtime/worker-manager.js";
@@ -53,6 +53,7 @@ const WorkerLookupSchema = Type.Object({
 const WorkerMessageSchema = Type.Object({
 	workerId: Type.String({ description: "Target worker id" }),
 	message: Type.String({ description: "Instruction for the worker" }),
+	relayId: Type.Optional(Type.String({ description: "For a decision reply, copy the exact pending relayId and give your explicit answer in message. An assumption is not approval." })),
 	delivery: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("steer"), Type.Literal("follow_up")], {
 		description:
 			'Delivery mode: "auto", "steer", or "follow_up". Omit for the default auto behavior. Applied only when the worker is running; idle/waiting_followup workers always receive the message as a fresh prompt that wakes the session and starts a new turn.',
@@ -1086,7 +1087,7 @@ export default function (pi: ExtensionAPI): void {
 			ensureNotReloading();
 			const delivery = params.delivery === "steer" || params.delivery === "follow_up" ? params.delivery : "auto";
 			const workerId = teamManager.resolveWorkerId(params.workerId) ?? params.workerId;
-			const result = await teamManager.messageWorker(workerId, params.message, delivery);
+			const result = await teamManager.messageWorker(workerId, params.message, delivery, params.relayId);
 			return {
 				content: [{ type: "text", text: formatAgentMessageResult(result) }],
 				details: result,
@@ -1115,7 +1116,7 @@ export default function (pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "wait_for_agents",
 		label: "Wait for Agents",
-		description: "Block until every target worker reaches a terminal status (idle, completed, aborted, error, exited) or until a target raises a new relay question. Also honors a timeout. Returns reason=all_terminal, relay_raised (with newRelays listed), timeout, aborted, or wrapper-only no_workers when no targets are tracked. Prefer this over repeated ping_agents polling — it consumes no tokens while waiting. Use it after delegate_task; when it returns relay_raised, answer via agent_message and call wait_for_agents again to resume.",
+		description: "Block until every target worker reaches a terminal status (idle, completed, aborted, error, exited) or until a target raises a new relay question. Also honors a timeout. Returns reason=all_terminal, relay_raised (with newRelays listed), timeout, aborted, or wrapper-only no_workers when no targets are tracked. Prefer this over repeated ping_agents polling — it consumes no tokens while waiting. Use it after delegate_task; when it returns relay_raised, answer via agent_message with the matching relayId and call wait_for_agents again to resume.",
 		parameters: WaitForAgentsSchema,
 		constrainedSampling: PREFERRED_JSON_SCHEMA_SAMPLING,
 		renderCall: renderAgentToolCallTitle("wait_for_agents"),
@@ -1124,26 +1125,18 @@ export default function (pi: ExtensionAPI): void {
 			const targetIds = params.workerIds?.length
 				? params.workerIds.map((id) => teamManager.resolveWorkerId(id) ?? id)
 				: teamManager.listWorkers().map((worker) => worker.workerId);
-			type NewRelay = { workerId: string; profileName: string; question: string; urgency: string };
-			type WaitDetails = {
-				reason: "all_terminal" | "timeout" | "aborted" | "relay_raised" | "no_workers";
-				workers: WorkerRuntimeState[];
-				newRelays?: NewRelay[];
-			};
 			if (targetIds.length === 0) {
-				const details: WaitDetails = { reason: "no_workers", workers: [] };
+				const details: WaitForAgentsFormatInput = { reason: "no_workers", workers: [] };
 				return {
 					content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
 					details,
 				};
 			}
-			const result = await teamManager.waitForTerminal(targetIds, {
+			const details = await teamManager.waitForTerminal(targetIds, {
 				timeoutMs: params.timeoutMs ?? 300_000,
 				signal,
 				wakeOnRelay: params.wakeOnRelay !== false,
 			});
-			const details: WaitDetails = { reason: result.reason, workers: result.workers };
-			if (result.newRelays) details.newRelays = result.newRelays;
 			return {
 				content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
 				details,

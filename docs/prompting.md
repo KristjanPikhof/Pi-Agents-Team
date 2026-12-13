@@ -54,7 +54,7 @@ The loop after `delegate_task`:
    - `relay_raised`: at least one running worker raised a new relay question; other targets may still be running.
    - `timeout`: default 5 min elapsed.
    - `aborted`: the wait was cancelled.
-2. If `reason === "relay_raised"`, read `details.newRelays` (each entry has `workerId`, `profileName`, `question`, `urgency`), answer each via `agent_message` (auto-routed), then call `wait_for_agents` again with the same ids to go back to sleep. Do **not** wait for every worker to finish before answering a mid-flight relay.
+2. If `reason === "relay_raised"`, read `details.newRelays` (each entry includes `workerId`, `profileName`, `taskId`, `relayId`, `question`, `urgency`, `assumption` and optional `choices`), answer each via `agent_message` with the matching `workerId`, `relayId` and an explicit `message` (auto-routed), then call `wait_for_agents` again with the same ids to go back to sleep. Do **not** wait for every worker to finish before answering a mid-flight relay.
 3. If `reason === "all_terminal"`, call `agent_result` once per worker and synthesize.
 
 `agent_settled.aborted: true` counts as a terminal worker, not a successful result. Inspect `agent_result` for the cancellation diagnostic and any partial output before deciding whether to delegate again. A worker input extension that handles a fresh prompt without starting a run produces an error immediately.
@@ -97,6 +97,8 @@ Each role uses short, machine-friendly fields:
 - `relay_question` plus `assumption` **only when** orchestrator input is genuinely needed
 
 Canonical file-list labels are `read_files` and `changed_files`. The summary parser still accepts legacy aliases such as `files_read`, `files_changed`, and display labels like `Read files`, but new prompts and examples should use the canonical labels.
+
+Group each one-line `relay_question:` with its own `assumption:`, optional `urgency:` (`low`, `medium`, `high`) and optional `choices:` bullet list. Send up to three decisions together. An assumption is not approval: ask the user if the decision exceeds the orchestrator's authority. Never reply with a default on the user's behalf.
 
 ### Placeholder relays are filtered
 

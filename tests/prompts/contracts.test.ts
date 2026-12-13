@@ -61,6 +61,9 @@ test("buildWorkerTaskPrompt includes relay guidance and scope", () => {
 		createdAt: Date.now(),
 	});
 	assert.match(prompt, /relay_question/i);
+	assert.match(prompt, /urgency:[\s\S]*choices:/);
+	assert.match(loadOrchestratorPrompt(), /relayId/);
+	assert.match(loadOrchestratorPrompt(), /not approval/i);
 	assert.match(prompt, /<final_answer>/);
 	for (const label of ["headline", "read_files", "changed_files", "risks", "next_recommendation"]) {
 		assert.ok(prompt.includes(`\`${label}:\``), `expected task prompt to require ${label}:`);

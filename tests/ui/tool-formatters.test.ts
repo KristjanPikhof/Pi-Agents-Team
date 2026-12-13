@@ -257,7 +257,7 @@ test("formatWorkerCompact surfaces error workers, pending relays, aliases, and u
 	assert.match(text, /Read files:\n- src\/from-files-read\.ts/);
 	assert.match(text, /Changed files:\n- src\/from-changed-files\.ts/);
 	assert.match(text, /Risks:\n- crash prevented completion/);
-	assert.match(text, /Pending relay questions:\n- \[high\] Retry with smaller scope\?\n  assumption: Yes/);
+	assert.match(text, /Pending relay questions:\n- \[high\] Retry with smaller scope\?\n  relayId: r1\n  assumption: Yes/);
 	assert.doesNotMatch(text, /^Usage:/m);
 	assert.doesNotMatch(text, /^Context:/m);
 });
@@ -281,11 +281,11 @@ test("wait formatter makes relay questions copyable with follow-up wait", () => 
 	const text = formatWaitForAgentsResult({
 		reason: "relay_raised",
 		workers: [makeWorker({ status: "running", currentTask: { taskId: "t1", title: "Question task", goal: "Ask", requestedBy: "orchestrator", profileName: "fixer", cwd: "/repo", contextHints: [], createdAt: 1 } })],
-		newRelays: [{ workerId: "w1", profileName: "fixer", urgency: "high", question: "Need scope?" }],
+		newRelays: [{ workerId: "w1", profileName: "fixer", urgency: "high", question: "Need scope?", relayId: "r1", taskId: "t1", createdAt: 1, choices: ["narrow", "wide"], assumption: "wait" }],
 	});
 	assert.match(text, /^Wait: relay question raised/);
 	assert.match(text, /Status: 1 relay question\(s\) need reply/);
-	assert.match(text, /Pending relay questions:\n1\. fixer \(w1\) \[high\]\n   question: Need scope\?\n   reply: send answer to w1/);
+	assert.match(text, /Pending relay questions:\n1\. fixer \(w1\) \[high\]\n   question: Need scope\?\n   choices: narrow, wide\n   assumption: wait\n   reply: send answer to w1 with relayId=r1/);
 	assert.match(text, /Next: answer relay\(s\), then wait for w1\./);
 	assert.match(text, /Workers:\n- w1 \(fixer\) · Running · Question task/);
 	assert.doesNotMatch(text, /relay_raised|agent_message|wait_for_agents|status=|task=/);

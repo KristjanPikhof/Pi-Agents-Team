@@ -1,5 +1,6 @@
 import { truncateToWidth, visibleWidth as measureVisibleWidth } from "@earendil-works/pi-tui";
-import type { DelegatedTaskInput, WorkerRuntimeState, WorkerStatus } from "../types.js";
+import { sanitizeTerminalText } from "./theme.js";
+import type { DelegatedTaskInput, WaitRelay, WorkerRuntimeState, WorkerStatus } from "../types.js";
 import { formatProfileLabel, formatWorkerDisplayId, formatWorkerIdList, formatWorkerLabel, formatWorkerStatusLabel, formatWorkerToolLabel } from "./display-grammar.js";
 import { formatContextBudget } from "./usage-format.js";
 
@@ -86,7 +87,7 @@ export interface ScanSectionInput {
 export interface WaitForAgentsFormatInput {
 	reason: "all_terminal" | "timeout" | "aborted" | "relay_raised" | "no_workers";
 	workers: WorkerRuntimeState[];
-	newRelays?: Array<{ workerId: string; profileName: string; question: string; urgency: string }>;
+	newRelays?: WaitRelay[];
 }
 
 export interface FormatWorkerDetailOptions {
@@ -173,8 +174,10 @@ function appendRelayQuestions(lines: string[], worker: WorkerRuntimeState): void
 	if (worker.pendingRelayQuestions.length === 0) return;
 	lines.push("", `${TOOL_SECTION_LABELS.relayQuestions}:`);
 	for (const relay of worker.pendingRelayQuestions) {
-		lines.push(`- [${relay.urgency}] ${relay.question}`);
-		lines.push(`  assumption: ${relay.assumption}`);
+		lines.push(`- [${relay.urgency}] ${sanitizeTerminalText(relay.question)}`);
+		lines.push(`  relayId: ${relay.relayId}`);
+		if (relay.choices?.length) lines.push(`  choices: ${relay.choices.map(sanitizeTerminalText).join(", ")}`);
+		lines.push(`  assumption: ${sanitizeTerminalText(relay.assumption)}`);
 	}
 }
 
@@ -257,8 +260,10 @@ function appendWaitRelayGuidance(lines: string[], result: WaitForAgentsFormatInp
 	lines.push("", `${TOOL_SECTION_LABELS.relayQuestions}:`);
 	for (const [index, relay] of relays.entries()) {
 		lines.push(`${index + 1}. ${formatProfileLabel(relay.profileName)} ${formatWorkerDisplayId(relay.workerId)} [${relay.urgency}]`);
-		lines.push(`   question: ${relay.question}`);
-		lines.push(`   reply: send answer to ${relay.workerId}`);
+		lines.push(`   question: ${sanitizeTerminalText(relay.question)}`);
+		if (relay.choices?.length) lines.push(`   choices: ${relay.choices.map(sanitizeTerminalText).join(", ")}`);
+		lines.push(`   assumption: ${sanitizeTerminalText(relay.assumption)}`);
+		lines.push(`   reply: send answer to ${relay.workerId} with relayId=${relay.relayId}`);
 	}
 }
 

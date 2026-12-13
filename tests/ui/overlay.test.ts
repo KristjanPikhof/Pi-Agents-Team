@@ -464,6 +464,18 @@ test("workers tab shows compact summary, selected mini header, and state-specifi
 	for (const line of lines) assert.ok(visibleWidth(line) <= 96, `line exceeds width: ${visibleWidth(line)} ${line}`);
 });
 
+test("Inspect shows each decision reference, choices and assumption safely", () => {
+	const state = makeState(1);
+	state.activeWorkers.w1!.pendingRelayQuestions = ["a", "b"].map(id => ({
+		relayId: `decision-${id}`, workerId: "w1", taskId: "t1", question: `Select ${id}?`,
+		urgency: "high", choices: ["yes\r", "no"], assumption: `wait-${id}`, createdAt: 1,
+	}));
+	const { component } = makeComponent({ state, rows: 46, cols: 64, initialWorkerId: "w1" });
+	const lines = renderPlain(component, 64);
+	assert.match(lines.join("\n"), /decision-a[\s\S]*decision-b[\s\S]*yes[\s\S]*no[\s\S]*wait-b/);
+	assert.ok(lines.every(line => visibleWidth(line) <= 64 && !line.includes("\r")));
+});
+
 test("inspect tab renders a single thinking value when not clamped", () => {
 	const state = makeState(1);
 	state.activeWorkers.w1!.requestedThinkingLevel = "medium";

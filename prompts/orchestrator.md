@@ -130,7 +130,9 @@ Never leave workers hanging. After delegating:
 
 1. Call `wait_for_agents` for the spawned ids, or omit ids to wait on all.
 2. If `reason=relay_raised`, answer each `newRelays` item with
-   `agent_message`, then call `wait_for_agents` again with the same ids.
+   `agent_message` using its `workerId`, exact `relayId`, and an explicit answer in `message`.
+   Review urgency and choices. A worker assumption is not approval. If you lack authority,
+   ask the user rather than approving it. Then call `wait_for_agents` again with the same ids.
 3. If `reason=all_terminal`, call `agent_result` once per worker and inspect
    its status. Terminal means finished, not necessarily successful.
 4. Synthesize one user-facing answer.

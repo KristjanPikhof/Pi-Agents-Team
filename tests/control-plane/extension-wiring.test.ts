@@ -17,6 +17,7 @@ import {
 	type ManagedWorkerRecord,
 	type WorkerLaunchSnapshot,
 } from "../../src/runtime/worker-manager";
+import { MockWorkerHandle, MockWorkerTransport } from "../runtime/test-helpers";
 import type { RpcSessionStats } from "../../src/runtime/rpc-client";
 import type { PersistedTeamState, WorkerRuntimeState } from "../../src/types";
 
@@ -254,7 +255,7 @@ test("extension registers control-plane tools and operator commands", () => {
 	const optionalParameters: Record<string, string[]> = {
 		delegate_task: ["cwd", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId"],
 		agent_status: ["workerId"],
-		agent_message: ["delivery"],
+		agent_message: ["delivery", "relayId"],
 		ping_agents: ["workerIds", "mode"],
 		wait_for_agents: ["workerIds", "timeoutMs", "wakeOnRelay"],
 	};
@@ -286,6 +287,33 @@ test("extension registers control-plane tools and operator commands", () => {
 	assert.ok(events.includes("agent_end"));
 	assert.ok(events.includes("agent_settled"));
 	assert.ok(events.includes("before_agent_start"));
+});
+
+test("wait and agent_message surface and answer the second decision without approving the first", async (t) => {
+	const tools: RegisteredTool[] = [];
+	extension({ registerTool(tool: RegisteredTool) { tools.push(tool); }, registerCommand() {}, on() {}, appendEntry() {}, sendMessage() {} } as any);
+	const wait = tools.find(tool => tool.name === "wait_for_agents")!.execute!;
+	const reply = tools.find(tool => tool.name === "agent_message")!.execute!;
+	assert.equal((await wait("empty", {})).details.reason, "no_workers");
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+	await team.delegateTask({ title: "Decisions", goal: "ask", profileName: "reviewer", cwd: process.cwd() });
+	t.mock.method(TeamManager.prototype, "waitForTerminal", team.waitForTerminal.bind(team));
+	t.mock.method(TeamManager.prototype, "messageWorker", team.messageWorker.bind(team));
+	const waiting = wait("wait", { workerIds: ["w1"], timeoutMs: 500 });
+	transport.completePrompt("relay_question: Allow writes?\nassumption: yes\nrelay_question: Select branch?\nurgency: high\nassumption: main\nchoices:\n- main\n- dev");
+	const result = await waiting;
+	assert.equal(result.details.reason, "relay_raised");
+	const [first, second] = result.details.newRelays;
+	assert.deepEqual(second.choices, ["main", "dev"]);
+	assert.equal(second.assumption, "main");
+	assert.equal(second.urgency, "high");
+	assert.ok(result.content[0].text.includes(second.relayId));
+	assert.equal(transport.commands.some(command => command.type === "steer"), false);
+	const sent = await reply("reply", { workerId: "w1", relayId: second.relayId, message: "Use dev" });
+	assert.equal(sent.details.relayId, second.relayId);
+	assert.deepEqual(sent.details.worker.pendingRelayQuestions.map((q: { relayId: string }) => q.relayId), [first.relayId]);
+	assert.match(transport.commands.find(command => command.type === "steer")!.message!, /Select branch\?[\s\S]*Use dev/);
 });
 
 test("agent_result hides provisional final answers until terminal settlement", async () => {

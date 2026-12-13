@@ -170,6 +170,7 @@ export function buildWorkerTaskPrompt(task: DelegatedTaskInput): string {
 			: undefined,
 		`Your final assistant message **must** wrap the complete deliverable in a single \`<final_answer>…</final_answer>\` block. Include \`headline:\`, \`read_files:\`, \`changed_files:\`, \`risks:\`, and \`next_recommendation:\` inside the block. Contents outside the block are treated as internal notes and are not sent to the orchestrator.`,
 		`Add \`relay_question:\` + \`assumption:\` inside the block **only if you genuinely need the orchestrator to decide something**. If you do not, **omit those fields entirely** — do not write \`relay_question: none\`, \`relay_question: n/a\`, \`relay_question: -\`, or any placeholder. Placeholders are treated as real questions and waste the orchestrator's attention.`,
+		`For each decision, put the question on one line, followed by its assumption, optional \`urgency:\` (low, medium, high) and optional \`choices:\` bullet list. Repeat the group for separate decisions. An assumption is not approval.`,
 	]
 		.filter((line): line is string => Boolean(line))
 		.join("\n\n");
