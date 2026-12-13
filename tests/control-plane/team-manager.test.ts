@@ -1230,6 +1230,38 @@ test("pruning a reused worker retries a late warm signal and retains only the fi
 	await team.dispose();
 });
 
+for (const pruning of [false, true]) {
+	test(pruning ? "idle compaction invalidates final prune read" : "charged toolResult invalidates pending warm read", async () => {
+		const options = { hangCommands: [] as string[], sessionStats: { cost: 0.02 } };
+		const transport = new MockWorkerTransport(options);
+		const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+		const { worker } = await team.delegateTask({ title: "billing", goal: "late charges", profileName: "reviewer", cwd: process.cwd() });
+		await settleTransport(transport);
+		const observations: number[] = [];
+		team.onStateChange(() => observations.push(team.aggregateUsage().costUsd));
+		options.hangCommands.push("get_session_stats");
+		const removal = pruning ? team.pruneTerminalWorkers() : undefined;
+		if (!pruning) transport.writeEvent({ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } });
+		await waitForMicrotasks();
+		const pending = transport.commands.at(-1)!;
+		assert.equal(pending.type, "get_session_stats");
+		const usage = { input: 20, output: 5, cost: { total: 0.01455 } };
+		transport.writeEvent(pruning
+			? { type: "compaction_end", reason: "manual", result: { usage, summary: "not a worker result" }, aborted: false, willRetry: false }
+			: { type: "message_end", message: { role: "toolResult", toolName: "read", usage, content: [] } });
+		options.hangCommands.length = 0;
+		options.sessionStats.cost = 0.038;
+		transport.writeEvent({ type: "response", command: pending.type, id: pending.id, success: true, data: { cost: 0.02345 } });
+		await removal;
+		await waitForMicrotasks();
+		assert.equal(team.aggregateUsage().costUsd, 0.038);
+		assert.ok(!observations.includes(0.02345));
+		assert.equal(transport.commands.filter(c => c.type === "get_session_stats").length, 3);
+		assert.equal(team.getWorkerStatus(worker.workerId)?.status, pruning ? undefined : "idle");
+		await team.dispose();
+	});
+}
+
 test("forced exit and timed out final reads preserve best-effort charges through prune", async () => {
 	for (const forced of [true, false]) {
 		const options = { hangCommands: [] as string[], sessionStats: { cost: 0.054321 } };

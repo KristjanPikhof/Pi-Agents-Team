@@ -1788,8 +1788,8 @@ test("assistant ring buffer caps line and byte budget", async () => {
 	assert.ok(last.index >= 299, `expected monotonic indexes preserved across cap, last=${last.index}`);
 });
 
-test("tool results stay out of assistant Activity, transcripts, relays, and usage", async () => {
-	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+test("tool results trigger cumulative stats without adding assistant Activity, transcripts, relays, or message usage", async () => {
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false, sessionStats: { cost: 0.02345 } });
 	const manager = await launchRuntimeTestWorker("message-roles", transport);
 	try {
 		await manager.promptWorker("message-roles", "Inspect a file");
@@ -1810,7 +1810,10 @@ test("tool results stay out of assistant Activity, transcripts, relays, and usag
 		assert.equal(manager.getWorkerTranscript("message-roles"), transcript);
 		assert.equal(after.finalAnswer, before.finalAnswer);
 		assert.deepEqual(after.pendingRelayQuestions, before.pendingRelayQuestions);
-		assert.deepEqual(after.usage, before.usage);
+		assert.deepEqual(after.usage, { ...before.usage, costUsd: 0.02345, contextTokens: undefined,
+			contextWindow: undefined, contextPercent: undefined, contextRemainingTokens: undefined });
+		assert.equal(transport.commands.filter(command => command.type === "get_session_stats").length, 1);
+		assert.equal(after.status, "running");
 		const activity = manager.getWorkerActivity("message-roles")!;
 		assert.equal(activity.filter((event) => event.toolCallId === "read-1").length, 1);
 		assert.equal(activity.at(-1)?.toolName, "read");

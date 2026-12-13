@@ -223,7 +223,7 @@ To clear every worker row: `/team-stop all` to stop every live worker, then `p` 
 
 ## See aggregate token usage and cost
 
-Assistant messages give a running estimate. After settlement and on usage entries, the team requests cumulative Pi statistics in the background. This includes charges for tools, summaries and idle cache warming when Pi reports them. The snapshot replaces the estimate; it is not an extra charge. A slow or failed read leaves the previous observation visible without delaying the answer. Refresh `/team` to try again.
+Assistant messages give a running estimate. After settlement, on usage entries and when a tool result or compaction reports usage, the team requests cumulative Pi statistics in the background. This includes charges for tools, summaries and idle cache warming when Pi reports them. The snapshot replaces the estimate; it is not an extra charge. A slow or failed read leaves the previous observation visible without delaying the answer. Refresh `/team` to try again.
 
 Close, prune and session shutdown (including reload) request a final snapshot from each attached worker. If a worker exits unexpectedly, is still running at shutdown or misses the deadline, **best effort** marks the last observed total in Cost and the footer. That flag survives pruning and reload. Reusing a worker continues the same cumulative session, not a second bill.
 

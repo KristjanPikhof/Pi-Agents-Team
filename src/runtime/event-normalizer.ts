@@ -201,6 +201,7 @@ export function normalizeRpcEvent(event: RpcEvent): NormalizedWorkerEvent[] {
 		}
 		case "message_end": {
 			const message = asRecord(event.message);
+			if (message.role === "toolResult" && message.usage) return [{ type: "worker_usage_entry", timestamp: now() }];
 			return Object.keys(message).length > 0 ? [{ type: "worker_message", message, timestamp: now() }] : [];
 		}
 		case "tool_execution_start":
@@ -238,8 +239,8 @@ export function normalizeRpcEvent(event: RpcEvent): NormalizedWorkerEvent[] {
 		case "agent_end":
 			return [{ type: "worker_agent_end", messages: Array.isArray(event.messages) ? event.messages : undefined, timestamp: now() }];
 		case "compaction_start":
-		case "compaction_end":
-			return [{
+		case "compaction_end": {
+			const events: NormalizedWorkerEvent[] = [{
 				type: event.type === "compaction_start" ? "worker_compaction_started" : "worker_compaction_finished",
 				reason: event.reason === "manual" || event.reason === "threshold" || event.reason === "overflow" ? event.reason : undefined,
 				aborted: event.aborted === true,
@@ -247,6 +248,12 @@ export function normalizeRpcEvent(event: RpcEvent): NormalizedWorkerEvent[] {
 				errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : undefined,
 				timestamp: now(),
 			}];
+			// Usage is independent of the lifecycle diagnostic, even for idle manual compaction.
+			if (event.type === "compaction_end" && asRecord(event.result).usage) {
+				events.push({ type: "worker_usage_entry", timestamp: now() });
+			}
+			return events;
+		}
 		case "auto_retry_start":
 		case "auto_retry_end": {
 			const error = event.type === "auto_retry_start" ? event.errorMessage : event.finalError;
