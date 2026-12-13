@@ -18,7 +18,7 @@ Three opinionated choices:
 
 ## Write scope comparisons
 
-`TaskRegistry` compares proposed writable roots with transient worker/task owners. It checks both absolute names under the effective cwd and physical paths through the deepest existing ancestor, so a not-yet-created file under a symlink can conflict. Equal roots and ancestors in either direction overlap; siblings such as `src` and `src2` do not. Readers supply no write roots. This coordination check grants no permissions and provides no filesystem sandbox.
+`TaskRegistry` compares proposed writable roots with transient worker/task owners. It checks both absolute names under the effective cwd and physical paths through the deepest existing ancestor, so a not-yet-created file under a symlink can conflict. Equal roots and ancestors in either direction overlap; siblings such as `src` and `src2` do not. For missing names differing only in case, the conflict check compares existing case variants on the volume by device and inode without creating probe files. This never relaxes authorization. Readers supply no write roots. This coordination check grants no permissions and provides no filesystem sandbox.
 
 `TeamManager` reserves synchronously before spawning, refreshing reuse stats or waking an idle worker. It checks authorization and root identity again at the prompt boundary. Reservations and conflict tokens are process-local, never persisted. A stats update for the prior idle task cannot release a pending reuse. Prompt rejection and terminal events release ownership; a timed-out broadcast receipt does not release a still-running wake.
 

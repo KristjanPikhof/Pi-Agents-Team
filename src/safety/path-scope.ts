@@ -1,16 +1,21 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { lstatSync, opendirSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { TeamPathScope } from "../types.js";
 
 // Resolve the deepest existing ancestor, including for files a worker will create.
 // A dangling link is an existing entry: fail closed rather than treating it as absent.
-function physicalPath(path: string): string {
+function existingAncestor(path: string): string {
 	let ancestor = path;
 	while (!lstatSync(ancestor, { throwIfNoEntry: false })) {
 		const parent = dirname(ancestor);
 		if (parent === ancestor) throw new Error(`Cannot resolve path scope: ${path}`);
 		ancestor = parent;
 	}
+	return ancestor;
+}
+
+function physicalPath(path: string): string {
+	const ancestor = existingAncestor(path);
 	return resolve(realpathSync.native(ancestor), relative(ancestor, path));
 }
 
@@ -20,8 +25,41 @@ export function writeRoots(scope: TeamPathScope | undefined, cwd: string): strin
 	return [...new Set([...roots, ...roots.map(physicalPath)])];
 }
 
+// Compare an existing entry with a case variant, never create a probe file.
+// A mount point's own name belongs to its parent volume, so look inside it.
+function ignoresCase(path: string): boolean {
+	let entry = realpathSync.native(existingAncestor(path));
+	while (dirname(entry) !== entry && lstatSync(entry).dev === lstatSync(dirname(entry)).dev) {
+		if (/[a-z]/i.test(basename(entry))) return aliasesCaseVariant(entry);
+		entry = dirname(entry);
+	}
+	const dir = opendirSync(entry);
+	try {
+		for (let item = dir.readSync(); item; item = dir.readSync()) {
+			if (/[a-z]/i.test(item.name)) return aliasesCaseVariant(join(entry, item.name));
+		}
+	} finally {
+		dir.closeSync();
+	}
+	// No observable case distinction on an empty volume: conservatively conflict.
+	return true;
+}
+
+function aliasesCaseVariant(path: string): boolean {
+	const variant = basename(path).replace(/[a-z]/i, c => c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase());
+	const actual = lstatSync(path);
+	const other = lstatSync(join(dirname(path), variant), { throwIfNoEntry: false });
+	return actual.dev === other?.dev && actual.ino === other.ino;
+}
+
 export function writeRootsOverlap(left: string[], right: string[]): boolean {
-	return left.some(a => right.some(b => isAbsolutePathWithinRoot(a, b) || isAbsolutePathWithinRoot(b, a)));
+	return left.some(a => right.some(b => {
+		if (isAbsolutePathWithinRoot(a, b) || isAbsolutePathWithinRoot(b, a)) return true;
+		// Case folding is for coordination only, never for scope authorization.
+		const x = a.toLowerCase();
+		const y = b.toLowerCase();
+		return (isAbsolutePathWithinRoot(x, y) || isAbsolutePathWithinRoot(y, x)) && ignoresCase(a);
+	}));
 }
 
 export function normalizePathScope(pathScope: TeamPathScope | undefined, cwd: string): TeamPathScope | undefined {

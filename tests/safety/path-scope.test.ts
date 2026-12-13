@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { statSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import test from "node:test";
@@ -20,6 +20,20 @@ test("write conflicts use cwd, path components and owner/task identity, never re
 	assert.deepEqual(conflicts(writeRoots({ ...scope("src"), allowWrite: false }, cwd)), []);
 	assert.deepEqual(conflicts(writeRoots(undefined, cwd)), []);
 	if (process.platform === "win32") assert.deepEqual(conflicts(writeRoots(scope("SRC"), cwd)), [owner]);
+});
+
+test("missing writer names follow the existing volume's case rules without widening authorization", () => {
+	const cwd = process.cwd();
+	const actual = statSync("src/usage.ts");
+	const variant = statSync("src/USAGE.TS", { throwIfNoEntry: false });
+	const insensitive = actual.dev === variant?.dev && actual.ino === variant.ino;
+	const owner = { workerId: "w1", taskId: "t1", roots: writeRoots(scope("src/new-scope-test.ts"), cwd) };
+	const registry = new TaskRegistry();
+	for (const name of ["src/NEW-SCOPE-TEST.ts", "src/New-Scope-Test.ts/child"]) {
+		assert.equal(registry.writeConflicts(writeRoots(scope(name), cwd), [owner]).length, Number(insensitive));
+	}
+	assert.equal(registry.writeConflicts(writeRoots(scope("src/NEW-SCOPE-TEST.ts2"), cwd), [owner]).length, 0);
+	if (process.platform !== "win32") assert.equal(isPathScopeNarrowerOrEqual(scope("src/NEW"), scope("src/new"), cwd), false);
 });
 
 test("symlink aliases include nonexistent descendants without authorizing escapes", t => {
