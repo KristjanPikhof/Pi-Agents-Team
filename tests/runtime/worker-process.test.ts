@@ -13,6 +13,9 @@ import { RpcClient } from "../../src/runtime/rpc-client";
 import { buildPiVersionArgs, HOST_PI_VERSION, probeWorkerPiVersion, type ProbeWorkerPiVersion } from "../../src/runtime/pi-version";
 import { isolatedPiEnv } from "../integration/isolated-pi-env";
 import { MockWorkerHandle, MockWorkerTransport } from "./test-helpers";
+import { TeamManager } from "../../src/control-plane/team-manager";
+import { CompactPersistenceJournal, restorePersistedTeamState } from "../../src/control-plane/persistence";
+import { DEFAULT_TEAM_CONFIG } from "../../src/config";
 
 test("buildWorkerProcessArgs maps trusted project decision to --approve", () => {
 	const args = buildWorkerProcessArgs({ cwd: process.cwd(), projectTrust: "approve" });
@@ -447,6 +450,68 @@ test("Pi session_start dialog without an active stdin reader times out and relea
 	assert.equal(manager.hasWorker("dialog"), false);
 	await handle.waitForExit();
 });
+
+if (process.platform !== "win32") {
+	for (const duringRead of [false, true]) {
+		test(`manager reaps resistant descendant when wrapper exits ${duringRead ? "during" : "before"} final read`, { timeout: 10_000 }, async t => {
+			const child = `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); process.send('ready');`;
+			const wrapper = `
+				const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+				child.once('message', () => require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+					const { type: command, id } = JSON.parse(line);
+					if (command === 'get_session_stats') process.exit(0);
+					console.log(JSON.stringify({ type: 'response', command, id, success: true, data: { isStreaming: false } }));
+				}));`;
+			const handle = spawnWorkerProcess({ cwd: process.cwd(), command: process.execPath, baseArgs: ["-e", wrapper] });
+			t.after(() => handle.dispose("SIGTERM"));
+			const manager = new WorkerManager(() => handle);
+			await manager.launchWorker({ workerId: "wrapper", profileName: "fixer", task: {} as any, cwd: process.cwd() });
+			if (!duringRead) {
+				await assert.rejects(manager.refreshStats("wrapper"));
+				await handle.waitForExit();
+			}
+			const start = performance.now();
+			const disposal = manager.dispose();
+			assert.equal(manager.dispose(), disposal);
+			await disposal;
+			assert.equal((await handle.waitForExit()).code, 0);
+			assert.ok(performance.now() - start >= 1200, "preserve EOF grace for surviving descendants");
+			// Only the descendant holds stdout after the wrapper exits.
+			if (!handle.transport.stdout.readableEnded) await once(handle.transport.stdout, "end", { signal: AbortSignal.timeout(1500) });
+			assert.equal(handle.transport.stdout.readableEnded, true);
+		});
+	}
+
+	test("SIGTERM after ignored EOF marks the final snapshot best effort through prune and replay", { timeout: 10_000 }, async t => {
+		const script = `
+			setInterval(() => {}, 1000);
+			require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+				const { type: command, id } = JSON.parse(line);
+				const data = command === 'get_session_stats' ? { cost: 0.038 } : { isStreaming: false };
+				console.log(JSON.stringify({ type: 'response', command, id, success: true, data }));
+			});`;
+		const handle = spawnWorkerProcess({ cwd: process.cwd(), command: process.execPath, baseArgs: ["-e", script] });
+		t.after(() => handle.dispose("SIGTERM"));
+		const workerManager = new WorkerManager(() => handle);
+		const team = new TeamManager({ workerManager });
+		const journal = new CompactPersistenceJournal();
+		journal.reset(team.snapshot(), DEFAULT_TEAM_CONFIG);
+		const customType = DEFAULT_TEAM_CONFIG.persistence.stateCustomType;
+		const entries: { type: string; customType: string; data: unknown }[] = [];
+		team.onStateChange(state => {
+			for (const data of journal.collect(state, DEFAULT_TEAM_CONFIG)) entries.push({ type: "custom", customType, data });
+		});
+		await workerManager.launchWorker({ workerId: "forced", profileName: "fixer", task: {} as any, cwd: process.cwd() });
+		await team.dispose();
+		assert.equal((await handle.waitForExit()).signal, "SIGTERM");
+		assert.equal(team.getWorkerStatus("forced")?.usage.bestEffort, true);
+		await team.pruneTerminalWorkers();
+		const retained = restorePersistedTeamState(entries, customType).prunedWorkerUsageTotals;
+		assert.equal(retained.bestEffort, true);
+		assert.equal(retained.costUsd, 0.038);
+		assert.equal(retained.workers, 1);
+	});
+}
 
 test("voluntary disposal shares one EOF shutdown and lets slow cleanup finish", async () => {
 	const handle = spawnWorkerProcess({

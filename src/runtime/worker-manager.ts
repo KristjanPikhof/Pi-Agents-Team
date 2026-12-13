@@ -926,7 +926,9 @@ export class WorkerManager {
 				// TeamManager cannot reach its follow-up shutdown when abort rejects
 				// or hangs. Bounded disposal prevents either failure from stranding
 				// the cancellation call forever.
-				await this.disposeHandleBounded(record.handle, `abort cleanup for ${workerId}`, "SIGTERM");
+				record.closing = true;
+				record.cleanup ??= this.disposeHandleBounded(record.handle, `abort cleanup for ${workerId}`, "SIGTERM");
+				await record.cleanup;
 			} catch (errorDuringShutdown) {
 				shutdownError = errorDuringShutdown;
 			}
@@ -1186,7 +1188,7 @@ export class WorkerManager {
 	}
 
 	private finishWorker(record: WorkerRuntimeRecord, signal?: NodeJS.Signals): Promise<void> {
-		if (record.exited) return Promise.resolve();
+		// Wrapper exit ends RPC, not ownership of the worker process group.
 		record.closing = true;
 		return record.cleanup ??= this.reconcileAndDispose(record, signal);
 	}
@@ -1208,9 +1210,8 @@ export class WorkerManager {
 		} finally {
 			clearTimeout(timer);
 		}
-		if (record.exited) return;
 		try {
-			if (record.finalUsageRevision !== record.usageRevision) {
+			if (!record.exited && record.finalUsageRevision !== record.usageRevision) {
 				record.state.usage.bestEffort = true;
 				this.publishUsage(record);
 			}
@@ -1705,7 +1706,7 @@ export class WorkerManager {
 				break;
 			case "worker_exit": {
 				record.exited = true;
-				if (record.finalUsageRevision !== record.usageRevision || event.signal === "SIGKILL" || event.error || event.code) {
+				if (record.finalUsageRevision !== record.usageRevision || event.signal !== null || event.error || event.code) {
 					record.state.usage.bestEffort = true;
 				}
 				record.usageRevision++;

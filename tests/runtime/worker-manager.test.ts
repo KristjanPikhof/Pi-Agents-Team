@@ -2387,4 +2387,5 @@ test("hung queue clearing terminates the process without sending abort", async (
 		assert.equal(transport.commands.some((command) => command.type === "abort"), false);
 		assert.equal(manager.getWorker("hung-clear")?.state.status, "aborted");
 	} finally { await manager.dispose(); }
+	assert.equal(handle.disposeCalls, 1, "manager shutdown shares abort fallback cleanup");
 });

@@ -225,7 +225,7 @@ To clear every worker row: `/team-stop all` to stop every live worker, then `p` 
 
 Assistant messages give a running estimate. After settlement, on usage entries and when a tool result or compaction reports usage, the team requests cumulative Pi statistics in the background. This includes charges for tools, summaries and idle cache warming when Pi reports them. The snapshot replaces the estimate; it is not an extra charge. A slow or failed read leaves the previous observation visible without delaying the answer. Refresh `/team` to try again.
 
-Close, prune and session shutdown (including reload) request a final snapshot from each attached worker. If a worker exits unexpectedly, is still running at shutdown or misses the deadline, **best effort** marks the last observed total in Cost and the footer. That flag survives pruning and reload. Reusing a worker continues the same cumulative session, not a second bill.
+Close, prune and session shutdown (including reload) request a final snapshot from each attached worker. If a worker exits unexpectedly, needs a termination signal after ignoring EOF, is still running at shutdown or misses the deadline, **best effort** marks the last observed total in Cost and the footer. That flag survives pruning and reload. Reusing a worker continues the same cumulative session, not a second bill.
 
 Pi 1.10’s global `cacheWarming` setting defaults to `"idle"`. Eligible caches can stay warm for up to 30 minutes between runs, so a settled worker may still incur charges. `"streaming"` limits warming to active runs and `"off"` disables it. The team does not change these settings. Close an idle worker if you no longer need its session.
 
