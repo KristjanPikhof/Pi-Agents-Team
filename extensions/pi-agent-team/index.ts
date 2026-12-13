@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync } from "node:fs";
 import { captureSessionFileBoundary, recoverSessionAppend } from "../../src/control-plane/session-boundary.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -147,6 +148,18 @@ function getProcessStableScaffoldFreshnessToasts(): Set<string> {
 	const freshnessToasts = new Set<string>();
 	store[SCAFFOLD_FRESHNESS_TOASTS_KEY] = freshnessToasts;
 	return freshnessToasts;
+}
+
+// Pi can roll back its in-memory index after a durable write. A manager or
+// branch key would lose that uncertainty on reload or navigation.
+function nativeUsageFailureLatch(sessionId: string) {
+	const key = Symbol.for("pi-agents-team.nativeUsageFailedSessions");
+	const store = globalThis as typeof globalThis & Record<symbol, Set<string> | undefined>;
+	const failed = store[key] ??= new Set<string>();
+	const digest = createHash("sha256").update(sessionId).digest("hex");
+	// Never evict uncertain sessions. At capacity disable reporting process-wide.
+	const blocked = () => failed.size >= 256 || failed.has(digest);
+	return { blocked, block: () => { if (!blocked()) failed.add(digest); } };
 }
 
 function getProcessStablePersistenceIntegrityBlocks(): WeakSet<object> {
@@ -839,14 +852,21 @@ export default function (pi: ExtensionAPI): void {
 		}
 		const session = ctx.sessionManager;
 		const sessionId = session.getSessionId?.();
-		if (typeof pi.appendUsage !== "function" || !sessionId || typeof session.getEntries !== "function") {
+		if (typeof pi.appendUsage !== "function" || typeof sessionId !== "string" || !sessionId || typeof session.getEntries !== "function") {
 			if (ctx.hasUI) ctx.ui.notify("Native worker usage unsupported by this Pi host; team totals only.", "warning");
+			return () => {};
+		}
+		const latch = nativeUsageFailureLatch(sessionId);
+		const paused = "Native worker usage paused; Pi totals may be incomplete. Team accounting continues.";
+		if (latch.blocked()) {
+			if (ctx.hasUI) ctx.ui.notify(paused, "warning");
 			return () => {};
 		}
 		if (ctx.hasUI) ctx.ui.notify("Pi session totals now combine host and attributable worker usage. Coverage is partial; team Σ stays agents-only.", "info");
 		let active = true;
 		const unsubscribe = manager.onWorkerCharge(({ identity, provider, model, usage }) => {
-			if (!active || reloading || teamManager !== manager || !activeContext) return;
+			if (!active || reloading || teamManager !== manager || !activeContext || latch.blocked()) return;
+			let attempted = false;
 			try {
 				if (activeContext.sessionManager !== session || session.getSessionId() !== sessionId
 					|| persistenceIntegrityBlockedManagers.has(session)) return;
@@ -859,12 +879,14 @@ export default function (pi: ExtensionAPI): void {
 					if (entry.type === "message" && entry.message.role === "assistant" && entry.message.provider === provider
 						&& entry.message.responseId && responseIdentity(entry.message.provider, entry.message.responseId) === identity) return;
 				}
+				attempted = true;
 				pi.appendUsage({ kind: "pi-agents-team", provider, model, usage, note });
 				observePersistenceAppendLeaf();
 			} catch {
 				// An append may have committed before throwing. Never retry it.
+				if (attempted) latch.block();
 				active = false;
-				if (ctx.hasUI) ctx.ui.notify("Native worker usage paused; Pi totals may be incomplete. Team accounting continues.", "warning");
+				if (ctx.hasUI) ctx.ui.notify(paused, "warning");
 			}
 		});
 		return () => { active = false; unsubscribe(); };

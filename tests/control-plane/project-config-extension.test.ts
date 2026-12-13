@@ -1,6 +1,7 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { SessionManager, type UsageRecord } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -198,7 +199,7 @@ test("Pi totals accept one precise worker record, not host charges, sibling repl
 		if (fail) throw new Error("uncertain append");
 	});
 	const ctx = createSessionContext(root, notifications);
-	ctx.sessionManager = { getSessionId: () => "host", getBranch: () => [], getEntries: () => entries };
+	ctx.sessionManager = { getSessionId: () => "host-uncertain-write", getBranch: () => [], getEntries: () => entries };
 	const usage = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.000123456789, totalFromProvider: true } };
 	const charge = { provider: "p", model: "response", identity: responseIdentity("p", "worker"), usage };
@@ -223,6 +224,62 @@ test("Pi totals accept one precise worker record, not host charges, sibling repl
 	assert.equal(entries.length, 3);
 	assert.ok(notifications.some(n => /paused/.test(n.message)));
 	await handlers.get("session_shutdown")?.({}, ctx);
+});
+
+test("durable native append followed by Pi rollback blocks replay across navigation and factory reload only in that session", async t => {
+	const root = mkdtempSync(join(tmpdir(), "pi-team-native-rollback-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	writeProjectConfig(root, buildConfig({}, { nativeUsage: true }));
+	const session = SessionManager.create(root, root);
+	const usage = { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1,
+		cost: { input: 0.01, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 } };
+	const charge = { identity: responseIdentity("p", "retry"), provider: "p", model: "response", usage };
+	const rootId = session.appendMessage({ role: "assistant", api: "anthropic-messages", content: [], provider: "p",
+		model: "host", stopReason: "stop", timestamp: Date.now(), usage });
+	const path = session.getSessionFile()!;
+	const secondView = SessionManager.open(path, root);
+	const persist = session._persist.bind(session);
+	session._persist = entry => {
+		session._persist = persist;
+		persist(entry);
+		throw new Error("lost acknowledgement after durable write");
+	};
+	const listeners = new Set<(charge: WorkerCharge) => void>();
+	t.mock.method(TeamManager.prototype, "onWorkerCharge", (listener: (charge: WorkerCharge) => void) => {
+		listeners.add(listener);
+		return () => listeners.delete(listener);
+	});
+	const replay = () => listeners.forEach(listener => listener(charge));
+	async function start(manager: SessionManager) {
+		const { handlers, notifications } = createExtensionHarness([], value => {
+			const { kind, provider, model, usage, note } = value as UsageRecord;
+			manager.appendUsage(kind, provider, model, usage, note);
+		});
+		const ctx = createSessionContext(root, notifications);
+		ctx.sessionManager = manager;
+		await handlers.get("session_start")?.({ reason: "reload" }, ctx);
+		return { handlers, ctx, notifications };
+	}
+	const first = await start(session);
+	replay();
+	assert.equal(session.getLeafId(), rootId);
+	assert.ok(!session.getEntries().some(entry => entry.type === "usage"));
+	await first.handlers.get("session_tree")?.({ oldLeafId: rootId }, first.ctx);
+	replay();
+	await first.handlers.get("session_shutdown")?.({}, first.ctx);
+	for (const view of [session, secondView]) {
+		const reload = await start(view);
+		assert.ok(reload.notifications.some(n => /Native worker usage paused/.test(n.message)));
+		replay();
+		await reload.handlers.get("session_shutdown")?.({}, reload.ctx);
+	}
+	const durable = SessionManager.open(path, root).getEntries().filter(entry => entry.type === "usage");
+	assert.deepEqual(durable.map(entry => entry.usage.cost.total), [0.01]);
+	const other = SessionManager.inMemory(root);
+	const fresh = await start(other);
+	replay();
+	assert.equal(other.getEntries().filter(entry => entry.type === "usage").length, 1);
+	await fresh.handlers.get("session_shutdown")?.({}, fresh.ctx);
 });
 
 function makeWorkerState() {
