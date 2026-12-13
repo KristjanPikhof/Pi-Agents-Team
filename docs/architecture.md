@@ -301,7 +301,7 @@ A rejected navigation guard never enters append recovery. For a thrown persisted
 
 Shutdown keeps the state listener attached while `TeamManager.dispose()` publishes final `exited` transitions. It then performs the final bounded flush, detaches the listener, and warns explicitly if an uncommitted transition is still unsaved.
 
-Tree navigation gives pending data one bounded retry before the tree changes, with every append guarded to the origin branch. Cancelled or aborted navigation emits no confirmed tree event, so pending data remains retryable on that branch. Confirmed navigation discards any unresolved old-branch suffix, warns once, and restores the new active branch. Old records are never cross-written to the new branch.
+Tree navigation gives pending data one bounded retry before the tree changes, with every append guarded to the origin branch. Cancelled or aborted navigation emits no confirmed tree event, so pending data remains retryable on that branch. Confirmed navigation discards any unresolved old-branch suffix, warns once, and restores the new active branch. Old records are never cross-written to the new branch. A process-wide weak set keys the integrity block by manager, not leaf: cancellation, confirmed navigation and a new extension factory on `/reload` cannot release it. Reopening from verified JSONL builds a fresh manager and journal from the durable branch, not from the old manager's private index.
 
 ### Growth telemetry
 
