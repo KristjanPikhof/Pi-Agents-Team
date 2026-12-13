@@ -283,7 +283,7 @@ test("loadActiveTeamConfig prefers the nearest ancestor config when multiple exi
 	assert.equal(result.projectRoot, nestedRoot);
 	const reviewer = result.config.profiles.find((profile) => profile.name === "reviewer");
 	assert.equal(reviewer?.promptPath, join(nestedRoot, "prompts", "reviewer.md"));
-	assert.doesNotMatch(reviewer?.promptPath ?? "", /packages\/prompts\/reviewer\.md$/);
+	assert.notEqual(reviewer?.promptPath, join(parentApp, "prompts", "reviewer.md"));
 });
 
 test("loadActiveTeamConfig disables delegation when project paths escape the discovered root", () => {
@@ -303,7 +303,7 @@ test("loadActiveTeamConfig disables delegation when project paths escape the dis
 	assert.equal(result.delegationEnabled, false);
 	assert.ok(result.diagnostics.some((diagnostic) => /within the project root/.test(diagnostic.message)));
 	const reviewer = result.config.profiles.find((profile) => profile.name === "reviewer");
-	assert.match(reviewer?.promptPath ?? "", /prompts\/agents\/reviewer\.md$/);
+	assert.equal(reviewer?.promptPath, "prompts/agents/reviewer.md");
 });
 
 test("loadActiveTeamConfig accepts external role path scopes by default", () => {
