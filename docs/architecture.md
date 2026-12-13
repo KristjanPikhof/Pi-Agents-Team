@@ -122,6 +122,8 @@ not copied into runtime diagnostics; only their counts are retained.
 
 `WorkerManager.launchWorker` probes the selected worker command with `--version` before creating the RPC process. The host version comes from Pi's exported `VERSION`; workers must report a parseable Pi version at or above `1.1.0`. An old version, missing command, failed probe, or unparseable output rejects the launch before `pi --mode rpc` starts, with guidance to update the selected command or `rpc.command`.
 
+The probe and RPC launch use the same spawn selector: Node on POSIX and the extension’s direct `cross-spawn` dependency (`^7.1.2`) on Windows. The executable and argument array stay separate. Only the probe replaces the RPC suffix with `--version`. Pi `1.1.0` can retain its own older `cross-spawn`; the extension does not override host dependencies.
+
 The probe keeps a promise cache keyed by the resolved command and any CLI entrypoint prefix. Concurrent first launches share that promise, and later launches reuse the result rather than spawning another version check. This applies to the default and custom worker commands, so injected test launchers must also inject a probe and never fall through to a machine-global `pi`.
 
 Exact host/worker patch equality is not required. A supported worker version that differs from the host emits one non-fatal warning per extension session; an exact match emits none. This is a minimum-version gate, not an upper-bound policy.

@@ -1,12 +1,9 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import { basename, delimiter, extname, isAbsolute, resolve, win32 } from "node:path";
 import { VERSION } from "@earendil-works/pi-coding-agent";
-
-const require = createRequire(import.meta.url);
-const crossSpawn = require("cross-spawn") as typeof nodeSpawn;
+import { selectWorkerSpawn } from "./worker-process.js";
 
 export const HOST_PI_VERSION = VERSION;
 export const MINIMUM_WORKER_PI_VERSION = "1.1.0";
@@ -284,7 +281,7 @@ function tryKill(child: KillableChild): void {
 
 export async function terminateWindowsProcessTree(
 	child: KillableChild,
-	spawnTaskkill: TaskkillSpawn = crossSpawn as unknown as TaskkillSpawn,
+	spawnTaskkill: TaskkillSpawn = selectWorkerSpawn("win32") as unknown as TaskkillSpawn,
 	timeoutMs = 500,
 ): Promise<void> {
 	if (child.pid === undefined) {
@@ -328,7 +325,7 @@ async function terminateProcessTree(child: ReturnType<typeof nodeSpawn>): Promis
 }
 
 export const runPiVersionCommand: RunPiVersionCommand = ({ command, args, cwd, env, timeoutMs }) => new Promise((resolveResult) => {
-	const spawn = process.platform === "win32" ? crossSpawn : nodeSpawn;
+	const spawn = selectWorkerSpawn();
 	const child = spawn(command, args, {
 		cwd,
 		env,

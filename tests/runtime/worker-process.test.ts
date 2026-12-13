@@ -1,14 +1,15 @@
 import test from "node:test";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { createRequire } from "node:module";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { buildWorkerProcessArgs, resolveWorkerSpawnImplementation, spawnWorkerProcess, terminateWindowsWorkerTree } from "../../src/runtime/worker-process";
+import { buildWorkerProcessArgs, resolveWorkerSpawnImplementation, selectWorkerSpawn, spawnWorkerProcess, terminateWindowsWorkerTree } from "../../src/runtime/worker-process";
 import { WorkerManager } from "../../src/runtime/worker-manager";
 import { RpcClient } from "../../src/runtime/rpc-client";
-import { HOST_PI_VERSION, type ProbeWorkerPiVersion } from "../../src/runtime/pi-version";
+import { buildPiVersionArgs, HOST_PI_VERSION, type ProbeWorkerPiVersion } from "../../src/runtime/pi-version";
 import { MockWorkerHandle, MockWorkerTransport } from "./test-helpers";
 
 test("buildWorkerProcessArgs maps trusted project decision to --approve", () => {
@@ -124,6 +125,25 @@ test("buildWorkerProcessArgs ignores explicit extensions in disable mode", () =>
 	assert.ok(args.includes("--no-extensions"));
 	assert.ok(!args.includes("--extension"));
 	assert.ok(args.includes("--no-skills"));
+});
+
+test("Windows spawn selection preserves separate probe and RPC arguments", async () => {
+	const spawn = selectWorkerSpawn("win32");
+	assert.equal(spawn, createRequire(import.meta.url)("cross-spawn"));
+	const prefix = ["-e", "console.log(JSON.stringify(process.argv.slice(1)))", "--", String.raw`C:\Pi & Tools\cli.js`];
+	const baseArgs = [...prefix, "--mode", "rpc", "--no-session"];
+	const prompt = String.raw`C:\Team Files\worker (1).md`;
+	const readArgs = async (args: string[]) => {
+		const child = spawn(process.execPath, args, { stdio: "pipe" });
+		let output = "";
+		child.stdout.on("data", (chunk) => { output += chunk; });
+		const [code] = await once(child, "close");
+		assert.equal(code, 0);
+		return JSON.parse(output);
+	};
+	assert.deepEqual(await readArgs(buildPiVersionArgs(baseArgs)), [prefix[3], "--version"]);
+	const launch = buildWorkerProcessArgs({ cwd: process.cwd(), baseArgs, systemPromptPath: prompt });
+	assert.deepEqual(await readArgs(launch), [prefix[3], "--mode", "rpc", "--no-session", "--append-system-prompt", prompt]);
 });
 
 test("resolveWorkerSpawnImplementation uses cross-spawn on Windows", () => {

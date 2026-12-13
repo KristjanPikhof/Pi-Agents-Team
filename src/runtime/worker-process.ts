@@ -14,7 +14,7 @@ export function resolveWorkerSpawnImplementation(platform: NodeJS.Platform = pro
 	return platform === "win32" ? "cross-spawn" : "node:child_process";
 }
 
-function selectSpawn(platform: NodeJS.Platform = process.platform): typeof nodeSpawn {
+export function selectWorkerSpawn(platform: NodeJS.Platform = process.platform): typeof nodeSpawn {
 	return resolveWorkerSpawnImplementation(platform) === "cross-spawn" ? crossSpawn : nodeSpawn;
 }
 
@@ -251,7 +251,7 @@ export function buildWorkerProcessArgs(options: WorkerProcessOptions): string[] 
 export function spawnWorkerProcess(options: WorkerProcessOptions): WorkerProcessHandle {
 	const command = options.command ?? "pi";
 	const args = buildWorkerProcessArgs(options);
-	const spawn = selectSpawn();
+	const spawn = selectWorkerSpawn();
 	const child = spawn(command, args, {
 		cwd: options.cwd,
 		env: options.env,

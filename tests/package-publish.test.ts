@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { cp, glob, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -324,6 +325,11 @@ async function verifyConsumer(fixture: string, version: string) {
 			version?: string;
 		};
 		assert.equal(installedManifest.version, sourceManifest.version);
+		// The minimum host may retain its own older copy. Check resolution from the extension.
+		const requireInstalled = createRequire(join(installedPackage, "dist/extensions/index.js"));
+		const spawnVersion = requireInstalled("cross-spawn/package.json").version as string;
+		const [major, minor, patch] = spawnVersion.split(".").map(Number);
+		assert.ok(major === 7 && (minor > 1 || (minor === 1 && patch >= 2)), spawnVersion);
 		// Inspect the installed tree, including nested copies that could shadow a root pin.
 		const installedVersions: string[] = [];
 		for await (const path of glob("**/node_modules/{@earendil-works/*,typebox}/package.json", { cwd: consumer })) {
