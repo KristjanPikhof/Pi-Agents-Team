@@ -13,6 +13,7 @@ import type { WorkerCharge } from "../runtime/event-normalizer.js";
 import { aggregateWorkerUsage } from "../usage.js";
 import type {
 	DelegatedTaskInput,
+	TaskBrief,
 	PersistedTeamState,
 	TeamConfig,
 	TeamPathScope,
@@ -54,15 +55,7 @@ const UNREACHABLE_STATUSES: ReadonlySet<WorkerStatus> = new Set<WorkerStatus>([
 
 export type RoutingMode = "team" | "solo";
 
-export interface DelegateTaskRequest {
-	title: string;
-	goal: string;
-	profileName: string;
-	cwd: string;
-	contextHints?: string[];
-	expectedOutput?: string;
-	pathScope?: TeamPathScope;
-	skills?: string[];
+export interface DelegateTaskRequest extends TaskBrief {
 	model?: string;
 	orchestratorModel?: string;
 	orchestratorThinkingLevel?: ThinkingLevel;
@@ -80,6 +73,20 @@ export interface DelegateTaskRequest {
 	extensionMode?: WorkerExtensionMode;
 	reuseWorkerId?: string;
 	writeScopeOverride?: string;
+}
+
+function validateBrief(brief: TaskBrief): void {
+	const { title, goal, profileName, cwd, pathScope, skills, expectedOutput, contextHints, acceptanceCriteria, requiredChecks } = brief;
+	const lists = [pathScope?.roots, skills, contextHints, acceptanceCriteria, requiredChecks];
+	if (lists.some(list => list && (!Array.isArray(list) || list.length > 128))) throw new Error("Use at most 128 entries per brief list.");
+	const fields = [title, goal, profileName, cwd, expectedOutput ?? "", ...lists.flatMap(list => list ?? [])];
+	if (fields.some(value => typeof value !== "string") || fields.reduce((size, value) => size + value.length, 0) > 32768) {
+		throw new Error("Task brief must contain at most 32768 characters of text.");
+	}
+	if (!title.trim() || !goal.trim()) throw new Error("Provide a task title and goal.");
+	if ([cwd, ...(pathScope?.roots ?? [])].some(path => !path.trim() || /[\x00-\x1f\x7f-\x9f]/.test(path))) {
+		throw new Error("Provide nonblank cwd and scope paths without control characters.");
+	}
 }
 
 const REUSABLE_STATUSES: ReadonlySet<WorkerStatus> = new Set<WorkerStatus>(["idle", "waiting_followup"]);
@@ -364,7 +371,19 @@ export class TeamManager {
 		}
 	}
 
+	private createTask(request: DelegateTaskRequest, pathScope: TeamPathScope | undefined, skills: string[] | undefined): DelegatedTaskInput {
+		return {
+			taskId: this.nextTaskId(), title: request.title, goal: request.goal, requestedBy: "orchestrator",
+			profileName: request.profileName, cwd: request.cwd, contextHints: request.contextHints ?? [],
+			acceptanceCriteria: request.acceptanceCriteria, requiredChecks: request.requiredChecks,
+			expectedOutput: request.expectedOutput, pathScope, skills: skills?.length ? skills : undefined,
+			orchestratorThinkingLevel: request.orchestratorThinkingLevel, createdAt: Date.now(),
+		};
+	}
+
 	async delegateTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {
+		validateBrief(request);
+		request = structuredClone(request);
 		const profile = this.config.profiles.find((item) => item.name === request.profileName);
 		if (!profile) {
 			const available = this.config.profiles.map((item) => item.name).join(", ") || "(none)";
@@ -392,23 +411,10 @@ export class TeamManager {
 			this.config,
 		);
 		const projectTrust = resolveWorkerProjectTrustOverride(request, launchPlan.cwd);
-		const taskId = this.nextTaskId();
 		const workerId = this.nextWorkerId();
 		const skills = request.skills?.map((name) => name.trim()).filter((name) => name.length > 0);
-		const task: DelegatedTaskInput = {
-			taskId,
-			title: request.title,
-			goal: request.goal,
-			requestedBy: "orchestrator",
-			profileName: request.profileName,
-			cwd: request.cwd,
-			contextHints: request.contextHints ?? [],
-			expectedOutput: request.expectedOutput,
-			pathScope: launchPlan.pathScope,
-			skills: skills && skills.length > 0 ? skills : undefined,
-			orchestratorThinkingLevel: request.orchestratorThinkingLevel,
-			createdAt: Date.now(),
-		};
+		const task = this.createTask(request, launchPlan.pathScope, skills);
+		const { taskId } = task;
 
 		const owner = this.reserveWrite(workerId, task, "launch", request.writeScopeOverride);
 		this.registry.registerTask(task);
@@ -787,21 +793,8 @@ export class TeamManager {
 		}
 
 		signal?.throwIfAborted();
-		const taskId = this.nextTaskId();
-		const task: DelegatedTaskInput = {
-			taskId,
-			title: request.title,
-			goal: request.goal,
-			requestedBy: "orchestrator",
-			profileName: request.profileName,
-			cwd: request.cwd,
-			contextHints: request.contextHints ?? [],
-			expectedOutput: request.expectedOutput,
-			pathScope: launchPlan.pathScope,
-			skills: skills && skills.length > 0 ? skills : undefined,
-			orchestratorThinkingLevel: request.orchestratorThinkingLevel,
-			createdAt: Date.now(),
-		};
+		const task = this.createTask(request, launchPlan.pathScope, skills);
+		const { taskId } = task;
 
 		const owner = this.reserveWrite(resolvedId, task, "reuse", request.writeScopeOverride);
 		let preparedWorker: ManagedWorkerRecord;

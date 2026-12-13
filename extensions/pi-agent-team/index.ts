@@ -41,6 +41,8 @@ const DelegateTaskSchema = Type.Object({
 	writeScopeOverride: WriteScopeOverride,
 	title: Type.String({ description: "Short title for the delegated task" }),
 	goal: Type.String({ description: "What the worker should accomplish" }),
+	acceptanceCriteria: Type.Optional(Type.Array(Type.String(), { description: "Observable completion criteria." })),
+	requiredChecks: Type.Optional(Type.Array(Type.String(), { description: "Checks the worker should report, not automatic commands." })),
 	profileName: Type.String({ description: "Worker profile name — see the 'Available worker profiles' block in the system prompt for the live list. Names are user-declared in agents-team.json; don't invent names." }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the worker. Omit to use the current session cwd." })),
 	contextHints: Type.Optional(Type.Array(Type.String(), { description: "Compact context bullets to pass into the worker, when needed." })),
@@ -1006,7 +1008,22 @@ export default function (pi: ExtensionAPI): void {
 
 	attachTeamManagerListener(teamManager);
 
+	function launchDefaults(ctx: ExtensionContext) {
+		ensureNotReloading();
+		if (!activeProjectConfig.enabled) throw new Error(getDisabledMessage(activeProjectConfig));
+		if (!activeProjectConfig.delegationEnabled) throw new Error(getDelegationDisabledMessage(activeProjectConfig));
+		if (teamManager.routingMode === "solo") throw new Error("Team routing off. Run /team-enable on to delegate.");
+		const projectTrusted = getProjectTrustDecisionForContext(ctx);
+		return {
+			orchestratorModel: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+			orchestratorThinkingLevel: getOrchestratorThinkingLevel(pi, ctx),
+			projectTrusted,
+			projectTrustRoot: projectTrusted === undefined ? undefined : activeProjectConfig.projectRoot ?? ctx.cwd,
+		};
+	}
+
 	const commandDependencies = {
+		launchDefaults,
 		get teamManager() {
 			return teamManager;
 		},
@@ -1039,16 +1056,7 @@ export default function (pi: ExtensionAPI): void {
 		constrainedSampling: PREFERRED_JSON_SCHEMA_SAMPLING,
 		renderCall: renderAgentToolCallTitle("delegate_task"),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			ensureNotReloading();
-			if (!activeProjectConfig.enabled) {
-				throw new Error(getDisabledMessage(activeProjectConfig));
-			}
-			if (!activeProjectConfig.delegationEnabled) {
-				throw new Error(getDelegationDisabledMessage(activeProjectConfig));
-			}
-			if (teamManager.routingMode === "solo") {
-				throw new Error("Team routing off. Run /team-enable on to delegate.");
-			}
+			const defaults = launchDefaults(ctx);
 			const pathScope = params.pathScopeRoots?.length
 				? {
 					roots: params.pathScopeRoots,
@@ -1056,10 +1064,10 @@ export default function (pi: ExtensionAPI): void {
 					allowWrite: params.pathScopeAllowWrite === true,
 				}
 				: undefined;
-			const orchestratorModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-			const orchestratorThinkingLevel = getOrchestratorThinkingLevel(pi, ctx);
-			const projectTrusted = getProjectTrustDecisionForContext(ctx);
 			const result = await teamManager.delegateTask({
+				...defaults,
+				acceptanceCriteria: params.acceptanceCriteria ?? undefined,
+				requiredChecks: params.requiredChecks ?? undefined,
 				title: params.title,
 				goal: params.goal,
 				profileName: params.profileName,
@@ -1069,10 +1077,6 @@ export default function (pi: ExtensionAPI): void {
 				pathScope,
 				skills: params.skills ?? undefined,
 				model: params.model ?? undefined,
-				orchestratorModel,
-				orchestratorThinkingLevel,
-				projectTrusted,
-				projectTrustRoot: projectTrusted === undefined ? undefined : activeProjectConfig.projectRoot ?? ctx.cwd,
 				reuseWorkerId: params.reuseWorkerId ?? undefined,
 				writeScopeOverride: params.writeScopeOverride ?? undefined,
 			}, signal);

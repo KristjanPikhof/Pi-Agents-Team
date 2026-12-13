@@ -2,11 +2,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { openTeamDashboardOverlay } from "../ui/overlay.js";
 import { buildTeamDashboardText } from "../ui/dashboard.js";
 import { formatCommandWarning } from "../ui/display-grammar.js";
-import type { TeamManager } from "../control-plane/team-manager.js";
+import type { DelegateTaskRequest, TeamManager } from "../control-plane/team-manager.js";
 import { formatUnknownWorker, suggestTargets } from "../util/suggest.js";
 
 export interface CommandRegistrationContext {
 	teamManager: TeamManager;
+	launchDefaults?(ctx: ExtensionContext): Pick<DelegateTaskRequest, "projectTrusted" | "projectTrustRoot" | "orchestratorModel" | "orchestratorThinkingLevel">;
 	emitText: (ctx: ExtensionContext, text: string) => void;
 }
 
@@ -26,6 +27,11 @@ export function registerTeamCommand(pi: ExtensionAPI, dependencies: CommandRegis
 		},
 		handler: async (args, ctx) => {
 			const input = args.trim();
+			const manager = dependencies.teamManager;
+			const launchDefaults = () => {
+				if (manager !== dependencies.teamManager) throw new Error("Session changed. Reopen /team.");
+				return dependencies.launchDefaults?.(ctx) ?? {};
+			};
 			const emitDashboardText = async () => {
 				await dependencies.teamManager.pingWorkers({ mode: "active" }).catch(() => {});
 				dependencies.emitText(ctx, buildTeamDashboardText(dependencies.teamManager.snapshot(), {
@@ -33,7 +39,7 @@ export function registerTeamCommand(pi: ExtensionAPI, dependencies: CommandRegis
 				}));
 			};
 			if (!input) {
-				if (ctx.mode === "tui") await openTeamDashboardOverlay(ctx, dependencies.teamManager);
+				if (ctx.mode === "tui") await openTeamDashboardOverlay(ctx, manager, { launchDefaults });
 				else await emitDashboardText();
 				return;
 			}
@@ -45,7 +51,7 @@ export function registerTeamCommand(pi: ExtensionAPI, dependencies: CommandRegis
 				else dependencies.emitText(ctx, warning);
 				return;
 			}
-			if (ctx.mode === "tui") await openTeamDashboardOverlay(ctx, dependencies.teamManager, { initialWorkerId: workerId });
+			if (ctx.mode === "tui") await openTeamDashboardOverlay(ctx, manager, { initialWorkerId: workerId, launchDefaults });
 			else await emitDashboardText();
 		},
 	});

@@ -7,7 +7,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { Component, Focusable, OverlayOptions, TUI } from "@earendil-works/pi-tui";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent";
-import type { AgentMessageResult, TeamManager } from "../control-plane/team-manager.js";
+import type { AgentMessageResult, DelegateTaskRequest, TeamManager } from "../control-plane/team-manager.js";
 import type { AssistantChunk, WorkerActivityEvent, WorkerConsoleEvent } from "../runtime/worker-manager.js";
 import { extractFinalAnswer, parseFinalAnswerSummaryFields } from "../runtime/final-answer.js";
 import { type PersistedTeamState, type WorkerRuntimeState, type WorkerStatus } from "../types.js";
@@ -1084,13 +1084,7 @@ interface OverlayTeamManager {
 	closeWorker?(workerId: string, reason?: string): Promise<unknown>;
 	cancelWorker?(workerId: string): Promise<unknown>;
 	pruneTerminalWorkers?(): Promise<unknown[]>;
-	delegateTask?(request: {
-		title: string;
-		goal: string;
-		profileName: string;
-		cwd: string;
-		reuseWorkerId?: string;
-	}): Promise<unknown>;
+	delegateTask?(request: DelegateTaskRequest): Promise<unknown>;
 	routingMode?: "team" | "solo";
 	config?: { profiles: Array<{ name: string }> };
 	displayCost?: boolean;
@@ -1099,6 +1093,7 @@ interface OverlayTeamManager {
 export const TEAM_DASHBOARD_INITIAL_REFRESH_TIMEOUT_MS = 5_000;
 
 export interface OpenTeamDashboardOptions {
+	launchDefaults?: () => Pick<DelegateTaskRequest, "projectTrusted" | "projectTrustRoot" | "orchestratorModel" | "orchestratorThinkingLevel">;
 	initialWorkerId?: string;
 	cwd?: string;
 	displayCost?: boolean;
@@ -1351,6 +1346,7 @@ export function createTeamDashboardOverlayComponent(
 				// selected worker would reset its <final_answer>/summary on submit,
 				// which is surprising when the operator just had it open to read.
 				await teamManager.delegateTask?.({
+					...options.launchDefaults?.(),
 					title: trimmed.slice(0, 60),
 					goal: trimmed,
 					profileName: profile,
@@ -1894,7 +1890,7 @@ export async function openTeamDashboardOverlay(
 					teamManager as unknown as OverlayTeamManager,
 					state,
 					done,
-					{ initialWorkerId: resolvedFocusWorkerId, cwd: options.cwd ?? ctx.cwd, displayCost: options.displayCost, theme: resolvedTheme },
+					{ ...options, initialWorkerId: resolvedFocusWorkerId, cwd: options.cwd ?? ctx.cwd, theme: resolvedTheme },
 				));
 				tui.requestRender();
 			};

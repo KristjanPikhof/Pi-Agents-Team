@@ -395,7 +395,9 @@ A writer reserves its roots before launch, reuse or an idle wake. Equal or neste
 
 A conflict names worker/task owners and roots. Narrow `pathScopeRoots` or wait for the owner to finish. Only if the overlap is explicitly approved, retry `delegate_task` or the targeted `agent_message` with `writeScopeOverride` set to the exact token from the error. A new owner or different physical roots require a new decision, including symlinks retargeted before prompting. Broadcasts and dashboard actions never override automatically. This cannot expand role or project permissions and does not sandbox processes or coordinate separate Pi sessions.
 
-If a profile can write files (today, only `fixer`), provide an explicit writable path scope. Launch policy rejects write-capable tasks without one.
+Optional `acceptanceCriteria` and `requiredChecks` are string lists for the worker, not automatic commands. Keep the brief within 32,768 characters and each list within 128 items. Blank roots are rejected rather than expanded to the working directory.
+
+If a profile can write files (today, only `fixer`), provide an explicit writable path scope (`pathScopeRoots` and `pathScopeAllowWrite: true`). Launch policy rejects write-capable tasks without one.
 
 Workers launched inside the trusted project root inherit the orchestrator's current Project Trust decision as an explicit Pi CLI override: trusted projects launch with `--approve`, untrusted projects launch with `--no-approve`, and unrelated worker cwd values receive no override. Reuse treats this as a launch setting; a worker spawned with one trust mode cannot be reused for a task that would require the other.
 

@@ -253,7 +253,7 @@ test("extension registers control-plane tools and operator commands", () => {
 	for (const tool of tools) assertStrictFunctionSchema(tool);
 
 	const optionalParameters: Record<string, string[]> = {
-		delegate_task: ["cwd", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
+		delegate_task: ["cwd", "acceptanceCriteria", "requiredChecks", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
 		agent_status: ["workerId"],
 		agent_message: ["delivery", "relayId", "writeScopeOverride"],
 		ping_agents: ["workerIds", "mode"],
@@ -1754,8 +1754,12 @@ test("extension durably checkpoints actual fresh and idle-reuse transitions befo
 			const fresh = await delegate.execute!("fresh", {
 				title: transition === "fresh" ? "fresh transition" : "reuse seed",
 				goal: "exercise actual TeamManager fresh transition",
+				acceptanceCriteria: ["private criterion"], requiredChecks: ["private check"],
 				profileName: "reviewer",
 			}, new AbortController().signal, undefined, ctx);
+			assert.deepEqual(fresh.details.worker.currentTask.acceptanceCriteria, ["private criterion"]);
+			assert.deepEqual(fresh.details.worker.currentTask.requiredChecks, ["private check"]);
+			assert.doesNotMatch(JSON.stringify(sessionManager.getBranch()), /private criterion|private check/);
 			if (transition === "reuse") {
 				await delegate.execute!("reuse", {
 					title: "reuse transition",

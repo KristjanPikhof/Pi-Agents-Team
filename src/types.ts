@@ -285,17 +285,23 @@ export interface LoadedTeamProjectConfig {
 	nativeUsage?: boolean;
 }
 
-export interface DelegatedTaskInput {
-	taskId: string;
+export interface TaskBrief {
 	title: string;
 	goal: string;
-	requestedBy: "user" | "orchestrator" | "operator";
 	profileName: string;
 	cwd: string;
-	contextHints: string[];
+	acceptanceCriteria?: string[];
+	requiredChecks?: string[];
+	contextHints?: string[];
 	expectedOutput?: string;
 	pathScope?: TeamPathScope;
 	skills?: string[];
+}
+
+export interface DelegatedTaskInput extends TaskBrief {
+	taskId: string;
+	requestedBy: "user" | "orchestrator" | "operator";
+	contextHints: string[];
 	orchestratorThinkingLevel?: ThinkingLevel;
 	createdAt: number;
 }
