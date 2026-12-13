@@ -10,6 +10,7 @@ import {
 import { RpcClient, type RpcSessionState, type RpcSessionStats } from "./rpc-client.js";
 import {
 	HOST_PI_VERSION,
+	MINIMUM_WORKER_PI_VERSION,
 	probeWorkerPiVersion,
 	type PiVersionProbeResult,
 	type ProbeWorkerPiVersion,
@@ -166,6 +167,8 @@ interface PendingWorkerLaunch {
 }
 
 const DEFAULT_ABORT_TIMEOUT_MS = 1_000;
+const INITIAL_STATE_TIMEOUT_MS = 15_000;
+const STARTUP_DIALOG_TIMEOUT_MS = 1_000;
 export const DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS = WORKER_PROCESS_DISPOSE_MAX_MS + 250;
 
 function launchAbortError(workerId: string): Error {
@@ -513,12 +516,18 @@ export class WorkerManager {
 		const launchSignal = options.signal
 			? AbortSignal.any([options.signal, pending.abortController.signal])
 			: pending.abortController.signal;
-		const version = await waitForAbort(this.probeVersion({
-			command: options.command,
-			baseArgs: options.baseArgs,
-			cwd: options.cwd,
-			env: options.env,
-		}), launchSignal, () => launchAbortError(options.workerId));
+		let version: PiVersionProbeResult;
+		try {
+			version = await waitForAbort(this.probeVersion({
+				command: options.command,
+				baseArgs: options.baseArgs,
+				cwd: options.cwd,
+				env: options.env,
+			}), launchSignal, () => launchAbortError(options.workerId));
+		} catch {
+			throwIfLaunchAborted(options.workerId, launchSignal);
+			throw new Error("Worker launch failed: Pi version probe failed. Check rpc.command.");
+		}
 		if (pending.cancelled || this.disposed) {
 			throw new Error(`Worker launch cancelled for ${options.workerId}: WorkerManager is disposed`);
 		}
@@ -533,7 +542,12 @@ export class WorkerManager {
 			} satisfies WorkerPiVersionMismatchEvent);
 		}
 		throwIfLaunchAborted(options.workerId, launchSignal);
-		const handle = this.spawnProcess(createWorkerProcessOptions(options));
+		let handle: WorkerProcessHandle;
+		try {
+			handle = this.spawnProcess(createWorkerProcessOptions(options));
+		} catch {
+			throw new Error("Worker launch failed: cannot start Pi. Check rpc.command and the working directory.");
+		}
 		pending.handle = handle;
 		const client = new RpcClient(handle.transport);
 		const requestedThinkingLevel = options.thinkingLevel ?? "medium";
@@ -583,8 +597,18 @@ export class WorkerManager {
 		};
 		this.workers.set(options.workerId, record);
 
+		let launchCommitted = false;
+		const watchdog = new AbortController();
+		const initialSignal = AbortSignal.any([launchSignal, watchdog.signal]);
+		const startupTimer = setTimeout(() => watchdog.abort(), INITIAL_STATE_TIMEOUT_MS);
+		let dialogTimer: NodeJS.Timeout | undefined;
 		record.unsubscribers.push(
 			client.onEvent((event) => {
+				// Pi may await session_start before attaching its stdin reader. Sending
+				// cancellation cannot unblock that case; repeated dialogs must not reset the clock.
+				if (!launchCommitted && !dialogTimer && event.type === "extension_dialog_cancelled") {
+					dialogTimer = setTimeout(() => watchdog.abort(), STARTUP_DIALOG_TIMEOUT_MS);
+				}
 				for (const normalizedEvent of normalizeRpcEvent(event)) {
 					this.applyNormalizedEvent(record, normalizedEvent);
 				}
@@ -592,7 +616,7 @@ export class WorkerManager {
 		);
 		record.unsubscribers.push(
 			client.onError((error) => {
-				if (record.closing || UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) return;
+				if (!launchCommitted || record.closing || UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) return;
 				const normalizedEvent: NormalizedWorkerEvent = {
 					type: "worker_error",
 					error: error.message,
@@ -602,7 +626,6 @@ export class WorkerManager {
 			}),
 		);
 
-		let launchCommitted = false;
 		const exitPromise = handle.waitForExit().then((exitInfo) => {
 			if (launchCommitted) {
 				const event = createWorkerExitEvent(exitInfo.code, exitInfo.signal, handle.stderrBuffer, exitInfo.error?.message);
@@ -617,8 +640,8 @@ export class WorkerManager {
 				exitPromise.then((exitInfo) => {
 					throw exitInfo.error ?? new Error("Worker exited before launch completed");
 				}),
-			]), launchSignal, () => launchAbortError(options.workerId));
-			throwIfLaunchAborted(options.workerId, launchSignal);
+			]), initialSignal, () => launchAbortError(options.workerId));
+			throwIfLaunchAborted(options.workerId, initialSignal);
 			launchCommitted = true;
 			const diagnostic = handle.stderrBuffer.trim();
 			if (diagnostic) {
@@ -629,23 +652,26 @@ export class WorkerManager {
 			this.detectThinkingClamp(record, state);
 			return this.snapshot(options.workerId)!;
 		} catch (error) {
+			// Pi persists thrown tool messages. Never include worker-controlled errors,
+			// command arguments, stderr, or nested causes in a public launch failure.
+			let reason = "Pi did not complete get_state. Check worker configuration and extensions.";
+			if (launchSignal.aborted) reason = "Launch aborted.";
+			else if (watchdog.signal.aborted) reason = dialogTimer
+				? "Startup stalled after cancelling an extension dialog. Disable interactive worker extensions."
+				: "Initial get_state timed out. Check worker configuration and extensions.";
+			else if (error instanceof Error && error.message.includes("ENOENT")) reason = "spawn ENOENT. Check rpc.command and the working directory.";
 			for (const off of record.unsubscribers) off();
 			record.client.dispose("Worker launch failed");
 			this.workers.delete(options.workerId);
-			let cleanupError: unknown;
 			try {
 				await this.disposePendingHandleBounded(pending, `launch cleanup for ${options.workerId}`);
-			} catch (disposeError) {
-				cleanupError = disposeError;
+			} catch {
+				reason += " Process cleanup also failed.";
 			}
-			const cause = error instanceof Error ? error.message : String(error);
-			const diagnostic = handle.stderrBuffer.trim().slice(-800).replace(/\s+/g, " ");
-			const errorMessage = diagnostic && !cause.includes(diagnostic) ? `${cause}; startup stderr: ${diagnostic}` : cause;
-			if (cleanupError) {
-				const cleanupMessage = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
-				throw new AggregateError([error, cleanupError], `Worker launch failed for ${options.workerId}: ${errorMessage}; ${cleanupMessage}`);
-			}
-			throw new Error(`Worker launch failed for ${options.workerId}: ${errorMessage}`, { cause: error });
+			throw new Error(`Worker launch failed for ${options.workerId}: ${reason}`);
+		} finally {
+			clearTimeout(startupTimer);
+			clearTimeout(dialogTimer);
 		}
 	}
 
@@ -1671,7 +1697,7 @@ export class WorkerManager {
 
 	private assertSupportedWorkerVersion(version: PiVersionProbeResult, workerId: string): void {
 		if (!version.supported) {
-			const detail = version.message ?? `Cannot launch Pi worker: unsupported Pi version from ${version.command}.`;
+			const detail = `Version check failed. RPC workers require Pi ${MINIMUM_WORKER_PI_VERSION} or newer. Check rpc.command.`;
 			throw new Error(`Worker launch failed for ${workerId}: ${detail}`);
 		}
 	}

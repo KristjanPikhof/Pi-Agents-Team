@@ -356,6 +356,11 @@ export class RpcClient {
 			return;
 		}
 
+		// State refresh failures can be included in launch errors and ping receipts.
+		if (deferred.command === "get_state") {
+			deferred.reject(new Error("Pi rejected get_state. Check worker configuration and extensions."));
+			return;
+		}
 		deferred.reject(new Error(response.error ?? `RPC command failed: ${response.command}`));
 	}
 

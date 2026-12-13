@@ -370,14 +370,59 @@ test("startup warnings and dialogs stay out of answers while the worker responds
 	assert.doesNotMatch(text, /private dialog|\x1b|\r/);
 });
 
-test("failed startup reports the sanitized stderr cause without retaining a worker", async () => {
-	const manager = new WorkerManager(() => spawnWorkerProcess({
-		cwd: process.cwd(), command: process.execPath,
-		baseArgs: ["-e", `process.stderr.write('\\x1b[31minvalid model\\x1b[0m'); process.exitCode = 1;`],
-	}));
-	await assert.rejects(manager.launchWorker({ workerId: "fatal", profileName: "fixer", task: {} as any, cwd: process.cwd() }),
-		/Worker launch failed for fatal: .*startup stderr: invalid model$/);
-	assert.equal(manager.hasWorker("fatal"), false);
+for (const failure of ["stderr", "get_state"]) {
+	test(`failed ${failure} launch never exposes private arguments or raw diagnostics`, async () => {
+		const manager = new WorkerManager(() => spawnWorkerProcess({
+			cwd: process.cwd(), command: process.execPath,
+			baseArgs: ["-e", `
+				const detail = '\\x1b[31m' + process.argv[1] + 'X'.repeat(16000);
+				if (${failure === "stderr"}) {
+					process.stderr.write(detail + process.argv[1]);
+					process.exitCode = 1;
+				} else {
+					process.stdin.once('data', data => console.log(JSON.stringify({ type: 'response', command: 'get_state',
+						id: JSON.parse(data).id, success: false, error: detail })));
+				}`, "private-command-sentinel"],
+		}));
+		await assert.rejects(manager.launchWorker({ workerId: "fatal", profileName: "fixer", task: {} as any, cwd: process.cwd() }), (error: Error) => {
+			assert.match(error.message, /Worker launch failed for fatal: .*get_state.*configuration/);
+			assert.doesNotMatch(error.message, /private-command-sentinel|\x1b|XXX/);
+			assert.ok(Buffer.byteLength(error.message) < 256);
+			assert.equal(error.cause, undefined);
+			return true;
+		});
+		assert.equal(manager.hasWorker("fatal"), false);
+	});
+}
+
+test("Pi session_start dialog without an active stdin reader times out and releases its process", { timeout: 20_000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-worker-dialog-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const extension = join(root, "dialog.mjs");
+	await writeFile(extension, `export default function (pi) {
+		pi.on('session_start', async (_event, ctx) => {
+			const keepAlive = setInterval(() => {}, 1000);
+			try { await ctx.ui.confirm('private-dialog', 'do not approve'); }
+			finally { clearInterval(keepAlive); }
+		});
+	}`);
+	const handle = spawnWorkerProcess({
+		command: process.execPath,
+		baseArgs: [resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js"), "--mode", "rpc", "--no-session"],
+		cwd: root, env: isolatedPiEnv(root), extensionMode: "worker-minimal", workerExtensions: [extension], projectTrust: "approve",
+	});
+	t.after(() => handle.dispose("SIGTERM"));
+	const manager = new WorkerManager(() => handle);
+	let cancelledAt = 0;
+	manager.onEvent((_, event) => {
+		if (event.type === "worker_diagnostic" && event.message.startsWith("Cancelled")) cancelledAt = performance.now();
+	});
+	await assert.rejects(manager.launchWorker({ workerId: "dialog", profileName: "fixer", task: {} as any, cwd: root }), /Startup stalled after cancelling an extension dialog/);
+	assert.ok(cancelledAt > 0);
+	assert.ok(performance.now() - cancelledAt >= 950);
+	assert.ok(performance.now() - cancelledAt < 1000 + DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS);
+	assert.equal(manager.hasWorker("dialog"), false);
+	await handle.waitForExit();
 });
 
 test("voluntary disposal shares one EOF shutdown and lets slow cleanup finish", async () => {

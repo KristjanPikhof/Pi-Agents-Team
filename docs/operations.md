@@ -278,7 +278,7 @@ Inside the `/team` overlay, `s` steers the selected worker and `m` sends a messa
 
 ## Worker recovery and cancellation
 
-Check Console for startup stderr and extension notifications. They do not indicate completion or fail a responsive worker. On launch failure, the error includes up to 800 characters of sanitized stderr when available. Worker extensions cannot ask for interactive approval: select, confirm, input and editor requests are cancelled. Use an extension that supports noninteractive operation.
+Check Console for startup stderr and extension notifications. They do not indicate completion or fail a responsive worker. Public launch errors omit stderr, command arguments and raw RPC failures because Pi can save tool errors. Check the worker configuration and extensions if the initial `get_state` fails or takes more than 15 seconds. Worker extensions cannot ask for interactive approval: select, confirm, input and editor requests are cancelled. If Pi is blocked in `session_start` and cannot read that response, the team starts forced cleanup after one second. Use an extension that supports noninteractive operation.
 
 Activity shows provider retries and compaction, including compaction between a
 tool result and the next response. These workers remain `running` until Pi

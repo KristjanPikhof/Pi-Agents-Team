@@ -1441,6 +1441,28 @@ test("launch cancellation covers pre-reservation, shared-probe, and post-spawn r
 	await refreshManager.dispose();
 });
 
+test("initial get_state has a 15 second deadline and startup dialogs shorten it once", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	for (const dialog of [false, true]) {
+		const transport = new MockWorkerTransport({ hangCommands: ["get_state"] });
+		const handle = new InstrumentedWorkerHandle(transport);
+		const manager = new WorkerManager(() => handle);
+		const launch = manager.launchWorker({ workerId: "stalled", profileName: "fixer", cwd: process.cwd(), task: taskInput("startup", "Startup") });
+		await new Promise<void>(resolve => setImmediate(resolve));
+		assert.equal(transport.commands[0]?.type, "get_state");
+		const request = { type: "extension_ui_request", id: "first", method: "confirm" };
+		if (dialog) transport.writeEvent(request);
+		t.mock.timers.tick(dialog ? 999 : 14_999);
+		if (dialog) transport.writeEvent({ ...request, id: "second" });
+		await new Promise<void>(resolve => setImmediate(resolve));
+		assert.equal(handle.disposeCalls, 0);
+		t.mock.timers.tick(1);
+		await assert.rejects(launch, dialog ? /Startup stalled/ : /get_state timed out/);
+		assert.equal(handle.disposeCalls, 1);
+		assert.equal(manager.hasWorker("stalled"), false);
+	}
+});
+
 test("hung abort and handle disposal settle within configured deadlines", async () => {
 	const transport = new MockWorkerTransport({ hangCommands: ["abort"] });
 	const handle = new InstrumentedWorkerHandle(transport, "hang");
