@@ -371,6 +371,28 @@ test("startup warnings and dialogs stay out of answers while the worker responds
 	assert.doesNotMatch(text, /private dialog|\x1b|\r/);
 });
 
+for (const failure of ["unterminated ACK at EOF", "ACK followed by malformed JSON"]) {
+	test(`initial get_state ${failure} rejects launch and reaps a live worker`, { timeout: 8000 }, async (t) => {
+		const handle = spawnWorkerProcess({
+			cwd: process.cwd(), command: process.execPath,
+			baseArgs: ["-e", `
+				setInterval(() => {}, 1000);
+				process.stdin.once('data', data => {
+					const ack = JSON.stringify({ type: 'response', command: 'get_state', id: JSON.parse(data).id,
+						success: true, data: { isStreaming: false } });
+					if (${failure === "unterminated ACK at EOF"}) process.stdout.end(ack);
+					else process.stdout.write(ack + '\\n{private-malformed-record\\n');
+				});`],
+		});
+		t.after(() => handle.dispose("SIGTERM"));
+		const manager = new WorkerManager(() => handle);
+		await assert.rejects(manager.launchWorker({ workerId: "lost", profileName: "fixer", task: {} as any, cwd: process.cwd() }),
+			/^Error: Worker launch failed for lost: Pi did not complete get_state\. Check worker configuration and extensions\.$/);
+		assert.equal(manager.hasWorker("lost"), false);
+		await handle.waitForExit();
+	});
+}
+
 for (const failure of ["stderr", "get_state"]) {
 	test(`failed ${failure} launch never exposes private arguments or raw diagnostics`, async () => {
 		const manager = new WorkerManager(() => spawnWorkerProcess({

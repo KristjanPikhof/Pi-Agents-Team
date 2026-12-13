@@ -598,6 +598,7 @@ export class WorkerManager {
 		this.workers.set(options.workerId, record);
 
 		let launchCommitted = false;
+		let lostBeforeCommit = false;
 		const watchdog = new AbortController();
 		const initialSignal = AbortSignal.any([launchSignal, watchdog.signal]);
 		const startupTimer = setTimeout(() => watchdog.abort(), INITIAL_STATE_TIMEOUT_MS);
@@ -616,7 +617,12 @@ export class WorkerManager {
 		);
 		record.unsubscribers.push(
 			client.onError((error) => {
-				if (!launchCommitted || record.closing || UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) return;
+				if (!launchCommitted) {
+					// The initial ACK can already be resolved when the same read fails.
+					lostBeforeCommit = true;
+					return;
+				}
+				if (record.closing || UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) return;
 				const normalizedEvent: NormalizedWorkerEvent = {
 					type: "worker_error",
 					error: error.message,
@@ -630,6 +636,8 @@ export class WorkerManager {
 			if (launchCommitted) {
 				const event = createWorkerExitEvent(exitInfo.code, exitInfo.signal, handle.stderrBuffer, exitInfo.error?.message);
 				this.applyNormalizedEvent(record, event);
+			} else {
+				lostBeforeCommit = true;
 			}
 			return exitInfo;
 		});
@@ -642,6 +650,7 @@ export class WorkerManager {
 				}),
 			]), initialSignal, () => launchAbortError(options.workerId));
 			throwIfLaunchAborted(options.workerId, initialSignal);
+			if (lostBeforeCommit) throw new Error("Worker transport lost before launch completed");
 			launchCommitted = true;
 			const diagnostic = handle.stderrBuffer.trim();
 			if (diagnostic) {
