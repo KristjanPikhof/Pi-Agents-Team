@@ -401,7 +401,7 @@ By default, delegated path scopes may include `/tmp`, sibling repos, or other ab
 }
 ```
 
-That only restricts delegated worker path-scope containment. The main orchestrator session and worker prompt-file containment are unchanged; prompt files must remain inside the project/current cwd.
+Containment checks resolve symlinks in existing parent directories even for new files. A narrower scope cannot use a link to escape a role root. That setting only restricts delegated worker path-scope containment. The main orchestrator session and worker prompt-file containment are unchanged; prompt files must remain inside the project/current cwd.
 
 The orchestrator should pair every `delegate_task` with a `wait_for_agents` call, then `agent_result` per worker, and synthesize a single answer. It should not loop `ping_agents`, should not sleep in bash, and should not run investigation tools itself while workers are active. Pi's `agent_end` event is only a model-loop boundary. Successful idle, wait completion, result readiness, and reuse occur at `agent_settled`; waits therefore stay active between those events. Worker-complete and relay toasts are UI-only hints; the tool loop is the authority. See [`../prompts/orchestrator.md`](../prompts/orchestrator.md).
 

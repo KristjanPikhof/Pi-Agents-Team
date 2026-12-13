@@ -1,20 +1,27 @@
-import { realpathSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { TeamPathScope } from "../types.js";
 
-/**
- * Resolve `path` through symlinks if it exists; otherwise return the lexical
- * resolution. Used for containment checks where we want to detect "lexically
- * inside root but the real inode is outside" (a symlink-escape). For paths that
- * don't yet exist (pathScope roots may be created at runtime by the worker)
- * the lexical result is the only safe answer.
- */
-function realpathOrSelf(path: string): string {
-	try {
-		return realpathSync.native(path);
-	} catch {
-		return path;
+// Resolve the deepest existing ancestor, including for files a worker will create.
+// A dangling link is an existing entry: fail closed rather than treating it as absent.
+function physicalPath(path: string): string {
+	let ancestor = path;
+	while (!lstatSync(ancestor, { throwIfNoEntry: false })) {
+		const parent = dirname(ancestor);
+		if (parent === ancestor) throw new Error(`Cannot resolve path scope: ${path}`);
+		ancestor = parent;
 	}
+	return resolve(realpathSync.native(ancestor), relative(ancestor, path));
+}
+
+export function writeRoots(scope: TeamPathScope | undefined, cwd: string): string[] {
+	if (!scope?.allowWrite) return [];
+	const roots = scope.roots.map(root => resolve(cwd, root));
+	return [...new Set([...roots, ...roots.map(physicalPath)])];
+}
+
+export function writeRootsOverlap(left: string[], right: string[]): boolean {
+	return left.some(a => right.some(b => isAbsolutePathWithinRoot(a, b) || isAbsolutePathWithinRoot(b, a)));
 }
 
 export function normalizePathScope(pathScope: TeamPathScope | undefined, cwd: string): TeamPathScope | undefined {
@@ -28,7 +35,8 @@ export function normalizePathScope(pathScope: TeamPathScope | undefined, cwd: st
 }
 
 function isAbsolutePathWithinRoot(targetPath: string, root: string): boolean {
-	return targetPath === root || targetPath.startsWith(`${root}${sep}`);
+	const suffix = relative(root, targetPath);
+	return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
 }
 
 /**
@@ -41,10 +49,11 @@ function isAbsolutePathWithinRoot(targetPath: string, root: string): boolean {
  */
 function isAbsolutePathWithinRootWithRealpath(targetPath: string, root: string): boolean {
 	if (!isAbsolutePathWithinRoot(targetPath, root)) return false;
-	const realTarget = realpathOrSelf(targetPath);
-	const realRoot = realpathOrSelf(root);
-	if (realTarget === targetPath && realRoot === root) return true;
-	return isAbsolutePathWithinRoot(realTarget, realRoot);
+	try {
+		return isAbsolutePathWithinRoot(physicalPath(targetPath), physicalPath(root));
+	} catch {
+		return false;
+	}
 }
 
 export function isPathWithinScope(targetPath: string, pathScope: TeamPathScope, cwd: string): boolean {
@@ -75,7 +84,7 @@ export function isPathScopeNarrowerOrEqual(
 	if (normalizedCandidate.allowWrite && !normalizedBaseline.allowWrite) return false;
 	if (normalizedCandidate.allowReadOutsideRoots && !normalizedBaseline.allowReadOutsideRoots) return false;
 	return normalizedCandidate.roots.every((candidateRoot) =>
-		normalizedBaseline.roots.some((baselineRoot) => isAbsolutePathWithinRoot(candidateRoot, baselineRoot)),
+		normalizedBaseline.roots.some((baselineRoot) => isAbsolutePathWithinRootWithRealpath(candidateRoot, baselineRoot)),
 	);
 }
 

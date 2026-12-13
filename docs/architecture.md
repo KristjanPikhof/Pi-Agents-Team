@@ -16,6 +16,10 @@ Three opinionated choices:
 2. **Background workers only.** Workers talk to the orchestrator, not to the user.
 3. **Compact state over transcripts.** Live runtime state holds summaries, relay questions, status, usage, and a `<final_answer>` block per worker. Persistence keeps only a smaller allowlist of terminal identity, summary, and usage fields. The orchestrator does not mirror full worker conversations back into the main context.
 
+## Write scope comparisons
+
+`TaskRegistry` compares proposed writable roots with transient worker/task owners. It checks both absolute names under the effective cwd and physical paths through the deepest existing ancestor, so a not-yet-created file under a symlink can conflict. Equal roots and ancestors in either direction overlap; siblings such as `src` and `src2` do not. Readers supply no write roots. This coordination check grants no permissions and provides no filesystem sandbox.
+
 ## Runtime topology
 
 ```text
