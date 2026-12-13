@@ -736,10 +736,11 @@ test("active ping returns restored exited registry snapshots without requiring W
 	assert.equal(results[0]?.worker.workerId, "w1");
 	const snapshot = teamManager.snapshot().activeWorkers.w1;
 	assert.equal(results[0]?.worker.status, "exited");
-	assert.match(results[0]?.worker.error ?? "", /registry snapshot|not attached/i);
-	assert.ok(results[0]?.worker.lastSummary, "active ping should return a usable summary for registry-only workers");
-	assert.match(snapshot?.error ?? "", /registry snapshot|not attached/i);
-	assert.match(snapshot?.lastSummary?.headline ?? "", /registry snapshot|not attached/i);
+	assert.match(results[0]?.worker.refreshWarning ?? "", /registry snapshot|not attached/i);
+	assert.match(results[0]?.worker.lastSummary?.headline ?? "", /registry snapshot|not attached/i);
+	assert.match(snapshot?.error ?? "", /session restored/i);
+	assert.match(snapshot?.refreshWarning ?? "", /registry snapshot|not attached/i);
+	assert.equal(snapshot?.lastSummary, undefined, "fallback diagnostic is not a saved finding");
 });
 
 test("active ping refreshes live workers when restored stale workers are registry-only", async () => {
@@ -793,6 +794,7 @@ test("active ping times out stuck refreshes, surfaces warning in snapshots, and 
 		profileName: "reviewer",
 		cwd: process.cwd(),
 	});
+	const originalSummary = teamManager.getWorkerStatus(delegated.worker.workerId)?.lastSummary;
 	let refreshCalls = 0;
 	(workerManager as unknown as { refreshState: (workerId: string) => Promise<unknown> }).refreshState = async () => {
 		refreshCalls += 1;
@@ -810,12 +812,27 @@ test("active ping times out stuck refreshes, surfaces warning in snapshots, and 
 	const snapshotAfterThird = teamManager.snapshot().activeWorkers[delegated.worker.workerId];
 
 	assert.equal(refreshCalls, 1);
-	assert.match(first[0]?.worker.error ?? "", /timed out/i);
-	assert.match(snapshotAfterFirst?.error ?? "", /timed out/i);
-	assert.match(snapshotAfterFirst?.lastSummary?.headline ?? "", /timed out/i);
-	assert.match(second[0]?.worker.error ?? "", /timed out/i);
-	assert.match(third[0]?.worker.error ?? "", /timed out/i);
-	assert.match(snapshotAfterThird?.lastSummary?.headline ?? "", /timed out/i);
+	for (const worker of [first[0]?.worker, snapshotAfterFirst, second[0]?.worker, third[0]?.worker, snapshotAfterThird]) {
+		assert.match(worker?.refreshWarning ?? "", /timed out/i);
+		assert.equal(worker?.error, undefined);
+		assert.deepEqual(worker?.lastSummary, originalSummary);
+	}
+});
+
+test("refresh diagnostics are bounded, preserve the summary and clear on recovery", async (t) => {
+	const { workerManager } = createMockWorkerManager({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager });
+	const { worker } = await team.delegateTask({ title: "ping", goal: "run", profileName: "reviewer", cwd: process.cwd() });
+	const original = team.getWorkerStatus(worker.workerId)!;
+	const refresh = t.mock.method(workerManager, "refreshState", async () => { throw new Error("\r" + "x".repeat(5000)); });
+	await team.pingWorkers({ mode: "active" });
+	const failed = team.getWorkerStatus(worker.workerId)!;
+	assert.ok(failed.refreshWarning && failed.refreshWarning.length <= 320 && !failed.refreshWarning.includes("\r"));
+	assert.deepEqual(failed.lastSummary, original.lastSummary);
+	assert.equal(failed.error, original.error);
+	refresh.mock.restore();
+	await team.pingWorkers({ mode: "active" });
+	assert.equal(team.getWorkerStatus(worker.workerId)?.refreshWarning, undefined);
 });
 
 test("active ping does not make stale terminal workers reappear in the widget", async () => {

@@ -291,6 +291,8 @@ function buildInspectText(worker: WorkerRuntimeState, transcript: string | undef
 
 	const operatorBody: string[] = [];
 	if (worker.error) operatorBody.push(palette.danger(sanitizeTerminalText(worker.error)));
+	if (worker.detached) operatorBody.push(palette.warning("Detached snapshot · no live worker control"));
+	if (worker.refreshWarning) operatorBody.push(palette.warning(sanitizeTerminalText(worker.refreshWarning)));
 	for (const relay of worker.pendingRelayQuestions) {
 		operatorBody.push(`${warningBold(`[${relay.urgency}]`)} ${sanitizeTerminalText(relay.question)}`);
 		if (relay.relayId) operatorBody.push(fieldLine("relayId", sanitizeTerminalText(relay.relayId)));
@@ -310,11 +312,11 @@ function buildInspectText(worker: WorkerRuntimeState, transcript: string | undef
 		} else if (summary.readFiles.length || summary.changedFiles.length) {
 			summaryBody.push(palette.muted(`${summary.readFiles.length} files read · ${summary.changedFiles.length} changed · enter for details`));
 		}
-		pushInspectBlock(lines, "Summary", summaryBody, palette);
+		pushInspectBlock(lines, worker.detached ? "Saved summary" : "Summary", summaryBody, palette);
 	}
 	const finalAnswer = sanitizeTerminalText(worker.finalAnswer ?? "").trim();
 	if (finalAnswer) pushInspectBlock(lines, "Final answer", finalAnswer.split("\n"), palette, "ok", { structured: true });
-	else pushInspectBlock(lines, "Final answer", [palette.muted("Not available yet.")], palette);
+	else pushInspectBlock(lines, "Final answer", [palette.muted(worker.detached ? "Verbatim result unavailable in a detached snapshot." : "Not available yet.")], palette);
 
 	const recentActivity = buildRecentActivityRows(worker, transcript, consoleEvents, activityEvents);
 	if (recentActivity.length > 0) pushInspectBlock(lines, "Recent activity", recentActivity, palette);
@@ -907,6 +909,7 @@ function buildWorkerRoster(snapshot: PersistedTeamState, width: number, selected
 			let statusLabel = formatWorkerStatusLabel(worker);
 			if (REUSABLE_STATUSES.has(worker.status)) statusLabel = `${worker.finalAnswer ? "Done" : "Idle"} [reuse]`;
 			if (worker.status === "waiting_followup") statusLabel = "Waiting [reuse]";
+			if (worker.detached) statusLabel = "Detached";
 			if (worker.pendingRelayQuestions.length > 0) statusLabel = "Needs reply";
 			const status = colorForWorker(worker)(statusLabel);
 			const taskText = sanitizeTerminalText(worker.currentTask?.title ?? worker.lastSummary?.headline ?? "No assigned task");
@@ -1251,7 +1254,9 @@ export function createTeamDashboardOverlayComponent(
 		teamManager.pingWorkers({ mode: "active" })
 			.then(() => {
 				refreshSnapshot();
-				setStatus(`Refreshed ${Object.keys(snapshot.activeWorkers).length} workers`);
+				const workers = Object.values(snapshot.activeWorkers);
+				const warnings = workers.filter(worker => worker.refreshWarning).length;
+				setStatus(warnings ? `Refresh: ${warnings} snapshot warning(s) · see Inspect` : `Refreshed ${workers.length} workers`);
 			})
 			.catch((error) => setStatus(`Refresh failed: ${error instanceof Error ? error.message : String(error)}`, 4000));
 	};

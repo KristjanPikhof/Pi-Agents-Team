@@ -199,6 +199,8 @@ export const WorkerRuntimeStateSchema = Type.Object({
 	pendingRelayQuestions: Type.Array(RelayQuestionSchema),
 	usage: WorkerUsageStatsSchema,
 	error: Type.Optional(Type.String()),
+	detached: Type.Optional(Type.Boolean()),
+	refreshWarning: Type.Optional(Type.String()),
 });
 
 export const TeamDashboardEntrySchema = Type.Object({

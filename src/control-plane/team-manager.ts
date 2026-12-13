@@ -236,7 +236,11 @@ export class TeamManager {
 	}
 
 	restore(state: PersistedTeamState): void {
-		this.registry.restore(state);
+		const restored = structuredClone(state);
+		for (const worker of Object.values(restored.activeWorkers)) {
+			if (!this.workerManager.hasWorker(worker.workerId)) worker.detached = true;
+		}
+		this.registry.restore(restored);
 		for (const worker of this.registry.listWorkers()) {
 			const match = /^w(\d+)$/.exec(worker.workerId);
 			if (match) this.workerCounter = Math.max(this.workerCounter, Number(match[1]));
@@ -503,7 +507,7 @@ export class TeamManager {
 		}
 
 		for (const [workerId, activeOutcome] of activeOutcomes) {
-			if (activeOutcome.status !== "refreshed") this.persistActivePingWarning(workerId, activeOutcome.message);
+			if (activeOutcome.status !== "refreshed") this.persistActivePingWarning(workerId, activeOutcome);
 		}
 
 		return workerIds.map((workerId) => {
@@ -511,7 +515,7 @@ export class TeamManager {
 			result.worker.lastSummary = result.worker.lastSummary ?? {
 				workerId: result.worker.workerId,
 				taskId: result.worker.currentTask?.taskId ?? result.worker.workerId,
-				headline: buildPassivePing(result.worker).lastSummary ?? `${result.worker.profileName}:${result.worker.status}`,
+				headline: result.worker.refreshWarning ?? buildPassivePing(result.worker).lastSummary ?? `${result.worker.profileName}:${result.worker.status}`,
 				status: result.worker.status,
 				currentToolName: result.worker.lastToolName,
 				readFiles: [],
@@ -578,27 +582,14 @@ export class TeamManager {
 		}
 	}
 
-	private persistActivePingWarning(workerId: string, message: string): void {
+	private persistActivePingWarning(workerId: string, outcome: Exclude<ActiveRefreshOutcome, { status: "refreshed" }>): void {
 		const worker = this.registry.getWorker(workerId);
 		if (!worker) return;
-		worker.error = message;
-		worker.lastSummary = this.buildActivePingSnapshotSummary(worker, message);
+		const warning = outcome.message.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 320);
+		if (worker.refreshWarning === warning) return;
+		worker.refreshWarning = warning;
+		if (outcome.status === "registry_only") worker.detached = true;
 		this.registry.upsertWorker(worker);
-	}
-
-	private buildActivePingSnapshotSummary(worker: WorkerRuntimeState, headline: string): NonNullable<WorkerRuntimeState["lastSummary"]> {
-		return {
-			workerId: worker.workerId,
-			taskId: worker.currentTask?.taskId ?? worker.workerId,
-			headline,
-			status: worker.status,
-			currentToolName: worker.lastToolName,
-			readFiles: [],
-			changedFiles: [],
-			risks: [],
-			relayQuestionCount: worker.pendingRelayQuestions.length,
-			updatedAt: Date.now(),
-		};
 	}
 
 	private async reuseWorkerForTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {

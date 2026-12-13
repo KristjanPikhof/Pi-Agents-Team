@@ -370,6 +370,9 @@ export interface WorkerRuntimeState {
 	pendingRelayQuestions: RelayQuestion[];
 	usage: WorkerUsageStats;
 	error?: string;
+	/** Live registry diagnostics, excluded from compact persistence. */
+	detached?: boolean;
+	refreshWarning?: string;
 }
 
 export interface TeamDashboardEntry {

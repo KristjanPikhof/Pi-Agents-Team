@@ -482,7 +482,6 @@ export default function (pi: ExtensionAPI): void {
 	// fail-closed latch process-stable and identity-scoped; WeakSet GC naturally
 	// releases it once a genuinely replaced/reopened manager becomes unreachable.
 	const persistenceIntegrityBlockedManagers = getProcessStablePersistenceIntegrityBlocks();
-	const restoredWorkerIds = new Set<string>();
 	// Gate for session_start swap window — tool bodies reject during reload so
 	// an in-flight delegate_task / wait_for_agents / agent_message doesn't
 	// resolve against a disposed TeamManager.
@@ -1065,11 +1064,8 @@ export default function (pi: ExtensionAPI): void {
 				};
 			}
 			const compactResult = formatWorkerCompact(result.worker);
-			const restoredResultNote = !result.worker.finalAnswer?.trim() && restoredWorkerIds.has(result.worker.workerId)
-				? "\n\nResult note: Full final answers are live-session-only and are unavailable after session restore; use the retained summary and usage above."
-				: "";
 			return {
-				content: [{ type: "text", text: compactResult + restoredResultNote }],
+				content: [{ type: "text", text: compactResult }],
 				details: result,
 			};
 		},
@@ -1180,8 +1176,6 @@ export default function (pi: ExtensionAPI): void {
 			teamState = state;
 			provisionalTreeNavigation = undefined;
 			persistenceGrowth.replace(persistenceMeasurement, isPersistedSession(ctx));
-			restoredWorkerIds.clear();
-			for (const workerId of Object.keys(teamState.activeWorkers)) restoredWorkerIds.add(workerId);
 			persistenceJournal.reset(teamState, activeProjectConfig.config);
 			teamManager.restore(teamState);
 			registerTeamAutocomplete(ctx, {
@@ -1273,8 +1267,6 @@ export default function (pi: ExtensionAPI): void {
 			const { state, persistenceMeasurement } = restoreLatestState(ctx, "reload", activeProjectConfig.config);
 			teamState = state;
 			persistenceGrowth.replace(persistenceMeasurement, isPersistedSession(ctx));
-			restoredWorkerIds.clear();
-			for (const workerId of Object.keys(teamState.activeWorkers)) restoredWorkerIds.add(workerId);
 			persistenceJournal.reset(teamState, activeProjectConfig.config);
 			provisionalTreeNavigation = undefined;
 			teamManager.restore(teamState);

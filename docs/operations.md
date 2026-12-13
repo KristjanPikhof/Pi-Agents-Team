@@ -597,7 +597,7 @@ The provider extension should call `pi.registerProvider("myAnthropic", ...)` dur
 
 ### A worker is restored after reload but not actually running
 
-Expected. Restored workers that had a live or reusable status are marked `exited` so the operator sees their saved result without being misled about process liveness. Their compact summary and authoritative usage are retained. The prior task, relay, final answer, transcript, process ID, and raw runtime error are not restored.
+Expected. Restored workers that had a live or reusable status are marked `exited` so the operator sees their saved result without being misled about process liveness. Their compact summary and authoritative usage are retained. Inspect, `/team-result` and `agent_result` label a detached snapshot's saved summary separately from the unavailable verbatim answer. Refreshing does not reconnect the worker. A bounded `refreshWarning` appears separately from findings and any original error. When no summary exists, active ping returns a diagnostic fallback without saving it as a finding. The prior task, relay, final answer, transcript, process ID, and raw runtime error are not restored.
 
 On a warm session start (`reload`, `resume`, `fork`, `new`), a one-line warning toast announces how many workers were flipped and the session-start reason. Example: `Workers exited — 3 workers restored from resume; relaunch if needed.` Cold `startup` shows the compact info toast `Team ready — orchestrator mode`. The runtime adds a reason-specific live error (`session resumed…`, `session forked…`) for the detached worker; that error is not part of the persisted payload.
 

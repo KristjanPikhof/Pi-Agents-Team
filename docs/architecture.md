@@ -190,7 +190,7 @@ The `fixer` profile is intentionally stricter than the read-heavy roles. If `wri
 
 ### Session restore is honest
 
-Persisted state survives reloads via custom-typed session entries, but live worker processes do not get silently reattached. `markRestoredWorkersExited` changes restored live or reusable statuses (`running`, `starting`, `idle`, `waiting_followup`) to `exited` and retains the saved compact summary and usage. Already-terminal statuses remain terminal. The session-start handler reads Pi's `SessionStartEvent.reason` (`startup`/`reload`/`new`/`resume`/`fork`) to create a live reason string and, when `reason !== "startup"` and at least one worker changed, emits one warning toast. The reason string is runtime-only and is not written back as a raw persisted error.
+Persisted state survives reloads via custom-typed session entries, but live worker processes do not get silently reattached. `markRestoredWorkersExited` changes restored live or reusable statuses (`running`, `starting`, `idle`, `waiting_followup`) to `exited` and retains the saved compact summary and usage. Already-terminal statuses remain terminal. The session-start handler reads Pi's `SessionStartEvent.reason` (`startup`/`reload`/`new`/`resume`/`fork`) to create a live reason string and, when `reason !== "startup"` and at least one worker changed, emits one warning toast. The reason string is runtime-only and is not written back as a raw persisted error. Registry-only workers are marked `detached`; an active ping keeps one bounded `refreshWarning` separate from the error and summary. Neither field enters the compact journal. If no summary exists, the diagnostic headline is synthesized only for the ping response.
 
 ### Wait, don't poll: mid-flight relay wake
 

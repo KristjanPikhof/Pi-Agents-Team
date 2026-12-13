@@ -642,7 +642,8 @@ test("ping_agents active returns restored registry snapshots after session_start
 	assert.equal(response.details?.mode, "active");
 	assert.equal(worker?.workerId, "w1");
 	assert.equal(worker?.status, "completed");
-	assert.match(worker?.error ?? "", /registry snapshot|not attached/i);
+	assert.match(worker?.refreshWarning ?? "", /registry snapshot|not attached/i);
+	assert.equal(worker?.detached, true);
 	assert.ok(worker?.lastSummary, "expected active ping to return a usable snapshot summary");
 });
 
