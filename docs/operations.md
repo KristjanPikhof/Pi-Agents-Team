@@ -70,6 +70,8 @@ Writes follow `prepare → synchronous append → commit`. Append failures keep 
 Pi Agents Team: a compact persistence append still failed during final retry; the uncommitted transition could not be saved before teardown.
 ```
 
+If Pi reports **compact persistence is disabled**, stop Pi and back up the JSONL before inspecting it offline. A failed append can leave Pi's index out of sync even when the extension removed a verified partial record. Unidentified bytes are left untouched. Reopen only a verified file with complete JSON lines and valid parent links, or start a new session. `/reload` reuses the blocked manager. Unsaved transitions may be lost.
+
 Tree navigation retries pending data on the origin branch before moving. Cancelled or aborted navigation leaves that data retryable there. Once navigation is confirmed, unresolved old-branch records are discarded rather than written to the new branch, and the extension warns that they were isolated.
 
 Restore replays recognized records from the active branch only. Compact records are deduplicated by record ID; malformed and future-version entries are ignored. Legacy v1 snapshots remain readable, but only their compact allowlisted fields are recovered. Restored live or reusable workers are marked `exited` because no RPC process is attached; their compact summary and authoritative usage remain.
