@@ -341,6 +341,47 @@ test("waitForTerminal wakes early when a running worker raises a new relay", asy
 	assert.match(resolved.newRelays![0]?.question ?? "", /narrow scope/);
 });
 
+test("relay revisions wake once and acknowledge only successful targeted replies", async () => {
+	const options = { autoCompletePrompt: false, rejectPrompt: "" };
+	const transport = new MockWorkerTransport(options);
+	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+	const { worker: { workerId } } = await team.delegateTask({ title: "Relay", goal: "ask", profileName: "reviewer", cwd: process.cwd() });
+	const pending = () => team.getWorkerStatus(workerId)!.pendingRelayQuestions;
+	const wait = () => team.waitForTerminal([workerId], { timeoutMs: 100 });
+	const ask = async (label: string) => {
+		transport.completePrompt(`relay_question: Should I change ${label}?`);
+		await waitForMicrotasks();
+	};
+	await ask("A");
+	const first = pending()[0]!;
+	const replacement = wait();
+	await ask("B");
+	assert.equal((await replacement).reason, "relay_raised");
+	const second = pending()[0]!;
+	assert.notEqual(second.relayId, first.relayId);
+	const duplicate = wait();
+	await ask("B");
+	await team.messageWorker(workerId, "status update");
+	assert.deepEqual(pending(), [second]);
+	assert.equal((await duplicate).reason, "timeout");
+	await assert.rejects(team.messageWorker(workerId, "yes", "auto", first.relayId), /relay/i);
+	await team.messageWorker(workerId, "no", "auto", second.relayId);
+	await ask("B");
+	assert.deepEqual(pending(), []);
+	await ask("A");
+	assert.notEqual(pending()[0]!.relayId, first.relayId);
+	await settleTransport(transport);
+	const previous = pending()[0]!;
+	await team.messageWorker(workerId, "revisit");
+	await ask("A");
+	assert.notEqual(pending()[0]!.relayId, previous.relayId);
+	await settleTransport(transport);
+	const current = pending()[0]!;
+	options.rejectPrompt = "delivery rejected";
+	await assert.rejects(team.messageWorker(workerId, "yes", "auto", current.relayId), /delivery rejected/);
+	assert.deepEqual(pending(), [current]);
+});
+
 test("waitForTerminal with wakeOnRelay:false ignores relays and waits for terminal", async () => {
 	const transports: MockWorkerTransport[] = [];
 	const workerManager = new WorkerManager(() => {

@@ -198,6 +198,9 @@ async function waitForAbort<T>(
 interface WorkerRuntimeRecord extends ManagedWorkerRecord {
 	// Only textBuffer is eligible for current summaries and answer discovery.
 	priorPromptText: string;
+	promptGeneration: number;
+	relayRevision: number;
+	relayReferences: Map<string, string>;
 	textBuffer: string;
 	console: WorkerConsoleEvent[];
 	activity: WorkerActivityEvent[];
@@ -539,6 +542,9 @@ export class WorkerManager {
 			handle,
 			state: createInitialState(options),
 			priorPromptText: "",
+			promptGeneration: 0,
+			relayRevision: 0,
+			relayReferences: new Map(),
 			textBuffer: "",
 			console: [],
 			activity: [],
@@ -725,6 +731,8 @@ export class WorkerManager {
 			record.textBuffer = "";
 			record.state.finalAnswer = undefined;
 			record.finalSummaryKeys.clear();
+			record.promptGeneration++;
+			record.relayReferences.clear();
 			record.finalAnswerStreamOpen = false;
 			record.finalAnswerMarkerCarry = "";
 			record.assistantFailure = undefined;
@@ -756,6 +764,33 @@ export class WorkerManager {
 			});
 			throw error;
 		}
+	}
+
+	private updateRelays(record: WorkerRuntimeRecord, text: string): void {
+		const questions = extractRelayQuestions(text, record.state);
+		if (!questions.length) return; // Ordinary updates do not answer pending decisions.
+		const references = new Map<string, string>();
+		const pending = new Map(record.state.pendingRelayQuestions.map(q => [q.relayId, q]));
+		record.state.pendingRelayQuestions = questions.flatMap(question => {
+			const key = question.relayId;
+			const previous = record.relayReferences.get(key);
+			if (previous) {
+				references.set(key, previous);
+				const existing = pending.get(previous);
+				return existing ? [existing] : []; // Already answered in this revision.
+			}
+			const relayId = `${record.workerId}:${question.taskId}:${record.promptGeneration}:${++record.relayRevision}`;
+			references.set(key, relayId);
+			return [{ ...question, relayId }];
+		});
+		record.relayReferences = references;
+	}
+
+	acknowledgeRelay(workerId: string, relayId: string): WorkerRuntimeState {
+		const { state } = this.requireWorker(workerId);
+		state.pendingRelayQuestions = state.pendingRelayQuestions.filter(q => q.relayId !== relayId);
+		if (state.lastSummary) state.lastSummary.relayQuestionCount = state.pendingRelayQuestions.length;
+		return this.snapshot(workerId)!.state;
 	}
 
 	async steerWorker(workerId: string, message: string): Promise<void> {
@@ -1191,7 +1226,7 @@ export class WorkerManager {
 					const finalAnswer = extractFinalAnswer(assistantText);
 					setTranscriptText(record, finalAnswer ?? assistantText);
 					if (!UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) {
-						record.state.pendingRelayQuestions = extractRelayQuestions(assistantText, record.state);
+						this.updateRelays(record, assistantText);
 					}
 					record.state.lastSummary = buildSummary(record.state, assistantText);
 					this.appendConsole(record, {

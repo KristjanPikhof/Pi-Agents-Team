@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { DEFAULT_TEAM_CONFIG } from "../config.js";
 import type { RelayQuestion, WorkerRuntimeState, WorkerSummary } from "../types.js";
 
 function trimLine(line: string): string {
@@ -13,7 +15,7 @@ function labelPattern(label: string): string {
 }
 
 function findScalar(text: string, label: string): string | undefined {
-	const pattern = new RegExp(`^${labelPattern(label)}:\\s*(.+)$`, "im");
+	const pattern = new RegExp(`^${labelPattern(label)}:[ \\t]*(.+)$`, "im");
 	const match = text.match(pattern);
 	return match?.[1]?.trim();
 }
@@ -86,28 +88,25 @@ function isPlaceholderRelay(value: string): boolean {
 }
 
 export function extractRelayQuestions(text: string, worker: WorkerRuntimeState): RelayQuestion[] {
-	const relayQuestion = findScalar(text, "relay_question") ?? findScalar(text, "relay question");
-	if (!relayQuestion || isPlaceholderRelay(relayQuestion)) return [];
-
-	const assumption =
-		findScalar(text, "assumption") ?? "No assumption supplied by the worker; orchestrator should decide the next step.";
-	const choices = findList(text, "choices");
-	const urgency = (findScalar(text, "urgency") ?? "medium").toLowerCase();
-	const safeUrgency = urgency === "low" || urgency === "high" ? urgency : "medium";
 	const taskId = worker.currentTask?.taskId ?? worker.workerId;
-
-	return [
-		{
-			relayId: `${worker.workerId}:${taskId}:${Buffer.from(relayQuestion).toString("base64url").slice(0, 10)}`,
-			workerId: worker.workerId,
-			taskId,
-			question: relayQuestion,
-			assumption,
-			urgency: safeUrgency,
-			choices: choices.length > 0 ? choices : undefined,
-			createdAt: Date.now(),
-		},
-	];
+	const questions = new Map<string, RelayQuestion>();
+	for (const block of text.split(/^relay[ _-]+question:/im).slice(1)) {
+		if (questions.size >= DEFAULT_TEAM_CONFIG.summaries.maxRelayQuestions) break;
+		const body = block.split(/<\/final_answer>/i, 1)[0]!;
+		const question = body.split(/\r?\n/, 1)[0]!.trim();
+		if (isPlaceholderRelay(question)) continue;
+		const assumption = findScalar(body, "assumption") || "No assumption supplied by the worker; orchestrator should decide the next step.";
+		const choices = findList(body, "choices");
+		const level = findScalar(body, "urgency")?.toLowerCase();
+		const urgency = level === "low" || level === "high" ? level : "medium";
+		const identity = JSON.stringify([worker.workerId, taskId, question, assumption, choices, urgency]);
+		const relayId = createHash("sha256").update(identity).digest("base64url");
+		questions.set(relayId, {
+			relayId, workerId: worker.workerId, taskId, question, assumption, urgency,
+			choices: choices.length ? choices : undefined, createdAt: Date.now(),
+		});
+	}
+	return [...questions.values()];
 }
 
 export function buildWorkerSummaryFromText(text: string, worker: WorkerRuntimeState): WorkerSummary {

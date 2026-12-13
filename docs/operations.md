@@ -508,7 +508,7 @@ wait_for_agents          ← asleep, zero tokens
   └─ wait_for_agents     ← back to sleep
 ```
 
-Each call re-snapshots the baseline relay count, so an already-answered relay never wakes a subsequent wait. Only fresh relays do. The orchestrator keeps cycling until every worker reaches a terminal status (`reason: "all_terminal"`).
+Each call snapshots pending decision references. A replacement question wakes the wait even if the number of questions stays the same. Duplicate updates do not wake it. The orchestrator keeps cycling until every worker reaches a terminal status (`reason: "all_terminal"`).
 
 Pass `wakeOnRelay: false` if you explicitly want the old "wait for everyone" behavior.
 

@@ -498,7 +498,7 @@ export default function (pi: ExtensionAPI): void {
 		emitPiVersionMismatchWarning(activeContext, message);
 	});
 	const lastStatus = new Map<string, WorkerRuntimeState["status"]>();
-	const lastRelayCount = new Map<string, number>();
+	const lastRelayIds = new Map<string, Set<string>>();
 	const pendingStartedTransitions: Array<{ workerId: string; profileName: string }> = [];
 	const pendingTerminalTransitions: Array<{ workerId: string; profileName: string; status: WorkerRuntimeState["status"] }> = [];
 	let notificationTimer: NodeJS.Timeout | undefined;
@@ -565,7 +565,7 @@ export default function (pi: ExtensionAPI): void {
 
 	function resetUiTracking(): void {
 		lastStatus.clear();
-		lastRelayCount.clear();
+		lastRelayIds.clear();
 		pendingStartedTransitions.length = 0;
 		pendingTerminalTransitions.length = 0;
 		if (notificationTimer) {
@@ -858,6 +858,9 @@ export default function (pi: ExtensionAPI): void {
 				stopSpinner();
 			}
 
+			for (const id of lastRelayIds.keys()) {
+				if (!state.activeWorkers[id]) lastRelayIds.delete(id);
+			}
 			for (const worker of Object.values(state.activeWorkers)) {
 				const previous = lastStatus.get(worker.workerId);
 				const nowTerminal = isTerminalWorkerStatus(worker.status);
@@ -881,16 +884,16 @@ export default function (pi: ExtensionAPI): void {
 				}
 				lastStatus.set(worker.workerId, worker.status);
 
-				const prevRelays = lastRelayCount.get(worker.workerId) ?? 0;
-				const currRelays = worker.pendingRelayQuestions.length;
-				if (currRelays > prevRelays && activeContext?.hasUI) {
-					const newest = worker.pendingRelayQuestions[worker.pendingRelayQuestions.length - 1];
-					const question = newest?.question?.trim();
-					if (question) {
+				const previousIds = lastRelayIds.get(worker.workerId);
+				const currentIds = new Set<string>();
+				for (const relay of worker.pendingRelayQuestions) {
+					currentIds.add(relay.relayId);
+					const question = relay.question?.trim();
+					if (question && activeContext?.hasUI && !previousIds?.has(relay.relayId)) {
 						activeContext.ui.notify(formatRelayToast(worker, question), "warning");
 					}
 				}
-				lastRelayCount.set(worker.workerId, currRelays);
+				lastRelayIds.set(worker.workerId, currentIds);
 			}
 		});
 		const workerEvents = (manager as unknown as {

@@ -389,13 +389,17 @@ export class TeamManager {
 		return this.workerManager.onActivityEvent(listener);
 	}
 
-	async messageWorker(workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto"): Promise<AgentMessageResult> {
+	async messageWorker(workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto", relayId?: string): Promise<AgentMessageResult> {
 		const worker = this.requireWorker(workerId);
 		const previousStatus = worker.status;
 		if (UNREACHABLE_STATUSES.has(worker.status)) {
 			throw new Error(
 				`Worker ${workerId} is ${worker.status} — its RPC session is already disposed. Re-delegate the task with delegate_task (and overlay [p] to clear terminal entries from the dashboard).`,
 			);
+		}
+		if (relayId !== undefined) {
+			if (!worker.pendingRelayQuestions.some(q => q.relayId === relayId)) throw new Error(`Unknown or stale relay for ${workerId}.`);
+			if (!message.trim()) throw new Error("A relay reply requires an explicit answer.");
 		}
 		const nextDelivery = resolveWorkerMessageDelivery(worker.status, delivery);
 
@@ -407,6 +411,10 @@ export class TeamManager {
 			await this.workerManager.promptWorker(workerId, message);
 		}
 
+		if (relayId !== undefined) {
+			this.registry.upsertWorker(this.workerManager.acknowledgeRelay(workerId, relayId));
+			this.events.emit("state_change", this.snapshot());
+		}
 		await this.workerManager.refreshState(workerId);
 		const result = this.requireResult(workerId);
 		return { ...result, delivery: nextDelivery, previousStatus };
@@ -775,10 +783,10 @@ export class TeamManager {
 			.filter((id, index, arr) => arr.indexOf(id) === index);
 		const wakeOnRelay = options.wakeOnRelay !== false;
 
-		const baselineRelays = new Map<string, number>();
+		const baselineRelays = new Set<string>();
 		for (const id of resolved) {
 			const worker = this.registry.getWorker(id);
-			baselineRelays.set(id, worker?.pendingRelayQuestions.length ?? 0);
+			for (const relay of worker?.pendingRelayQuestions ?? []) baselineRelays.add(relay.relayId);
 		}
 
 		const snapshotTargets = (): WorkerRuntimeState[] =>
@@ -795,16 +803,14 @@ export class TeamManager {
 		const collectNewRelays = (): Array<{ workerId: string; profileName: string; question: string; urgency: string }> => {
 			const newRelays: Array<{ workerId: string; profileName: string; question: string; urgency: string }> = [];
 			for (const worker of snapshotTargets()) {
-				const baseline = baselineRelays.get(worker.workerId) ?? 0;
-				if (worker.pendingRelayQuestions.length > baseline) {
-					for (const relay of worker.pendingRelayQuestions.slice(baseline)) {
-						newRelays.push({
-							workerId: worker.workerId,
-							profileName: worker.profileName,
-							question: relay.question,
-							urgency: relay.urgency,
-						});
-					}
+				for (const relay of worker.pendingRelayQuestions) {
+					if (baselineRelays.has(relay.relayId)) continue;
+					newRelays.push({
+						workerId: worker.workerId,
+						profileName: worker.profileName,
+						question: relay.question,
+						urgency: relay.urgency,
+					});
 				}
 			}
 			return newRelays;

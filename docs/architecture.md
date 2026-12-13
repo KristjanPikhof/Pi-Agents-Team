@@ -202,7 +202,7 @@ Persisted state survives reloads via custom-typed session entries, but live work
 - `aborted`: external abort signal. The formatted result starts with `Wait: aborted` and recommends inspecting status or cancelling unwanted agents.
 - `no_workers`: no tracked workers matched the wait request. The formatted result starts with `Wait: no agents` and tells the orchestrator to delegate first.
 
-The baseline pending-relay count is snapshotted at wait-start per call, so previously-answered relays don't wake subsequent waits. Only a fresh length increase wakes. This is what lets the orchestrator juggle multiple in-flight workers: answer, go back to sleep, answer, go back to sleep, until `all_terminal`. Zero tokens between wakes.
+Each wait snapshots pending relay references. The runtime compares the full question, assumption, choices and urgency within the current task and prompt generation. A new decision set supersedes the last one; unchanged decisions retain their references and an ordinary update does not clear pending questions. A replacement wakes even at the same count. Only a successful targeted delivery acknowledges its matching revision. These references and deduplication records stay in memory. This is what lets the orchestrator juggle multiple in-flight workers: answer, go back to sleep, answer, go back to sleep, until `all_terminal`. Zero tokens between wakes.
 
 ### The `<final_answer>` contract
 
@@ -387,7 +387,7 @@ Key invariants:
 Three kinds of toasts fire from extension listeners:
 
 - **Terminal transitions.** When one or more workers flip to a terminal status, the listener batches them through a 400 ms debounce and emits one toast (`✓ N workers finished: w1, w2…`). The batch is filtered against current status at flush time to avoid spurious "finished" messages from transient state.
-- **New relay questions.** When a worker's `pendingRelayQuestions` count goes up **and** the newest relay has a non-empty question string, the listener emits a warning toast with a truncated preview. Placeholder and whitespace-only questions are suppressed.
+- **New relay questions.** The listener emits a warning toast with a truncated preview for each newly observed relay reference with a non-empty question. Placeholder and whitespace-only questions are suppressed.
 - **Thinking clamp.** When `WorkerManager` emits `thinking_clamped`, the event listener emits one warning toast for the worker/requested/effective tuple. This surfaces Pi's silent model-family clamp without changing worker liveness.
 
 All are UI-only. The orchestrator prompt explicitly instructs the model to ignore them, because `wait_for_agents` already surfaces terminal transitions and relay wakes as a tool result.
