@@ -591,6 +591,7 @@ export class WorkerManager {
 		);
 		record.unsubscribers.push(
 			client.onError((error) => {
+				if (record.closing || UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) return;
 				const normalizedEvent: NormalizedWorkerEvent = {
 					type: "worker_error",
 					error: error.message,
@@ -721,7 +722,7 @@ export class WorkerManager {
 		await record.handle.dispose();
 	}
 
-	async promptWorker(workerId: string, message: string): Promise<void> {
+	async promptWorker(workerId: string, message: string, signal?: AbortSignal): Promise<void> {
 		const record = this.requireMessageableWorker(workerId);
 		const wasAwaitingSettlement = record.awaitingSettlement;
 		if (!wasAwaitingSettlement) {
@@ -743,11 +744,13 @@ export class WorkerManager {
 		record.state.lastSummary = buildSummary(record.state, record.textBuffer);
 		this.emitter.emit("event", this.snapshot(workerId), { type: "worker_running", timestamp: record.state.lastEventAt });
 		try {
-			const disposition = await record.client.prompt(message);
+			const disposition = await record.client.prompt(message, { signal });
 			if (disposition === "handled" && !wasAwaitingSettlement) {
 				throw new Error("Worker prompt was handled by a Pi input extension; no agent run started. Check the worker extensions and delegate again.");
 			}
 		} catch (error) {
+			// A local broadcast deadline says nothing about whether the run started.
+			if (signal?.aborted && error === signal.reason) throw error;
 			const timestamp = Date.now();
 			const errorMessage = error instanceof Error ? error.message : String(error);
 			record.awaitingSettlement = false;
@@ -795,16 +798,16 @@ export class WorkerManager {
 		return this.snapshot(workerId)!.state;
 	}
 
-	async steerWorker(workerId: string, message: string): Promise<void> {
+	async steerWorker(workerId: string, message: string, signal?: AbortSignal): Promise<void> {
 		const record = this.requireMessageableWorker(workerId);
-		if (await record.client.steer(message) === "handled") {
+		if (await record.client.steer(message, signal) === "handled") {
 			throw new Error("A Pi input handler handled the steer; it was not queued for the worker.");
 		}
 	}
 
-	async followUpWorker(workerId: string, message: string): Promise<void> {
+	async followUpWorker(workerId: string, message: string, signal?: AbortSignal): Promise<void> {
 		const record = this.requireMessageableWorker(workerId);
-		if (await record.client.followUp(message) === "handled") {
+		if (await record.client.followUp(message, signal) === "handled") {
 			throw new Error("A Pi input handler handled the follow-up; it was not queued for the worker.");
 		}
 	}
@@ -881,9 +884,9 @@ export class WorkerManager {
 		}
 	}
 
-	async refreshState(workerId: string): Promise<RpcSessionState> {
+	async refreshState(workerId: string, signal?: AbortSignal): Promise<RpcSessionState> {
 		const record = this.requireWorker(workerId);
-		const state = await record.client.getState();
+		const state = await record.client.getState(signal);
 		this.applyNormalizedEvent(record, createWorkerStateEvent(state));
 		return state;
 	}

@@ -66,12 +66,13 @@ export interface RpcTransport {
 }
 
 interface Deferred<TValue> {
+	command: string;
 	resolve: (value: TValue) => void;
 	reject: (error: Error) => void;
 }
 
 function isRpcResponse(record: RpcEvent | RpcResponse): record is RpcResponse {
-	return record.type === "response" && "command" in record && "success" in record;
+	return record.type === "response" && typeof record.command === "string" && typeof record.success === "boolean";
 }
 
 export interface PromptRpcCommand extends RpcCommandBase {
@@ -148,6 +149,7 @@ export class RpcClient {
 	private readonly parser: StrictJsonlParser;
 	private requestCounter = 0;
 	private disposed = false;
+	private transportFailure?: RpcOutcomeUnknownError;
 
 	constructor(private readonly transport: RpcTransport) {
 		this.parser = new StrictJsonlParser(
@@ -157,6 +159,9 @@ export class RpcClient {
 
 		this.transport.stdout.on("data", this.handleStdoutData);
 		this.transport.stdout.on("end", this.handleStdoutEnd);
+		this.transport.stdout.on("close", this.handleStdoutEnd);
+		this.transport.stdout.on("error", this.handleStreamError);
+		this.transport.stdin.on("error", this.handleStreamError);
 	}
 
 	onEvent(listener: (event: RpcEvent) => void): () => void {
@@ -169,26 +174,26 @@ export class RpcClient {
 		return () => this.emitter.off("error", listener);
 	}
 
-	async prompt(message: string, options?: { streamingBehavior?: "steer" | "followUp" }): Promise<PromptDisposition | undefined> {
+	async prompt(message: string, options?: { streamingBehavior?: "steer" | "followUp"; signal?: AbortSignal }): Promise<PromptDisposition | undefined> {
 		const result = await this.send<{ disposition: PromptDisposition } | undefined>({
 			type: "prompt",
 			message,
 			...(options?.streamingBehavior ? { streamingBehavior: options.streamingBehavior } : {}),
-		});
+		}, options?.signal);
 		return result?.disposition;
 	}
 
-	async steer(message: string) {
-		return this.queueMessage("steer", message);
+	async steer(message: string, signal?: AbortSignal) {
+		return this.queueMessage("steer", message, signal);
 	}
 
-	async followUp(message: string) {
-		return this.queueMessage("follow_up", message);
+	async followUp(message: string, signal?: AbortSignal) {
+		return this.queueMessage("follow_up", message, signal);
 	}
 
-	private async queueMessage(type: "steer" | "follow_up", message: string) {
+	private async queueMessage(type: "steer" | "follow_up", message: string, signal?: AbortSignal) {
 		// Older Pi workers report success without disposition data.
-		const result = await this.send<{ disposition: "queued" | "handled" } | undefined>({ type, message });
+		const result = await this.send<{ disposition: "queued" | "handled" } | undefined>({ type, message }, signal);
 		return result?.disposition;
 	}
 
@@ -200,8 +205,8 @@ export class RpcClient {
 		await this.send<void>({ type: "abort" }, signal);
 	}
 
-	async getState(): Promise<RpcSessionState> {
-		return this.send<RpcSessionState>({ type: "get_state" });
+	async getState(signal?: AbortSignal): Promise<RpcSessionState> {
+		return this.send<RpcSessionState>({ type: "get_state" }, signal);
 	}
 
 	async getMessages(): Promise<unknown> {
@@ -217,6 +222,7 @@ export class RpcClient {
 			throw new Error("RPC client has been disposed");
 		}
 
+		if (this.transportFailure) throw this.transportFailure;
 		const id = command.id ?? this.nextId();
 		const payload = { ...command, id };
 		const body = `${JSON.stringify(payload)}\n`;
@@ -225,6 +231,7 @@ export class RpcClient {
 			let settled = false;
 			const cleanup = (): void => signal?.removeEventListener("abort", onAbort);
 			const deferred: Deferred<TData> = {
+				command: command.type,
 				resolve: (value) => {
 					if (settled) return;
 					settled = true;
@@ -240,7 +247,7 @@ export class RpcClient {
 			};
 			const onAbort = (): void => {
 				this.pending.delete(id);
-				deferred.reject(new Error(`RPC command aborted: ${command.type}`));
+				deferred.reject(signal?.reason instanceof RpcOutcomeUnknownError ? signal.reason : new Error(`RPC command aborted: ${command.type}`));
 			};
 			this.pending.set(id, deferred);
 
@@ -265,6 +272,9 @@ export class RpcClient {
 		this.disposed = true;
 		this.transport.stdout.off("data", this.handleStdoutData);
 		this.transport.stdout.off("end", this.handleStdoutEnd);
+		this.transport.stdout.off("close", this.handleStdoutEnd);
+		this.transport.stdout.off("error", this.handleStreamError);
+		this.transport.stdin.off("error", this.handleStreamError);
 		this.parser.end();
 		this.rejectAllPending(new RpcOutcomeUnknownError(reason));
 		this.emitter.removeAllListeners();
@@ -275,11 +285,32 @@ export class RpcClient {
 	};
 
 	private readonly handleStdoutEnd = (): void => {
-		this.parser.end();
+		if (this.transportFailure) return;
+		this.parser.end(); // An unterminated final response still counts.
+		// Closing stdin deliberately asks Pi to exit; its process exit owns status.
+		this.failTransport("RPC stdout closed", !this.transport.stdin.writableEnded);
 	};
 
+	private readonly handleStreamError = (error: Error): void => {
+		this.failTransport(`RPC stream error: ${error.message}`);
+	};
+
+	private failTransport(message: string, notify = true): void {
+		if (this.transportFailure || this.disposed) return;
+		this.transportFailure = new RpcOutcomeUnknownError(message);
+		this.rejectAllPending(this.transportFailure);
+		// Keep draining events for late diagnostics until the process exits.
+		if (notify && this.emitter.listenerCount("error")) this.emitter.emit("error", this.transportFailure);
+	}
+
 	private handleRecord(record: RpcEvent | RpcResponse): void {
-		if (isRpcResponse(record)) {
+		if (!record || typeof record.type !== "string") return;
+		if (record.type === "response") {
+			if (typeof record.id === "string" && !this.pending.has(record.id)) return;
+			if (!isRpcResponse(record) || typeof record.id !== "string" || this.pending.get(record.id)?.command !== record.command) {
+				this.failTransport("Malformed RPC response");
+				return;
+			}
 			this.handleResponse(record);
 			return;
 		}
@@ -291,6 +322,15 @@ export class RpcClient {
 		if (!response.id) return;
 		const deferred = this.pending.get(response.id);
 		if (!deferred) return;
+		if (response.success && ["prompt", "steer", "follow_up"].includes(response.command)) {
+			// Legacy workers omit the disposition entirely.
+			const disposition = (response.data as { disposition?: unknown } | undefined)?.disposition;
+			if (disposition !== undefined && disposition !== "handled" && disposition !== "queued"
+				&& !(response.command === "prompt" && disposition === "started")) {
+				this.failTransport("Malformed RPC message disposition");
+				return;
+			}
+		}
 		this.pending.delete(response.id);
 
 		if (response.success) {
@@ -302,7 +342,8 @@ export class RpcClient {
 	}
 
 	private handleParseError(error: Error, line: string): void {
-		this.emitter.emit("error", new Error(`Failed to parse RPC line: ${error.message}\nLine: ${line}`));
+		if (!line.trimStart().startsWith("{")) return; // Non-protocol stdout noise.
+		this.failTransport(`Failed to parse RPC line: ${error.message}`);
 	}
 
 	private nextId(): string {

@@ -262,6 +262,64 @@ test("all --running-only rechecks targets before send; all --queue still wakes i
 	assert.match(steerTesting.parseSteerArgs("w1 --running-only hi").error ?? "", /all/);
 });
 
+test("a timed-out broadcast wake can still settle normally", { timeout: 1500 }, async () => {
+	const blocked: string[] = [];
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false, hangCommands: blocked });
+	const workerManager = new WorkerManager(() => new MockWorkerHandle(transport));
+	const team = new TeamManager({ workerManager, broadcastTimeoutMs: 50 });
+	await team.delegateTask({ title: "work", goal: "run", profileName: "reviewer", cwd: process.cwd() });
+	transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	blocked.push("prompt");
+	const [receipt] = await team.messageAllWorkers("wake", "follow_up");
+	assert.equal(receipt?.outcome, "uncertain");
+	assert.equal(team.getWorkerStatus("w1")?.status, "running");
+	transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	assert.equal(team.getWorkerStatus("w1")?.status, "idle");
+});
+
+for (const stage of ["steer", "get_state"]) {
+	for (const loss of ["EOF", "malformed JSON", "malformed response", "silent"]) {
+		test(`broadcast continues after ${loss} during ${stage} without process exit`, { timeout: 1500 }, async () => {
+			const blocked: string[] = [];
+			const first = new MockWorkerTransport({
+				autoCompletePrompt: false,
+				hangCommands: blocked,
+				onCommand(command) {
+					if (!blocked.includes(command.type)) return;
+					if (loss === "EOF") first.stdout.end();
+					if (loss === "malformed JSON") first.stdout.write('{"type":"response",broken}\n');
+					if (loss === "malformed response") first.writeEvent({ type: "response", id: command.id, command: command.type, success: "yes" });
+				},
+			});
+			const second = new MockWorkerTransport({ autoCompletePrompt: false });
+			const transports = [first, second];
+			const runtime = new WorkerManager(() => new MockWorkerHandle(transports.shift()!));
+			const team = new TeamManager({ workerManager: runtime, broadcastTimeoutMs: loss === "silent" ? 100 : 5000 });
+			for (let i = 0; i < 2; i++) await team.delegateTask({ title: "work", goal: "run", profileName: "reviewer", cwd: process.cwd() });
+			blocked.push(stage);
+			const harness = installTeamSteerCommand(team);
+			await harness.run("all focus");
+			const output = harness.emitted[0]!;
+			assert.match(output, /Uncertain w1/);
+			assert.doesNotMatch(output, /Steered w1|Failed w1|\/team-steer w1/);
+			if (stage === "get_state") assert.match(output, /accepted.*refresh failed.*Do not resend/);
+			else assert.doesNotMatch(output, /accepted/i);
+			assert.match(output, /Delivered: Steered w2/);
+			for (const t of [first, second]) assert.equal(t.commands.filter(c => c.type === "steer").length, 1);
+			if (loss === "silent") {
+				first.writeEvent({ type: "agent_end", messages: [] });
+				await waitForMicrotasks();
+				assert.equal(team.getWorkerStatus("w1")?.status, "running");
+				first.writeEvent({ type: "agent_settled" });
+				await waitForMicrotasks();
+				assert.equal(team.getWorkerStatus("w1")?.status, "idle");
+			}
+		});
+	}
+}
+
 test("/team-steer with missing message notifies usage", async () => {
 	const workerManager = new WorkerManager(() => new MockWorkerHandle(new MockWorkerTransport()));
 	const teamManager = new TeamManager({ workerManager });

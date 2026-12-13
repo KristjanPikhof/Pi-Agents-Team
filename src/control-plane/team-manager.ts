@@ -157,6 +157,7 @@ export class TeamManager {
 	private taskCounter = 0;
 	private _routingMode: RoutingMode;
 	private readonly activePingTimeoutMs: number;
+	private readonly broadcastTimeoutMs: number;
 	private readonly pendingReplies = new Set<string>();
 	private readonly activeRefreshes = new Map<string, Promise<ActiveRefreshOutcome>>();
 	readonly displayCost: boolean;
@@ -168,12 +169,14 @@ export class TeamManager {
 		routingMode?: RoutingMode;
 		displayCost?: boolean;
 		activePingTimeoutMs?: number;
+		broadcastTimeoutMs?: number;
 	}) {
 		this.config = options?.config ?? DEFAULT_TEAM_CONFIG;
 		this.registry = options?.registry ?? new TaskRegistry();
 		this.workerManager = options?.workerManager ?? new WorkerManager();
 		this._routingMode = options?.routingMode ?? "team";
 		this.activePingTimeoutMs = options?.activePingTimeoutMs ?? ACTIVE_PING_REFRESH_TIMEOUT_MS;
+		this.broadcastTimeoutMs = options?.broadcastTimeoutMs ?? 5_000;
 		this.displayCost = options?.displayCost !== false;
 		this.workerManager.onEvent((worker) => {
 			this.registry.upsertWorker(worker.state);
@@ -402,7 +405,7 @@ export class TeamManager {
 		return this.workerManager.onActivityEvent(listener);
 	}
 
-	async messageWorker(workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto", relayId?: string): Promise<AgentMessageResult> {
+	async messageWorker(workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto", relayId?: string, signal?: AbortSignal): Promise<AgentMessageResult> {
 		const worker = this.requireWorker(workerId);
 		const previousStatus = worker.status;
 		if (UNREACHABLE_STATUSES.has(worker.status)) {
@@ -424,11 +427,11 @@ export class TeamManager {
 		if (relayId !== undefined) this.pendingReplies.add(relayId);
 		try {
 			if (nextDelivery === "steer") {
-				await this.workerManager.steerWorker(workerId, message);
+				await this.workerManager.steerWorker(workerId, message, signal);
 			} else if (nextDelivery === "follow_up") {
-				await this.workerManager.followUpWorker(workerId, message);
+				await this.workerManager.followUpWorker(workerId, message, signal);
 			} else {
-				await this.workerManager.promptWorker(workerId, message);
+				await this.workerManager.promptWorker(workerId, message, signal);
 			}
 			if (relayId !== undefined) {
 				this.registry.upsertWorker(this.workerManager.acknowledgeRelay(workerId, relayId));
@@ -438,7 +441,7 @@ export class TeamManager {
 			if (relayId !== undefined) this.pendingReplies.delete(relayId);
 		}
 		try {
-			await this.workerManager.refreshState(workerId);
+			await this.workerManager.refreshState(workerId, signal);
 		} catch {
 			return {
 				...(this.getWorkerResult(workerId) ?? { worker }), delivery: nextDelivery, previousStatus, relayId,
@@ -459,8 +462,10 @@ export class TeamManager {
 				results.push({ worker: current ?? initial, outcome: "skipped", reason: !current ? "removed" : !eligible(initial.status) ? `initially ${initial.status}` : current.status });
 				continue;
 			}
+			const deadline = new AbortController();
+			const timer = setTimeout(() => deadline.abort(new RpcOutcomeUnknownError("Broadcast RPC timed out")), this.broadcastTimeoutMs);
 			try {
-				const result = await this.messageWorker(current.workerId, message, delivery);
+				const result = await this.messageWorker(current.workerId, message, delivery, undefined, deadline.signal);
 				results.push({ ...result, outcome: result.refreshWarning ? "uncertain" : "delivered" });
 			} catch (error) {
 				results.push({
@@ -468,6 +473,8 @@ export class TeamManager {
 					outcome: error instanceof RpcOutcomeUnknownError ? "uncertain" : "failed",
 					reason: error instanceof Error ? error.message : String(error),
 				});
+			} finally {
+				clearTimeout(timer);
 			}
 		}
 		return results;

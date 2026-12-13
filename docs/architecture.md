@@ -129,6 +129,8 @@ The probe keeps a promise cache keyed by the resolved command and any CLI entryp
 Exact host/worker patch equality is not required. A supported worker version that differs from the host emits one non-fatal warning per extension session; an exact match emits none. This is a minimum-version gate, not an upper-bound policy.
 Repository development dependencies and validation use exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`.
 
+Broadcasts use a per-recipient deadline across delivery and refresh. Expiry removes only that pending RPC; the worker can still settle. EOF flushes a final unterminated record before rejecting outstanding RPCs. Stream failure or malformed protocol responses also reject pending calls and block new requests while late diagnostics can still arrive. Blank lines, non-object startup chatter and stale response IDs do not consume acknowledgements. Intentional shutdown retains its normal exit status.
+
 Worker prompts read Pi's RPC input disposition. If a fresh prompt returns `handled`, no model run started, so the runtime records an actionable error and rejects the prompt. It does not wait for a settlement that will never arrive. A handled input during an existing run leaves that run's settlement guard intact.
 
 A prompt outside an outstanding settlement starts a fresh answer generation. It clears answer eligibility, stream markers and summary deduplication before publishing running state. Prior prompt text shares the bounded in-memory transcript budget but cannot feed current summaries or Activity answer discovery. Queued prompts and retry loops retain the current generation.
