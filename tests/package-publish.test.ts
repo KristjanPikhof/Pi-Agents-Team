@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, glob, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -290,19 +290,8 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 		const tarballs = (await readdir(artifacts)).filter((entry) => entry.endsWith(".tgz"));
 		assert.equal(tarballs.length, 1, "npm pack should create exactly one tarball");
 
-		await writeFile(
-			join(consumer, "package.json"),
-			JSON.stringify({
-				name: "publish-contract-consumer",
-				private: true,
-				type: "module",
-				dependencies: {
-					"@earendil-works/pi-coding-agent": "1.1.0",
-					"@earendil-works/pi-tui": "1.1.0",
-					"typebox": "1.3.27",
-				},
-			}),
-		);
+		// Pi 1.1.0 uses caret ranges for siblings. Use the same exact pins as the cache bootstrap.
+		await cp(join(import.meta.dirname, "fixtures/minimum-consumer/package.json"), join(consumer, "package.json"));
 		const tarball = join(artifacts, tarballs[0]!);
 		runNpm(
 			["install", "--offline", "--ignore-scripts", "--no-package-lock", "--no-save", tarball],
@@ -320,16 +309,23 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 			version?: string;
 		};
 		assert.equal(installedManifest.version, sourceManifest.version);
-		for (const piPackage of ["pi-coding-agent", "pi-tui"]) {
-			const manifest = JSON.parse(
-				await readFile(join(consumer, "node_modules", "@earendil-works", piPackage, "package.json"), "utf8"),
-			) as { version?: string };
-			assert.equal(manifest.version, "1.1.0", `${piPackage} consumer validation version drifted`);
+		// Inspect the installed tree, including nested copies that could shadow a root pin.
+		const installedVersions: string[] = [];
+		for await (const path of glob("**/node_modules/{@earendil-works/*,typebox}/package.json", { cwd: consumer })) {
+			const manifest = JSON.parse(await readFile(join(consumer, path), "utf8")) as { name: string; version: string };
+			installedVersions.push(`${manifest.name}@${manifest.version}`);
 		}
-		const consumerTypeBoxManifest = JSON.parse(
-			await readFile(join(consumer, "node_modules", "typebox", "package.json"), "utf8"),
-		) as { version?: string };
-		assert.equal(consumerTypeBoxManifest.version, "1.3.27", "consumer TypeBox validation version drifted");
+		assert.deepEqual(installedVersions.sort(), [
+			"@earendil-works/chord@1.1.0",
+			"@earendil-works/pi-agent-core@1.1.0",
+			"@earendil-works/pi-ai@1.1.0",
+			"@earendil-works/pi-codemode@1.1.0",
+			"@earendil-works/pi-coding-agent@1.1.0",
+			"@earendil-works/pi-mcp@1.1.0",
+			"@earendil-works/pi-telemetry@1.1.0",
+			"@earendil-works/pi-tui@1.1.0",
+			"typebox@1.3.27",
+		]);
 
 		const imported = spawnSync(
 			process.execPath,

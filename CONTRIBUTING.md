@@ -10,8 +10,11 @@ Use Node `>=22.19.0`. Development validation uses exactly Pi `1.1.0`. The suppor
 git clone git@github.com:KristjanPikhof/pi-agents-team.git
 cd pi-agents-team
 npm install
+npm install --prefix tests/fixtures/minimum-consumer --ignore-scripts --no-package-lock --no-save --no-audit --no-fund
 npm run check            # typecheck + all tests, must be green before you push
 ```
+
+The second install primes npm’s cache for the offline package test. Use the same npm cache as the tests. After clearing the cache or changing the fixture, remove `tests/fixtures/minimum-consumer/node_modules` and rerun the second install online. The test copies only the fixture manifest into a clean consumer and installs the packed extension with `--offline`. Exact Pi sibling pins prevent npm from selecting newer releases through Pi 1.1.0’s caret ranges.
 
 Run the source shim against your working copy without going through `pi install`:
 
