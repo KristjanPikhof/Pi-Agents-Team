@@ -155,6 +155,7 @@ export interface WorkerLaunchSnapshot {
 
 export interface WorkerManagerLifecycleOptions {
 	abortTimeoutMs?: number;
+	statsTimeoutMs?: number;
 	handleDisposeTimeoutMs?: number;
 }
 
@@ -202,6 +203,9 @@ interface WorkerRuntimeRecord extends ManagedWorkerRecord {
 	// Only textBuffer is eligible for current summaries and answer discovery.
 	priorPromptText: string;
 	promptGeneration: number;
+	usageRevision: number;
+	usageDirty?: boolean;
+	refreshingUsage?: boolean;
 	relayRevision: number;
 	relayReferences: Map<string, string>;
 	textBuffer: string;
@@ -447,6 +451,7 @@ export class WorkerManager {
 	private readonly emitter = new EventEmitter();
 	private readonly probeVersion: ProbeWorkerPiVersion;
 	private readonly abortTimeoutMs: number;
+	private readonly statsTimeoutMs: number;
 	private readonly handleDisposeTimeoutMs: number;
 	private disposed = false;
 	private disposePromise?: Promise<void>;
@@ -470,6 +475,7 @@ export class WorkerManager {
 				mismatch: false,
 			}));
 		this.abortTimeoutMs = lifecycle.abortTimeoutMs ?? DEFAULT_ABORT_TIMEOUT_MS;
+		this.statsTimeoutMs = lifecycle.statsTimeoutMs ?? 1_000;
 		this.handleDisposeTimeoutMs = lifecycle.handleDisposeTimeoutMs ?? DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS;
 	}
 
@@ -558,6 +564,7 @@ export class WorkerManager {
 			state: createInitialState(options),
 			priorPromptText: "",
 			promptGeneration: 0,
+			usageRevision: 0,
 			relayRevision: 0,
 			relayReferences: new Map(),
 			textBuffer: "",
@@ -720,6 +727,7 @@ export class WorkerManager {
 				`Worker ${workerId} cannot be reused (status=${record.state.status}). Only idle and waiting_followup workers retain a live RPC session.`,
 			);
 		}
+		record.usageRevision++;
 		record.state.currentTask = task;
 		record.state.finalAnswer = undefined;
 		record.state.lastToolName = undefined;
@@ -785,6 +793,7 @@ export class WorkerManager {
 			record.state.finalAnswer = undefined;
 			record.finalSummaryKeys.clear();
 			record.promptGeneration++;
+			record.usageRevision++;
 			record.relayReferences.clear();
 			record.finalAnswerStreamOpen = false;
 			record.finalAnswerMarkerCarry = "";
@@ -961,8 +970,28 @@ export class WorkerManager {
 		return state;
 	}
 
+	private scheduleUsageRefresh(record: WorkerRuntimeRecord): void {
+		record.usageRevision++;
+		record.usageDirty = true;
+		if (record.refreshingUsage || record.closing) return;
+		record.refreshingUsage = true;
+		// Collapse a burst, but preserve signals received during the RPC for a trailing read.
+		queueMicrotask(async () => {
+			while (record.usageDirty && !record.closing && this.workers.get(record.workerId) === record) {
+				try {
+					await this.refreshStats(record.workerId, AbortSignal.timeout(this.statsTimeoutMs));
+				} catch {
+					// Keep the last observation. Stats must never delay or fail a result.
+				}
+			}
+			record.refreshingUsage = false;
+		});
+	}
+
 	async refreshStats(workerId: string, signal?: AbortSignal): Promise<RpcSessionStats> {
 		const record = this.requireWorker(workerId);
+		record.usageDirty = false;
+		const revision = ++record.usageRevision;
 		let stats: RpcSessionStats;
 		try {
 			stats = await record.client.getSessionStats(signal);
@@ -972,8 +1001,11 @@ export class WorkerManager {
 			abortError.name = "AbortError";
 			throw abortError;
 		}
+		if (signal?.aborted || record.usageRevision !== revision || this.workers.get(workerId) !== record) {
+			throw new Error(`Stale usage snapshot for ${workerId}`);
+		}
 		record.state.usage = this.updateUsage(record.state.usage, stats);
-		record.state.lastSummary = buildSummary(record.state, record.textBuffer);
+		this.emitter.emit("event", this.snapshot(workerId), { type: "worker_usage_updated", timestamp: Date.now() });
 		return stats;
 	}
 
@@ -1248,6 +1280,10 @@ export class WorkerManager {
 			return;
 		}
 
+		if (event.type === "worker_usage_entry") {
+			this.scheduleUsageRefresh(record);
+			return;
+		}
 		if (event.type !== "worker_state") {
 			record.state.lastEventAt = event.timestamp;
 		}
@@ -1256,6 +1292,7 @@ export class WorkerManager {
 			case "worker_started":
 			case "worker_running":
 				if (UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) break;
+				record.usageRevision++;
 				record.awaitingSettlement = true;
 				record.state.status = "running";
 				this.flushPendingText(record);
@@ -1330,6 +1367,7 @@ export class WorkerManager {
 				}
 				const messageUsage = event.message.usage as Record<string, unknown> | undefined;
 				if (messageUsage) {
+					record.usageRevision++;
 					record.state.usage.inputTokens += Number(messageUsage.input ?? 0);
 					record.state.usage.outputTokens += Number(messageUsage.output ?? 0);
 					record.state.usage.cacheReadTokens += Number(messageUsage.cacheRead ?? 0);
@@ -1533,6 +1571,7 @@ export class WorkerManager {
 				break;
 			case "worker_settled":
 				this.endSettlement(record);
+				this.scheduleUsageRefresh(record);
 				record.state.status = event.aborted ? "aborted" : record.assistantFailure?.status ?? "idle";
 				record.state.error = event.aborted ? "Worker run was aborted." : record.assistantFailure?.message;
 				record.state.lastSummary = buildSummary(record.state, record.state.error ?? record.textBuffer);
@@ -1618,6 +1657,8 @@ export class WorkerManager {
 			case "thinking_clamped":
 				break;
 			case "worker_exit": {
+				record.usageRevision++;
+				record.usageDirty = false;
 				this.endSettlement(record);
 				const preserveTerminalStatus = UNREACHABLE_TERMINAL_STATUSES.has(record.state.status);
 				if (!preserveTerminalStatus) {
@@ -1680,6 +1721,9 @@ export class WorkerManager {
 
 	private updateUsage(current: WorkerUsageStats, stats: RpcSessionStats): WorkerUsageStats {
 		const tokens = stats.tokens;
+		for (const value of [stats.assistantMessages, stats.cost, tokens?.input, tokens?.output, tokens?.cacheRead, tokens?.cacheWrite]) {
+			if (value !== undefined && (!Number.isFinite(value) || value < 0)) throw new Error("Invalid Pi usage snapshot");
+		}
 		const contextUsage = stats.contextUsage;
 		const contextTokens = contextUsage ? finiteNumber(contextUsage.tokens) : current.contextTokens;
 		const contextWindow = contextUsage ? finiteNumber(contextUsage.contextWindow) : undefined;
@@ -1691,7 +1735,7 @@ export class WorkerManager {
 			: undefined;
 
 		return {
-			turns: current.turns,
+			turns: stats.assistantMessages ?? current.turns,
 			inputTokens: tokens?.input ?? current.inputTokens,
 			outputTokens: tokens?.output ?? current.outputTokens,
 			cacheReadTokens: tokens?.cacheRead ?? current.cacheReadTokens,

@@ -223,6 +223,8 @@ To clear every worker row: `/team-stop all` to stop every live worker, then `p` 
 
 ## See aggregate token usage and cost
 
+Assistant messages give a running estimate. After settlement and on usage entries, the team requests cumulative Pi statistics in the background. This includes charges for tools, summaries and idle cache warming when Pi reports them. The snapshot replaces the estimate; it is not an extra charge. A slow or failed read leaves the previous observation visible without delaying the answer. Refresh `/team` to try again.
+
 Open `/team` and press `4` (or cycle to the **Cost** tab) to see one row per currently tracked worker (turns, input/output tokens, cost) plus a `Σ` aggregate row. Worker cost is the value Pi reports through RPC, including Pi's model/provider tier and long-context pricing. Pi Agents Team does not recompute cost from token counters; it retains, sums, and formats Pi-reported worker values. The `Σ` row includes active workers and retained usage from workers that were later pruned; when retained usage exists, the Cost tab adds a concise `retained/pruned` note so the aggregate is not confused with the visible per-worker rows. The orchestrator's own token usage stays in Pi's footer bar (`↑ input ↓ output $cost`), so the Cost tab focuses on the agent team.
 
 Large token counts are abbreviated to keep the overlay and footer readable: `k` means thousands (1,000), and `m` means millions (1,000,000). For example, `in=143.5k` is about 143,500 input tokens and `out=1.3m` is about 1,300,000 output tokens.

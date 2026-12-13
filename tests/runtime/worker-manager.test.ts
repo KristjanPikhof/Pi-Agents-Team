@@ -228,9 +228,9 @@ test("WorkerManager launches a worker, prompts it, and tracks compact state", as
 	assert.match(updatedWorker.state.lastSummary?.headline ?? "", /Completed build the runtime layer/);
 	assert.equal(updatedWorker.state.usage.turns, 1);
 	assert.equal(updatedWorker.state.usage.contextTokens, 15);
-	assert.equal(updatedWorker.state.usage.contextWindow, undefined);
-	assert.equal(updatedWorker.state.usage.contextPercent, undefined);
-	assert.equal(updatedWorker.state.usage.contextRemainingTokens, undefined);
+	assert.equal(updatedWorker.state.usage.contextWindow, 200000);
+	assert.equal(updatedWorker.state.usage.contextPercent, 0.01);
+	assert.equal(updatedWorker.state.usage.contextRemainingTokens, 199985);
 
 	await manager.steerWorker("worker-1", "focus on transport");
 	assert.equal(transports[0]?.commands.at(-1)?.type, "steer");
@@ -526,6 +526,7 @@ test("extension errors remain diagnostic until agent settlement transitions the 
 		"worker_message",
 		"worker_agent_end",
 		"worker_settled",
+		"worker_usage_updated",
 	]);
 	assert.equal(lifecycle.filter((entry) => entry.type === "worker_settled").length, 1);
 	assert.equal(lifecycle.at(-1)?.error, undefined);
@@ -787,6 +788,52 @@ test("refreshState advances recency only on live worker_state status changes", a
 	} finally {
 		Date.now = originalDateNow;
 	}
+});
+
+test("a timed out settlement read retains the answer and allows later warming costs", async () => {
+	const options = { hangCommands: ["get_session_stats"], sessionStats: { cost: 0.04234567 } };
+	const transport = new MockWorkerTransport(options);
+	const manager = new WorkerManager(() => new MockWorkerHandle(transport), undefined, { statsTimeoutMs: 10 });
+	await manager.launchWorker({ workerId: "slow", profileName: "reviewer", task: taskInput("a", "slow"), cwd: process.cwd() });
+	await manager.promptWorker("slow", "<final_answer>ready</final_answer>");
+	transport.writeEvent({ type: "agent_settled" });
+	await new Promise(resolve => setTimeout(resolve, 30));
+	assert.equal(manager.getWorker("slow")?.state.usage.costUsd, 0.01);
+	assert.match(manager.getWorker("slow")?.state.finalAnswer ?? "", /ready/);
+	options.hangCommands.length = 0;
+	transport.writeEvent({ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } });
+	await waitForMicrotasks();
+	assert.equal(manager.getWorker("slow")?.state.usage.costUsd, options.sessionStats.cost);
+	await manager.dispose();
+});
+
+test("late usage during a pending settlement refresh forces a trailing read; reuse invalidates old replies", async () => {
+	const transport = new MockWorkerTransport({ hangCommands: ["get_session_stats"] });
+	const manager = await launchRuntimeTestWorker("race", transport);
+	const requests = () => transport.commands.filter(c => c.type === "get_session_stats");
+	const reply = (index: number, cost: number) => transport.writeEvent({
+		type: "response", id: requests()[index]!.id, command: "get_session_stats", success: true, data: { cost },
+	});
+	await manager.promptWorker("race", "first");
+	transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	assert.equal(manager.getWorker("race")?.state.status, "idle");
+	assert.equal(requests().length, 1);
+	for (let i = 0; i < 10; i++) transport.writeEvent({ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } });
+	assert.equal(requests().length, 1);
+	reply(0, 0);
+	await waitForMicrotasks();
+	assert.equal(manager.getWorker("race")?.state.usage.costUsd, 0.01);
+	assert.equal(requests().length, 2);
+	reply(1, 0.123456789);
+	await waitForMicrotasks();
+	assert.equal(manager.getWorker("race")?.state.usage.costUsd, 0.123456789);
+	const stale = manager.refreshStats("race");
+	await manager.reuseWorker("race", "second", taskInput("next", "second"));
+	reply(2, 0);
+	await assert.rejects(stale, /stale/i);
+	assert.equal(manager.getWorker("race")?.state.usage.costUsd, 0.123456789 + 0.01);
+	await manager.dispose();
 });
 
 test("refreshStats passes through Pi RPC fractional cost without recomputing it from token counters", async () => {

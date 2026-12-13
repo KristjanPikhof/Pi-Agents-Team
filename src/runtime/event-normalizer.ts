@@ -153,6 +153,7 @@ export type NormalizedWorkerEvent =
 	| WorkerCompactionEvent
 	| WorkerRetryEvent
 	| WorkerSettledEvent
+	| { type: "worker_usage_entry" | "worker_usage_updated"; timestamp: number }
 	| WorkerErrorEvent
 	| { type: "worker_diagnostic"; message: string; timestamp: number }
 	| WorkerExtensionErrorEvent
@@ -189,6 +190,14 @@ export function normalizeRpcEvent(event: RpcEvent): NormalizedWorkerEvent[] {
 			if (assistantMessageEvent.type !== "text_delta") return [];
 			const delta = assistantMessageEvent.delta;
 			return typeof delta === "string" ? [{ type: "worker_text_delta", delta, timestamp: now() }] : [];
+		}
+		case "entry_appended": {
+			const entry = asRecord(event.entry);
+			const message = asRecord(entry.message);
+			const charged = entry.type === "usage"
+				|| ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage)
+				|| (entry.type === "message" && message.role === "toolResult" && message.usage);
+			return charged ? [{ type: "worker_usage_entry", timestamp: now() }] : [];
 		}
 		case "message_end": {
 			const message = asRecord(event.message);

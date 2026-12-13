@@ -275,6 +275,8 @@ Workers occasionally emit `relay_question: none` (or `n/a`, `-`, `null`, etc.) i
 
 The internal `awaitingSettlement` guard is not part of this canonical view. Adding it to `WorkerRuntimeState` would turn an event-ordering implementation detail into public and persisted state, so settlement logic must keep it on `WorkerRuntimeRecord` only.
 
+Valid settlement and usage-bearing `entry_appended` events schedule a bounded background `get_session_stats` read. A burst shares one read, with a trailing read for new signals during flight. Runtime-only revisions invalidate replies overtaken by newer reads, assistant usage, prompt changes or exit. A usage update notifies registry listeners without changing settlement, summary or activity recency. Reuse still requires its own context check.
+
 Usage cost is also an ownership boundary. Pi's RPC message usage and `get_session_stats().cost` are authoritative, including fractional tier-derived or long-context costs. The team retains, sums, prunes once, and formats worker-reported `costUsd`; it does not infer price from token counters, model metadata, or provider tiers, and it excludes orchestrator cost.
 
 ## Compact persistence journal

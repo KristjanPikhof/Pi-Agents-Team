@@ -214,9 +214,11 @@ test("wait, result readiness, terminal notification, and reuse stay blocked unti
 	});
 	const teamManager = new TeamManager({ workerManager });
 	let terminalTransitions = 0;
+	let previousStatus: WorkerRuntimeState["status"] | undefined;
 	teamManager.onStateChange((state) => {
 		const status = state.activeWorkers.w1?.status;
-		if (status && ["idle", "completed", "aborted", "error", "exited"].includes(status)) terminalTransitions += 1;
+		if (status && status !== previousStatus && ["idle", "completed", "aborted", "error", "exited"].includes(status)) terminalTransitions += 1;
+		previousStatus = status;
 	});
 
 	const { worker } = await teamManager.delegateTask({
@@ -1153,6 +1155,35 @@ async function createIdleReusableTeam(sessionStats?: Record<string, unknown> | (
 	return { teamManager, transports, workerId: first.worker.workerId };
 }
 
+test("settlement and idle usage entries replace estimates and notify the registry once per burst", async () => {
+	let cost = 0.01987654321;
+	const { teamManager, transports, workerId } = await createIdleReusableTeam(() => ({
+		cost, tokens: { input: 33, output: 12, cacheRead: 55, cacheWrite: 7 },
+	}));
+	const transport = transports[0]!;
+	const settled = teamManager.getWorkerStatus(workerId)!;
+	assert.equal(settled.usage.costUsd, cost);
+	assert.equal(settled.usage.cacheReadTokens, 55);
+	const observations: number[] = [];
+	teamManager.onStateChange(state => observations.push(state.activeWorkers[workerId]!.usage.costUsd));
+	transport.writeEvent({ type: "entry_appended", entry: { type: "custom" } });
+	transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	assert.equal(transport.commands.filter(c => c.type === "get_session_stats").length, 1);
+	cost = 0.03987654321;
+	for (const entry of [{ type: "message", message: { role: "toolResult", usage: {} } },
+		{ type: "compaction", usage: {} }, { type: "branch_summary", usage: {} }, { type: "usage", kind: "cache_warm" }]) {
+		transport.writeEvent({ type: "entry_appended", entry });
+	}
+	await waitForMicrotasks();
+	assert.deepEqual(observations, [cost]);
+	assert.equal(transport.commands.filter(c => c.type === "get_session_stats").length, 2);
+	assert.equal(teamManager.aggregateUsage().costUsd, cost);
+	assert.equal(teamManager.getWorkerStatus(workerId)?.lastEventAt, settled.lastEventAt);
+	assert.deepEqual(teamManager.getWorkerStatus(workerId)?.lastSummary, settled.lastSummary);
+	await teamManager.dispose();
+});
+
 test("TeamManager emits durable checkpoint state before fresh and reused prompt writes", async () => {
 	const order: string[] = [];
 	const transports: MockWorkerTransport[] = [];
@@ -1210,7 +1241,7 @@ test("reuse cancellation skips or interrupts stats without preparing a task or s
 		}, alreadyAborted.signal),
 		/abort/i,
 	);
-	assert.equal(alreadyAbortedTransport.commands.filter((command) => command.type === "get_session_stats").length, 0);
+	assert.equal(alreadyAbortedTransport.commands.filter((command) => command.type === "get_session_stats").length, 1, "settlement only");
 	assert.equal(alreadyAbortedTransport.commands.filter((command) => command.type === "prompt").length, 1);
 	assert.equal(alreadyAbortedTeam.teamManager.snapshot().taskRegistry["t2"], undefined);
 	assert.equal(alreadyAbortedTeam.teamManager.getWorkerStatus(alreadyAbortedTeam.workerId)?.status, "idle");
@@ -1235,7 +1266,7 @@ test("reuse cancellation skips or interrupts stats without preparing a task or s
 		reuseWorkerId: first.worker.workerId,
 	}, pendingAbort.signal);
 	await waitForMicrotasks();
-	assert.equal(pendingStatsTransport.commands.filter((command) => command.type === "get_session_stats").length, 1);
+	assert.equal(pendingStatsTransport.commands.filter((command) => command.type === "get_session_stats").length, 2, "settlement plus mandatory reuse check");
 	pendingAbort.abort();
 	await assert.rejects(pendingReuse, /reuse aborted/i);
 	assert.equal(pendingStatsTransport.commands.filter((command) => command.type === "prompt").length, 1);
@@ -1365,7 +1396,7 @@ test("delegateTask with reuseWorkerId clears stale context budget when refresh o
 	let refreshCount = 0;
 	const { teamManager, workerId } = await createIdleReusableTeam(() => {
 		refreshCount += 1;
-		if (refreshCount === 1) {
+		if (refreshCount <= 2) { // settlement and active ping
 			return {
 				sessionId: "mock-session",
 				totalMessages: 1,

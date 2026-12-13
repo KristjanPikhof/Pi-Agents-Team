@@ -551,8 +551,6 @@ export class TeamManager {
 				try {
 					await this.workerManager.refreshState(workerId);
 					await this.workerManager.refreshStats(workerId);
-					const refreshed = this.workerManager.getWorker(workerId);
-					if (refreshed) this.registry.upsertWorker(refreshed.state);
 					return { status: "refreshed" };
 				} catch (error) {
 					return {
@@ -669,7 +667,6 @@ export class TeamManager {
 		await this.workerManager.refreshStats(resolvedId, signal);
 		const refreshedWorker = this.workerManager.getWorker(resolvedId);
 		if (refreshedWorker) {
-			this.registry.upsertWorker(refreshedWorker.state);
 			rejectSaturatedReuse(refreshedWorker.state);
 		} else {
 			throw new Error(`Cannot reuse worker ${resolvedId}: runtime record missing after stats refresh. Delegate fresh.`);
