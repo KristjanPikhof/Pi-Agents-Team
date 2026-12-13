@@ -54,6 +54,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts tests/**/*.test.ts",
     "check": "npm run typecheck && npm test",
+    "check:matrix": "node scripts/check-matrix.mjs",
     "build": "node scripts/build-publish.mjs",
     "build:publish": "node scripts/build-publish.mjs",
     "prepack": "npm run build:publish",

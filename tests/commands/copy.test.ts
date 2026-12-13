@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { chmodSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
 import { TeamManager } from "../../src/control-plane/team-manager";
 import { WorkerManager } from "../../src/runtime/worker-manager";
 import { registerCopyCommand } from "../../src/commands/copy";
@@ -150,7 +150,7 @@ test("buildCopyPayload includes console timeline when events are provided", () =
 	assert.match(payload, /\(no assistant text captured\)/);
 });
 
-test("/team-copy passes real worker activity events into clipboard payload", async () => {
+test("/team-copy passes real worker activity events into clipboard payload", async (t) => {
 	const now = Date.now();
 	const worker: WorkerRuntimeState = {
 		workerId: "w-copy-activity",
@@ -169,15 +169,16 @@ test("/team-copy passes real worker activity events into clipboard payload", asy
 			costUsd: 0,
 		},
 	};
-	const capturedPath = join(await mkdtemp(join(tmpdir(), "team-copy-test-")), "payload.txt");
-	const binDir = await mkdtemp(join(tmpdir(), "team-copy-bin-"));
-	for (const command of ["pbcopy", "wl-copy", "xclip", "xsel"]) {
-		const scriptPath = join(binDir, command);
-		await writeFile(scriptPath, `#!/bin/sh\ncat > ${JSON.stringify(capturedPath)}\n`, "utf8");
-		chmodSync(scriptPath, 0o755);
-	}
-	const originalPath = process.env.PATH;
-	process.env.PATH = `${binDir}${process.platform === "win32" ? ";" : ":"}${originalPath ?? ""}`;
+	// Never write the operator's clipboard (clip.exe cannot use a POSIX PATH shim).
+	let payload = "";
+	const spawn = t.mock.method(childProcess, "spawn", (command: string) => {
+		assert.ok(["pbcopy", "clip.exe", "wl-copy", "xclip", "xsel"].includes(command));
+		const child = Object.assign(new EventEmitter(), { stdin: new PassThrough() });
+		child.stdin.on("data", (chunk) => { payload += chunk; });
+		child.stdin.on("end", () => child.emit("close", 0));
+		return child;
+	});
+	syncBuiltinESMExports();
 	try {
 		const harness = installCopyCommand({
 			listWorkers: () => [worker],
@@ -199,13 +200,13 @@ test("/team-copy passes real worker activity events into clipboard payload", asy
 		} as unknown as TeamManager);
 
 		await harness.run(worker.workerId);
-		const payload = await readFile(capturedPath, "utf8");
 		const activitySection = payload.split("## Activity")[1]?.split("## Console timeline")[0] ?? "";
 		assert.match(activitySection, /• Ran npm test/);
 		assert.doesNotMatch(activitySection, /raw fallback command/);
 		assert.match(harness.notifications[0]?.message ?? "", /Copy complete/);
 	} finally {
-		process.env.PATH = originalPath;
+		spawn.mock.restore();
+		syncBuiltinESMExports();
 	}
 });
 

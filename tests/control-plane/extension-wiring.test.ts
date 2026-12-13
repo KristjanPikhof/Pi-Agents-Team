@@ -856,7 +856,7 @@ test("failed phantom-leaf rollback remains blocked across before_tree and sessio
 	}
 });
 
-test("non-ENOENT session-file stat failure blocks before append without unlinking data", async () => {
+test("non-ENOENT session-file open failure blocks before append without unlinking data", async () => {
 	type Handler = (event: unknown, ctx: ExtensionContext) => Promise<unknown> | unknown;
 	const handlers = new Map<string, Handler>();
 	const listeners: Array<(state: PersistedTeamState) => void> = [];
@@ -903,14 +903,15 @@ test("non-ENOENT session-file stat failure blocks before append without unlinkin
 
 		const state = createDefaultTeamState();
 		state.activeWorkers.w1 = { ...makeWidgetState().activeWorkers.w1!, status: "completed" };
-		chmodSync(sessionDir, 0);
+		// Windows honors the file read-only bit, not POSIX directory search permissions.
+		chmodSync(sessionFile, 0o400);
 		try {
 			listeners.at(-1)!(state);
 		} finally {
-			chmodSync(sessionDir, 0o700);
+			chmodSync(sessionFile, 0o600);
 		}
 		assert.equal(appendCalls, 0, "an unusable persisted boundary blocks before pi.appendEntry");
-		assert.deepEqual(readFileSync(sessionFile), originalContents, "a non-ENOENT stat failure never unlinks or truncates data");
+		assert.deepEqual(readFileSync(sessionFile), originalContents, "a non-ENOENT open failure never unlinks or truncates data");
 		assert.equal(warnings.filter((message) => message.includes("boundary could not be captured or restored")).length, 1);
 
 		state.activeWorkers.w1.usage.inputTokens += 1;
@@ -918,7 +919,7 @@ test("non-ENOENT session-file stat failure blocks before append without unlinkin
 		assert.equal(appendCalls, 0, "restoring permissions alone does not clear the same-file integrity block");
 		assert.deepEqual(readFileSync(sessionFile), originalContents);
 	} finally {
-		chmodSync(sessionDir, 0o700);
+		chmodSync(sessionFile, 0o600);
 		TeamManager.prototype.onStateChange = originalOnStateChange;
 	}
 });

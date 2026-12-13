@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { buildWorkerProcessArgs, resolveWorkerSpawnImplementation, selectWorkerSpawn, spawnWorkerProcess, terminateWindowsWorkerTree } from "../../src/runtime/worker-process";
 import { WorkerManager } from "../../src/runtime/worker-manager";
 import { RpcClient } from "../../src/runtime/rpc-client";
-import { buildPiVersionArgs, HOST_PI_VERSION, type ProbeWorkerPiVersion } from "../../src/runtime/pi-version";
+import { buildPiVersionArgs, HOST_PI_VERSION, probeWorkerPiVersion, type ProbeWorkerPiVersion } from "../../src/runtime/pi-version";
 import { isolatedPiEnv } from "../integration/isolated-pi-env";
 import { MockWorkerHandle, MockWorkerTransport } from "./test-helpers";
 
@@ -301,10 +301,38 @@ test("spawnWorkerProcess converts child_process spawn errors into waitForExit fa
 	assert.match(handle.stderrBuffer, /ENOENT|not found/i);
 });
 
-test("POSIX disposal terminates the worker process group including child and grandchild", {
-	skip: process.platform === "win32",
-	timeout: 5_000,
-}, async () => {
+test("probe and worker preserve spaced command, entrypoint and argument paths", { timeout: 15_000 }, async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "pi command path "));
+	const windows = process.platform === "win32";
+	const command = join(cwd, windows ? "worker shim.cmd" : "worker shim");
+	const script = join(cwd, "pi entry.cjs");
+	const prompt = join(cwd, "system prompt.md");
+	try {
+		await writeFile(command, windows ? '@echo off\r\n"%MATRIX_NODE%" %*\r\n' : '#!/bin/sh\nexec "$MATRIX_NODE" "$@"\n', { mode: 0o755 });
+		await writeFile(script, `const args = process.argv.slice(2);
+			console.log(args.length === 1 && args[0] === "--version" ? "1.10.0" : JSON.stringify(args));`);
+		const options = { cwd, command, baseArgs: [script, "--mode", "rpc", "--no-session"],
+			env: { ...isolatedPiEnv(cwd), MATRIX_NODE: process.execPath } };
+		const probe = await probeWorkerPiVersion(options);
+		assert.equal(probe.workerVersion, "1.10.0", probe.message);
+		const handle = spawnWorkerProcess({ ...options, systemPromptPath: prompt });
+		try {
+			let output = "";
+			handle.transport.stdout.on("data", (chunk) => { output += chunk; });
+			await once(handle.transport.stdout, "end", { signal: AbortSignal.timeout(5_000) });
+			assert.equal((await handle.waitForExit()).code, 0, handle.stderrBuffer);
+			assert.deepEqual(JSON.parse(output), ["--mode", "rpc", "--no-session", "--append-system-prompt", prompt]);
+		} finally {
+			await handle.dispose();
+		}
+	} finally {
+		await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
+	}
+});
+
+test(`${process.platform} disposal terminates worker, child and grandchild`, {
+	timeout: 12_000,
+}, async (t) => {
 	const grandchildSource = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);";
 	const childSource = [
 		"const { spawn } = require('node:child_process');",
@@ -342,7 +370,13 @@ test("POSIX disposal terminates the worker process group including child and gra
 		}
 		if (pids.size === 3) ready.resolve();
 	});
-	await ready.promise;
+	t.after(async () => {
+		await handle.dispose();
+		for (const pid of pids) {
+			try { process.kill(pid, "SIGKILL"); } catch { /* already reaped */ }
+		}
+	});
+	await Promise.race([ready.promise, delay(5_000, undefined, { ref: false }).then(() => assert.fail("process tree startup timed out"))]);
 
 	const disposeStartedAt = Date.now();
 	await handle.dispose();
@@ -354,11 +388,15 @@ test("POSIX disposal terminates the worker process group including child and gra
 			try {
 				process.kill(pid, 0);
 				return true;
-			} catch {
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
 				return false;
 			}
 		});
-		if (survivors.length === 0) return;
+		if (survivors.length === 0) {
+			pids.clear();
+			return;
+		}
 		// This integration assertion observes real kernel process reaping; fake
 		// timers cannot advance an OS process from live/zombie to gone.
 		await delay(20);

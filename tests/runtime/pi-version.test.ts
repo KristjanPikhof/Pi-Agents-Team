@@ -424,7 +424,18 @@ test("Windows taskkill cleanup falls back on failure and kills a hung taskkill",
 
 	const hungChild = new FakeChild();
 	const hungKiller = new FakeChild();
-	await terminateWindowsProcessTree(hungChild, () => hungKiller, 10);
+	// Unlike a real child, the fake has no event-loop handle for the unref'd timer.
+	let deadline: NodeJS.Timeout | undefined;
+	try {
+		await Promise.race([
+			terminateWindowsProcessTree(hungChild, () => hungKiller, 10),
+			new Promise<never>((_, reject) => {
+				deadline = setTimeout(() => reject(new Error("taskkill fallback did not run")), 1_000);
+			}),
+		]);
+	} finally {
+		clearTimeout(deadline);
+	}
 	assert.equal(hungKiller.killCalls, 1);
 	assert.equal(hungChild.killCalls, 1);
 });

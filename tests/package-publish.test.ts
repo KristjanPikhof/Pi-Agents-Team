@@ -6,11 +6,12 @@ import { cp, glob, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } f
 import { devNull, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { isolatedPiEnv } from "./integration/isolated-pi-env";
 
 const projectRoot = resolve(import.meta.dirname, "..");
 const PACK_TIMEOUT_MS = 45_000;
 const OFFLINE_INSTALL_TIMEOUT_MS = 45_000;
-const CONSUMER_IMPORT_TIMEOUT_MS = 15_000;
+const CONSUMER_IMPORT_TIMEOUT_MS = 30_000;
 const PI_PACKAGE_RESPONSE_TIMEOUT_MS = 25_000;
 const PI_CHILD_STDIN_GRACE_MS = 1_000;
 const PI_CHILD_TERM_GRACE_MS = 2_000;
@@ -18,7 +19,7 @@ const PI_CHILD_KILL_GRACE_MS = 2_000;
 const PI_PACKAGE_LOAD_TIMEOUT_MS =
 	PI_PACKAGE_RESPONSE_TIMEOUT_MS + PI_CHILD_STDIN_GRACE_MS + PI_CHILD_TERM_GRACE_MS + PI_CHILD_KILL_GRACE_MS;
 const SETUP_CLEANUP_MARGIN_MS = 30_000;
-const PACKAGE_TEST_TIMEOUT_MS = 180_000;
+const PACKAGE_TEST_TIMEOUT_MS = 210_000;
 const BUDGETED_TEST_DURATION_MS =
 	PACK_TIMEOUT_MS +
 	OFFLINE_INSTALL_TIMEOUT_MS +
@@ -40,32 +41,6 @@ function subprocessEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 		Object.entries(process.env).filter(([key]) => !["npm_config_dry_run", "npm_config_allow_scripts", "npm_config_userconfig"].includes(key.toLowerCase())),
 	);
 	return { ...env, npm_config_dry_run: "false", npm_config_userconfig: devNull, ...overrides };
-}
-
-function isolatedPiEnv(isolationRoot: string): NodeJS.ProcessEnv {
-	const configKeys = new Set([
-		"HOME",
-		"USERPROFILE",
-		"APPDATA",
-		"LOCALAPPDATA",
-		"XDG_CONFIG_HOME",
-		"XDG_DATA_HOME",
-	]);
-	const inheritedRuntimeEnv = Object.fromEntries(
-		Object.entries(subprocessEnv()).filter(([key]) => !key.toUpperCase().startsWith("PI_") && !configKeys.has(key.toUpperCase())),
-	);
-	return {
-		...inheritedRuntimeEnv,
-		PI_CODING_AGENT_DIR: join(isolationRoot, "pi-agent"),
-		PI_OFFLINE: "1",
-		HOME: join(isolationRoot, "home"),
-		USERPROFILE: join(isolationRoot, "user-profile"),
-		APPDATA: join(isolationRoot, "app-data"),
-		LOCALAPPDATA: join(isolationRoot, "local-app-data"),
-		XDG_CONFIG_HOME: join(isolationRoot, "xdg-config"),
-		XDG_DATA_HOME: join(isolationRoot, "xdg-data"),
-		NO_UPDATE_NOTIFIER: "1",
-	};
 }
 
 function runNpm(args: string[], cwd: string, timeoutMs: number) {
@@ -345,10 +320,12 @@ async function verifyConsumer(fixture: string, version: string) {
 		}
 		assert.deepEqual(installedVersions.sort(), expected);
 
+		const piIsolationRoot = join(temporaryRoot, "pi-isolation");
+		await mkdir(join(piIsolationRoot, "agent"), { recursive: true });
 		const imported = spawnSync(
 			process.execPath,
 			["--input-type=module", "--eval", 'import extension from "pi-agents-team"; if (typeof extension !== "function") process.exit(1)'],
-			{ cwd: consumer, encoding: "utf8", timeout: CONSUMER_IMPORT_TIMEOUT_MS },
+			{ cwd: consumer, env: isolatedPiEnv(piIsolationRoot), encoding: "utf8", timeout: CONSUMER_IMPORT_TIMEOUT_MS },
 		);
 		assert.equal(
 			imported.status,
@@ -356,19 +333,7 @@ async function verifyConsumer(fixture: string, version: string) {
 			`consumer import failed for ${basename(tarball)} (timeout=${CONSUMER_IMPORT_TIMEOUT_MS}ms; status=${String(imported.status)}; signal=${String(imported.signal)}; error=${imported.error?.message ?? "none"})\nstdout:\n${imported.stdout}\nstderr:\n${imported.stderr}`,
 		);
 
-		const piIsolationRoot = join(temporaryRoot, "pi-isolation");
-		await Promise.all([
-			...[
-				"pi-agent",
-				"home",
-				"user-profile",
-				"app-data",
-				"local-app-data",
-				"xdg-config",
-				"xdg-data",
-			].map((directory) => mkdir(join(piIsolationRoot, directory), { recursive: true })),
-			mkdir(join(consumer, ".pi")),
-		]);
+		await mkdir(join(consumer, ".pi"));
 		await writeFile(
 			join(consumer, ".pi", "settings.json"),
 			JSON.stringify({ packages: [installedPackage] }),
