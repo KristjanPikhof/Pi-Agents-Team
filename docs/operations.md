@@ -2,7 +2,7 @@
 
 ## Quick start
 
-Requires Node `>=22.19.0`. Development validation uses exactly Pi `1.1.0`. The supported host and worker minimum is Pi `1.1.0`. Upgrade both the host Pi and any custom `rpc.command` before using this release. Use npm and `package-lock.json` as the authoritative dependency and lock workflow.
+Requires Node `>=22.19.0`. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`. Upgrade both the host Pi and any custom `rpc.command` before using this release. Use npm and `package-lock.json` as the authoritative dependency and lock workflow.
 
 Install dependencies and run the checks:
 
@@ -632,7 +632,7 @@ npm run build
 pi -e ./dist/extensions/index.js
 ```
 
-Check the published package contract by packing, installing offline, and importing from a clean consumer:
+[Prime both fixture caches](../CONTRIBUTING.md#local-setup) first. Check the published package contract by packing, installing offline, and importing in clean Pi `1.1.0` and `1.10.0` consumers:
 
 ```bash
 npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts

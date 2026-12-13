@@ -38,14 +38,16 @@ test("package manifest exposes only the compiled extension and dist-contained as
 	assert.ok(!packageJson.files?.includes("profiles"), "worker profiles ship under dist only");
 });
 
-test("package manifest pins development checks to Pi 1.1.0", () => {
+test("package manifest pins development checks to Pi 1.10.0", () => {
 	const testedPiVersions = {
+		ai: packageJson.devDependencies?.["@earendil-works/pi-ai"],
 		codingAgent: packageJson.devDependencies?.["@earendil-works/pi-coding-agent"],
 		tui: packageJson.devDependencies?.["@earendil-works/pi-tui"],
 	};
-	assert.deepEqual(testedPiVersions, { codingAgent: "1.1.0", tui: "1.1.0" });
+	assert.deepEqual(testedPiVersions, { ai: "1.10.0", codingAgent: "1.10.0", tui: "1.10.0" });
 	assert.deepEqual(
 		{
+			ai: packageLock.packages?.[""]?.devDependencies?.["@earendil-works/pi-ai"],
 			codingAgent: packageLock.packages?.[""]?.devDependencies?.["@earendil-works/pi-coding-agent"],
 			tui: packageLock.packages?.[""]?.devDependencies?.["@earendil-works/pi-tui"],
 		},

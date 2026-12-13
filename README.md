@@ -9,7 +9,7 @@ Pi main session acts as the coordinator, while background RPC workers execute th
 
 - **Repo:** [`git@github.com:KristjanPikhof/pi-agents-team.git`](https://github.com/KristjanPikhof/Pi-Agents-Team)
 - **Release:** `2026.10.8`. See the [Pi compatibility review](docs/pi-compatibility.md) for changes since Pi 0.85.1.
-- **Requires:** Pi ([`@earendil-works/pi-coding-agent`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)) `>=1.1.0` (tested with `1.1.0`), Node `>=22.19.0`, and Git. npm and `package-lock.json` are the authoritative dependency workflow for this repository.
+- **Requires:** Pi ([`@earendil-works/pi-coding-agent`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)) `>=1.1.0` (tested with `1.10.0`), Node `>=22.19.0`, and Git. npm and `package-lock.json` are the authoritative dependency workflow for this repository.
 
 Workers keep running through Pi retries and compaction. When Pi settles, the team reports unresolved provider failures, aborts, and output-limit stops instead of treating them as successful idle workers. Cancelling a worker clears its queued messages before aborting it.
 
@@ -55,7 +55,7 @@ npm run build
 npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts
 ```
 
-The focused package tests check the `dist/` manifest contract, run `npm pack`, install the tarball offline, and import it from a clean consumer.
+[Prime both npm fixture caches](CONTRIBUTING.md#local-setup) before running package tests. They pack from clean source, install offline, and check the compiled extension’s seven commands with Pi `1.1.0` and `1.10.0`.
 
 ## Operator commands
 

@@ -4,17 +4,18 @@ Thanks for helping out. This guide covers local setup, the test discipline, and 
 
 ## Local setup
 
-Use Node `>=22.19.0`. Development validation uses exactly Pi `1.1.0`. The supported host and worker minimum is Pi `1.1.0`. npm and `package-lock.json` are the only supported dependency and lock workflow; do not add or regenerate a Bun lock.
+Use Node `>=22.19.0`. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`. npm and `package-lock.json` are the only supported dependency and lock workflow; do not add or regenerate a Bun lock.
 
 ```bash
 git clone git@github.com:KristjanPikhof/pi-agents-team.git
 cd pi-agents-team
-npm install
+npm ci
+npm install --prefix tests/fixtures/target-consumer --ignore-scripts --no-package-lock --no-save --no-audit --no-fund
 npm install --prefix tests/fixtures/minimum-consumer --ignore-scripts --no-package-lock --no-save --no-audit --no-fund
 npm run check            # typecheck + all tests, must be green before you push
 ```
 
-The second install primes npm’s cache for the offline package test. Use the same npm cache as the tests. After clearing the cache or changing the fixture, remove `tests/fixtures/minimum-consumer/node_modules` and rerun the second install online. The test copies only the fixture manifest into a clean consumer and installs the packed extension with `--offline`. Exact Pi sibling pins prevent npm from selecting newer releases through Pi 1.1.0’s caret ranges.
+On clean CI and locally, run both fixture installs online with the same npm cache used by the tests. `npm ci` alone does not fetch both Pi families. After clearing the cache or changing pins, remove each fixture’s `node_modules` and repeat both installs. Each test copies only its fixture manifest, installs the packed extension with `--offline`, and runs that consumer’s own Pi CLI. Exact sibling pins prevent mixing Pi releases through caret ranges.
 
 Run the source shim against your working copy without going through `pi install`:
 

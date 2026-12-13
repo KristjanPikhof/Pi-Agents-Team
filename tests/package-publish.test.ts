@@ -101,7 +101,9 @@ type RpcResponse = {
 };
 
 async function loadPackageCommandsWithPi(consumer: string, isolationRoot: string): Promise<RpcResponse> {
-	const piCli = join(consumer, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js");
+	const agent = join(consumer, "node_modules", "@earendil-works", "pi-coding-agent");
+	const { bin } = JSON.parse(await readFile(join(agent, "package.json"), "utf8"));
+	const piCli = join(agent, bin.pi);
 	const child = spawn(
 		process.execPath,
 		[
@@ -238,7 +240,7 @@ test("the package publish timeout covers every subprocess budget and filesystem 
 	);
 });
 
-test("package docs declare Pi 1.1.0 for development and supported runtime", async () => {
+test("package docs distinguish the Pi 1.10.0 target from the 1.1.0 minimum", async () => {
 	const [readme, contributing, operations, architecture] = await Promise.all(
 		["README.md", "CONTRIBUTING.md", "docs/operations.md", "docs/architecture.md"].map((path) =>
 			readFile(join(projectRoot, path), "utf8"),
@@ -249,10 +251,11 @@ test("package docs declare Pi 1.1.0 for development and supported runtime", asyn
 	assert.doesNotMatch(combinedDocumentation, /\b0\.80\.7\b/);
 	assert.doesNotMatch(combinedDocumentation, /pi -e \.\/extensions\/index\.ts -p ["']\/team["']/);
 	assert.doesNotMatch(combinedDocumentation, /That smoke command exercises the shipped package entrypoint/);
+	assert.match(readme, /`>=1\.1\.0` \(tested with `1\.10\.0`\)/);
 	assert.match(readme, /This checks the source path only; it does not validate the compiled or published package entrypoint\./);
 	assert.match(
 		contributing,
-		/Development validation uses exactly Pi `1\.1\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\.[\s\S]*Do not use `-p "\/team"` as an overlay check/,
+		/Development validation uses exactly Pi `1\.10\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\.[\s\S]*Do not use `-p "\/team"` as an overlay check/,
 	);
 	assert.match(
 		operations,
@@ -260,15 +263,20 @@ test("package docs declare Pi 1.1.0 for development and supported runtime", asyn
 	);
 	assert.match(
 		operations,
-		/Development validation uses exactly Pi `1\.1\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
+		/Development validation uses exactly Pi `1\.10\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
 	);
 	assert.match(
 		architecture,
-		/Repository development dependencies and validation use exactly Pi `1\.1\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
+		/Repository development dependencies and validation use exactly Pi `1\.10\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
 	);
 });
 
-test("a clean publish artifact installs and imports in an offline consumer", { timeout: PACKAGE_TEST_TIMEOUT_MS }, async () => {
+for (const [fixture, version] of [["minimum-consumer", "1.1.0"], ["target-consumer", "1.10.0"]] as const) {
+	test(`clean publish artifact loads offline with Pi ${version}`, { timeout: PACKAGE_TEST_TIMEOUT_MS }, () =>
+		verifyConsumer(fixture, version));
+}
+
+async function verifyConsumer(fixture: string, version: string) {
 	const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-agents-team-publish-"));
 	const cleanSource = join(temporaryRoot, "source");
 	const artifacts = join(temporaryRoot, "artifacts");
@@ -290,8 +298,15 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 		const tarballs = (await readdir(artifacts)).filter((entry) => entry.endsWith(".tgz"));
 		assert.equal(tarballs.length, 1, "npm pack should create exactly one tarball");
 
-		// Pi 1.1.0 uses caret ranges for siblings. Use the same exact pins as the cache bootstrap.
-		await cp(join(import.meta.dirname, "fixtures/minimum-consumer/package.json"), join(consumer, "package.json"));
+		const fixturePath = join(import.meta.dirname, "fixtures", fixture, "package.json");
+		const expected = [
+			version === "1.1.0" ? "chord" : "pi-schema",
+			"pi-agent-core", "pi-ai", "pi-codemode", "pi-coding-agent", "pi-mcp", "pi-telemetry", "pi-tui",
+		].map((name) => `@earendil-works/${name}@${version}`);
+		expected.push("typebox@1.3.27");
+		const { dependencies } = JSON.parse(await readFile(fixturePath, "utf8"));
+		assert.deepEqual(Object.entries(dependencies).map(([name, pin]) => `${name}@${pin}`).sort(), expected.sort());
+		await cp(fixturePath, join(consumer, "package.json"));
 		const tarball = join(artifacts, tarballs[0]!);
 		runNpm(
 			["install", "--offline", "--ignore-scripts", "--no-package-lock", "--no-save", tarball],
@@ -315,17 +330,7 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 			const manifest = JSON.parse(await readFile(join(consumer, path), "utf8")) as { name: string; version: string };
 			installedVersions.push(`${manifest.name}@${manifest.version}`);
 		}
-		assert.deepEqual(installedVersions.sort(), [
-			"@earendil-works/chord@1.1.0",
-			"@earendil-works/pi-agent-core@1.1.0",
-			"@earendil-works/pi-ai@1.1.0",
-			"@earendil-works/pi-codemode@1.1.0",
-			"@earendil-works/pi-coding-agent@1.1.0",
-			"@earendil-works/pi-mcp@1.1.0",
-			"@earendil-works/pi-telemetry@1.1.0",
-			"@earendil-works/pi-tui@1.1.0",
-			"typebox@1.3.27",
-		]);
+		assert.deepEqual(installedVersions.sort(), expected);
 
 		const imported = spawnSync(
 			process.execPath,
@@ -378,4 +383,4 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 	} finally {
 		await rm(temporaryRoot, { recursive: true, force: true });
 	}
-});
+}
