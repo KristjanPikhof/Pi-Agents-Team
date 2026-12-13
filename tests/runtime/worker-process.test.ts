@@ -10,6 +10,7 @@ import { buildWorkerProcessArgs, resolveWorkerSpawnImplementation, selectWorkerS
 import { WorkerManager } from "../../src/runtime/worker-manager";
 import { RpcClient } from "../../src/runtime/rpc-client";
 import { buildPiVersionArgs, HOST_PI_VERSION, type ProbeWorkerPiVersion } from "../../src/runtime/pi-version";
+import { isolatedPiEnv } from "../integration/isolated-pi-env";
 import { MockWorkerHandle, MockWorkerTransport } from "./test-helpers";
 
 test("buildWorkerProcessArgs maps trusted project decision to --approve", () => {
@@ -400,7 +401,7 @@ export default function (pi) {
 				command: process.execPath,
 				baseArgs: [resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js"), "--mode", "rpc", "--no-session"],
 				cwd: root,
-				env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1" },
+				env: isolatedPiEnv(root),
 				tools,
 				extensionMode: "worker-minimal",
 				workerExtensions: [extension],

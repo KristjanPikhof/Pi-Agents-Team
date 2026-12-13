@@ -179,6 +179,18 @@ test("session_start refreshes scoped model guidance without enforcing an enum", 
 	} as unknown as ExtensionContext;
 	await handlers.get("session_start")?.({ reason: "startup" }, ctx);
 
+	// Custom turns have no prompt field. Preserve the current model's system prompt on both paths.
+	const beforeStart = handlers.get("before_agent_start")!;
+	for (const turn of [
+		{ messageType: "user", prompt: "review", systemPrompt: "model: first" },
+		{ messageType: "custom", message: { role: "custom", customType: "fixture", content: "continue", display: false }, systemPrompt: "model: second" },
+	]) {
+		const result = await beforeStart({ type: "before_agent_start", ...turn }, ctx) as { systemPrompt: string };
+		assert.ok(result.systemPrompt.startsWith(turn.systemPrompt));
+		if (turn.messageType === "custom") assert.doesNotMatch(result.systemPrompt, /model: first/);
+		await handlers.get("agent_settled")?.({}, ctx);
+	}
+
 	const modelSchema = tools.find((tool) => tool.name === "delegate_task")?.parameters?.properties?.model;
 	assert.match(modelSchema?.description ?? "", /openai\/gpt-5/);
 	assert.match(modelSchema?.description ?? "", /anthropic\/claude-sonnet/);
@@ -259,6 +271,9 @@ test("extension registers control-plane tools and operator commands", () => {
 		assert.deepEqual(validate(toolName, { ...required, ...Object.fromEntries(parameterNames.map((key) => [key, null])) }), required);
 		for (const key of parameterNames) assert.ok(!tool.parameters?.required?.includes(key));
 	}
+	assert.deepEqual(validate("wait_for_agents", { workerIds: "w1", timeoutMs: "150", wakeOnRelay: "false" }),
+		{ workerIds: ["w1"], timeoutMs: 150, wakeOnRelay: false });
+	assert.throws(() => validate("wait_for_agents", { timeoutMs: "not a number" }), /Validation failed/);
 	assert.deepEqual(validate("wait_for_agents", { workerIds: [], timeoutMs: 0, wakeOnRelay: false }),
 		{ workerIds: [], timeoutMs: 0, wakeOnRelay: false });
 	assert.deepEqual(validate("delegate_task", { title: "Read", goal: "Check", profileName: "custom-role", contextHints: ["Keep scope"], skills: [], pathScopeAllowWrite: false }),

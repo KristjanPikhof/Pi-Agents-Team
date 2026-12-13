@@ -11,6 +11,10 @@ Reviewed 2026-12-13. The development SDK moved from Pi `1.1.0` (2026-10-07) to [
 
 Both fixtures load their installed CLI and check `get_commands` against `dist/extensions/index.js`, not the source shim. These checks do not exercise paid models or prove Windows behavior. Dashboard rendering forwards cached rows unchanged. Windows probes and launches use the extension’s `cross-spawn` `^7.1.2`; the minimum host can still carry `7.0.6`. Upgrade Pi itself rather than overriding its dependencies.
 
+## Offline interoperability checks
+
+After [installing both fixtures](../CONTRIBUTING.md#local-setup), keep their `node_modules` directories and run `npx tsx --test tests/integration/*.test.ts tests/runtime/worker-process.test.ts tests/control-plane/extension-wiring.test.ts`. Each fixture’s RPC host launches both worker versions through `WorkerManager` in temporary directories. The checks cover preflight, one warning per mismatched session, state, session statistics, local model selection, exact and empty tool lists, late MCP registration, nested tool visibility and shutdown by RPC EOF. They use no model prompts or real credentials. User and custom turn hooks and argument coercion are exercised separately in extension wiring tests.
+
 ## Install and recover
 
 1. Check `pi --version` and run the configured worker command with its CLI prefix and `--version` instead of RPC flags. Update both if necessary. Prefer the target release.
