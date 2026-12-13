@@ -107,6 +107,8 @@ Local development takes a separate path: `pi -e ./extensions/index.ts` loads the
 
 ### Pi RPC is the worker transport
 
+The process handle retains an 8 KiB stderr tail in memory and sanitizes it before use. Startup stderr is diagnostic, not protocol: successful startup records a Console excerpt; failed launch reports a short excerpt to the caller. Neither stderr nor extension notifications feed assistant text, summaries or the compact journal. `notify` produces a bounded diagnostic. Other fire-and-forget UI updates need no reply. For `select`, `confirm`, `input` and `editor`, the client writes a matching-ID `extension_ui_response` with `cancelled: true` directly, without registering an RPC acknowledgement or retaining dialog contents.
+
 Workers run through `pi --mode rpc --no-session`. That gives us prompt, steer, follow-up, queue clearing, abort, state, and stats commands without inventing another agent protocol. Transport is line-delimited JSON (`jsonl-lf`).
 
 ### Cancellation ordering

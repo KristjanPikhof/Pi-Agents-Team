@@ -2,6 +2,7 @@ import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:ch
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import type { Readable, Writable } from "node:stream";
+import { sanitizeTerminalText } from "../ui/theme.js";
 import { createDeferred } from "./deferred.js";
 import type { ThinkingLevel, WorkerExtensionMode, WorkerProjectTrustOverride } from "../types.js";
 
@@ -159,8 +160,16 @@ async function waitForExitBounded(exitPromise: Promise<ExitInfo>, timeoutMs: num
 	}
 }
 
+const STDERR_BYTES = 8 * 1024;
+
+function byteTail(bytes: Buffer): Buffer {
+	let start = Math.max(0, bytes.length - STDERR_BYTES);
+	while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+	return bytes.subarray(start);
+}
+
 class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandle {
-	private stderr = "";
+	private stderr: Buffer = Buffer.alloc(0);
 	private readonly exitPromise: Promise<ExitInfo>;
 	private disposePromise?: Promise<ExitInfo>;
 
@@ -170,7 +179,7 @@ class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandl
 	) {
 		super();
 		this.transport.stderr.on("data", (chunk) => {
-			this.stderr += chunk.toString();
+			this.appendStderr(chunk);
 		});
 		this.transport.stdin.on("error", () => {
 			// Child process launch failures are reported through the process "error" event below.
@@ -179,7 +188,7 @@ class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandl
 		this.exitPromise = promise;
 		this.transport.on("exit", (code, signal) => resolve({ code, signal }));
 		this.transport.on("error", (error) => {
-			this.stderr += `${error.message}\n`;
+			this.appendStderr(`${error.message}\n`);
 			resolve({ code: null, signal: null, error });
 		});
 	}
@@ -188,8 +197,15 @@ class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandl
 		return this.transport.pid;
 	}
 
+	private appendStderr(chunk: Buffer | string): void {
+		const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+		// Copy the retained slice so a large write cannot pin its backing store.
+		this.stderr = Buffer.from(byteTail(bytes.length >= STDERR_BYTES ? bytes : Buffer.concat([this.stderr, bytes])));
+	}
+
 	get stderrBuffer(): string {
-		return this.stderr;
+		// Decode after concatenation: UTF-8 and terminal sequences can straddle writes.
+		return byteTail(Buffer.from(sanitizeTerminalText(this.stderr.toString()))).toString();
 	}
 
 	waitForExit(): Promise<ExitInfo> {

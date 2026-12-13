@@ -330,6 +330,56 @@ test("probe and worker preserve spaced command, entrypoint and argument paths", 
 	}
 });
 
+test("stderr floods retain only a byte-bounded, terminal-safe UTF-8 tail", async () => {
+	const handle = spawnWorkerProcess({
+		cwd: process.cwd(), command: process.execPath,
+		baseArgs: ["-e", `process.stderr.write('discard' + '界'.repeat(100000) + '\\x1b[31mend\\r\\x1b[0m');`],
+	});
+	await once(handle.transport.stderr, "end");
+	assert.equal((await handle.waitForExit()).code, 0);
+	assert.ok(Buffer.byteLength(handle.stderrBuffer) <= 8192);
+	assert.match(handle.stderrBuffer, /^界+end$/);
+});
+
+test("startup warnings and dialogs stay out of answers while the worker responds", { timeout: 5000 }, async (t) => {
+	const manager = new WorkerManager(() => spawnWorkerProcess({
+		cwd: process.cwd(), command: process.execPath,
+		baseArgs: ["-e", `
+			process.stderr.write('warning: startup-only');
+			const send = data => console.log(JSON.stringify(data));
+			let state;
+			require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+				const request = JSON.parse(line);
+				if (request.type === 'get_state') {
+					state = request.id;
+					send({ type: 'extension_ui_request', method: 'notify', id: 'notice', notifyType: 'warning', message: '\\x1b[31mnotice-only\\r' });
+					send({ type: 'extension_ui_request', method: 'confirm', id: 'dialog', message: 'private dialog' });
+				} else if (request.type === 'extension_ui_response' && request.id === 'dialog' && request.cancelled) {
+					send({ type: 'response', command: 'get_state', id: state, success: true, data: { isStreaming: false } });
+				}
+			});`],
+	}));
+	t.after(() => manager.dispose());
+	const { state } = await manager.launchWorker({ workerId: "warnings", profileName: "fixer", task: {} as any, cwd: process.cwd() });
+	assert.equal(state.status, "starting");
+	assert.doesNotMatch(JSON.stringify(state), /notice-only|startup-only|private dialog/);
+	const text = manager.getWorkerConsole("warnings")!.map(event => event.text).join(" ");
+	assert.match(text, /startup-only/);
+	assert.match(text, /Extension warning: notice-only/);
+	assert.match(text, /Cancelled unsupported/);
+	assert.doesNotMatch(text, /private dialog|\x1b|\r/);
+});
+
+test("failed startup reports the sanitized stderr cause without retaining a worker", async () => {
+	const manager = new WorkerManager(() => spawnWorkerProcess({
+		cwd: process.cwd(), command: process.execPath,
+		baseArgs: ["-e", `process.stderr.write('\\x1b[31minvalid model\\x1b[0m'); process.exitCode = 1;`],
+	}));
+	await assert.rejects(manager.launchWorker({ workerId: "fatal", profileName: "fixer", task: {} as any, cwd: process.cwd() }),
+		/Worker launch failed for fatal: .*startup stderr: invalid model$/);
+	assert.equal(manager.hasWorker("fatal"), false);
+});
+
 test("voluntary disposal shares one EOF shutdown and lets slow cleanup finish", async () => {
 	const handle = spawnWorkerProcess({
 		cwd: process.cwd(), command: process.execPath,

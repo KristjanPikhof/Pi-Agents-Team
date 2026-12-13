@@ -278,6 +278,8 @@ Inside the `/team` overlay, `s` steers the selected worker and `m` sends a messa
 
 ## Worker recovery and cancellation
 
+Check Console for startup stderr and extension notifications. They do not indicate completion or fail a responsive worker. On launch failure, the error includes up to 800 characters of sanitized stderr when available. Worker extensions cannot ask for interactive approval: select, confirm, input and editor requests are cancelled. Use an extension that supports noninteractive operation.
+
 Activity shows provider retries and compaction, including compaction between a
 tool result and the next response. These workers remain `running` until Pi
 settles. Keep using `wait_for_agents`; a quiet recovery interval does not mean

@@ -42,6 +42,23 @@ test("RpcClient correlates requests and responses", async () => {
 	client.dispose();
 });
 
+test("extension dialogs get matching cancellation only; notifications and pending commands are independent", async () => {
+	const stdin = new PassThrough();
+	const stdout = new PassThrough();
+	const client = new RpcClient({ stdin, stdout });
+	const sent: unknown[] = [];
+	stdin.on("data", chunk => sent.push(JSON.parse(chunk.toString())));
+	const accepted = client.steer("one");
+	const dialogs = ["select", "confirm", "input", "editor"];
+	for (const method of [...dialogs, "notify", "setStatus", "setTitle", "setWidget", "set_editor_text"]) {
+		stdout.write(`${JSON.stringify({ type: "extension_ui_request", id: method, method, message: "private" })}\n`);
+	}
+	assert.deepEqual(sent.slice(1), dialogs.map(id => ({ type: "extension_ui_response", id, cancelled: true })));
+	stdout.end('{"type":"response","id":"rpc-1","command":"steer","success":true,"data":{"disposition":"queued"}}');
+	assert.equal(await accepted, "queued");
+	client.dispose();
+});
+
 test("EOF flushes a valid unterminated ACK, rejects other calls and prevents new sends", { timeout: 1000 }, async () => {
 	const stdout = new PassThrough();
 	const client = new RpcClient({ stdin: new PassThrough(), stdout });

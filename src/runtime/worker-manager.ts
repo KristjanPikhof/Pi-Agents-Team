@@ -620,6 +620,12 @@ export class WorkerManager {
 			]), launchSignal, () => launchAbortError(options.workerId));
 			throwIfLaunchAborted(options.workerId, launchSignal);
 			launchCommitted = true;
+			const diagnostic = handle.stderrBuffer.trim();
+			if (diagnostic) {
+				this.applyNormalizedEvent(record, {
+					type: "worker_diagnostic", message: `Startup stderr: ${diagnostic.slice(-400)}`, timestamp: Date.now(),
+				});
+			}
 			this.detectThinkingClamp(record, state);
 			return this.snapshot(options.workerId)!;
 		} catch (error) {
@@ -632,7 +638,9 @@ export class WorkerManager {
 			} catch (disposeError) {
 				cleanupError = disposeError;
 			}
-			const errorMessage = error instanceof Error ? error.message : String(error);
+			const cause = error instanceof Error ? error.message : String(error);
+			const diagnostic = handle.stderrBuffer.trim().slice(-800).replace(/\s+/g, " ");
+			const errorMessage = diagnostic && !cause.includes(diagnostic) ? `${cause}; startup stderr: ${diagnostic}` : cause;
 			if (cleanupError) {
 				const cleanupMessage = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
 				throw new AggregateError([error, cleanupError], `Worker launch failed for ${options.workerId}: ${errorMessage}; ${cleanupMessage}`);
@@ -1506,6 +1514,14 @@ export class WorkerManager {
 					sourceEvent: event.type,
 				});
 				break;
+			case "worker_diagnostic":
+				this.appendConsole(record, { ts: event.timestamp, kind: "status", text: event.message });
+				this.appendActivity(record, {
+					id: this.nextActivityId(record, event.type, event.timestamp),
+					ts: event.timestamp, updatedAt: event.timestamp, actionKind: "status", status: "info",
+					label: "Worker diagnostic", summary: trimSummary(event.message, 260), sourceEvent: event.type,
+				});
+				break;
 			case "worker_extension_error":
 				// Pi extension errors are diagnostic-only. They must not clear the
 				// settlement guard or terminate an otherwise live RPC session. Once a
@@ -1513,7 +1529,6 @@ export class WorkerManager {
 				// keep the late diagnostic visible without replacing either one.
 				if (!UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) {
 					record.state.error = event.error;
-					record.state.lastSummary = buildSummary(record.state, event.error);
 				}
 				this.appendConsole(record, { ts: event.timestamp, kind: "error", text: event.error });
 				this.appendActivity(record, {
@@ -1580,10 +1595,10 @@ export class WorkerManager {
 						record.state.status = event.signal === "SIGTERM" ? "aborted" : "exited";
 						if (event.code && event.code !== 0) {
 							record.state.status = "error";
-							record.state.error = event.stderr || `Worker exited with code ${event.code}`;
+							record.state.error = `Worker exited with code ${event.code}`;
 						}
 					}
-					record.state.lastSummary = buildSummary(record.state, record.textBuffer || event.stderr || "Worker exited");
+					record.state.lastSummary = buildSummary(record.state, record.textBuffer || "Worker exited");
 				}
 				this.flushPendingText(record);
 				this.appendConsole(record, {
