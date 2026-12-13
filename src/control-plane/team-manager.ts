@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { DEFAULT_TEAM_CONFIG } from "../config.js";
+import { RpcOutcomeUnknownError } from "../runtime/rpc-client.js";
 import { TaskRegistry } from "./task-registry.js";
 import { resolveWorkerMessageDelivery, type WorkerMessageDeliveryResolved } from "../comms/agent-messaging.js";
 import { buildPassivePing } from "../comms/ping.js";
@@ -133,6 +134,10 @@ export interface AgentMessageResult extends AgentResult {
 	delivery: WorkerMessageDeliveryResolved;
 	previousStatus: WorkerStatus;
 }
+
+export type BroadcastReceipt =
+	| (AgentMessageResult & { outcome: "delivered" | "uncertain" })
+	| { worker: WorkerRuntimeState; outcome: "failed" | "skipped" | "uncertain"; reason: string; delivery?: never };
 
 export interface PingAgentsRequest {
 	workerIds?: string[];
@@ -430,34 +435,34 @@ export class TeamManager {
 		}
 		try {
 			await this.workerManager.refreshState(workerId);
-		} catch (error) {
-			if (relayId === undefined) throw error;
+		} catch {
 			return {
-				...this.requireResult(workerId), delivery: nextDelivery, previousStatus, relayId,
-				refreshWarning: "Reply accepted, but worker status refresh failed. Do not resend the answer.",
+				...(this.getWorkerResult(workerId) ?? { worker }), delivery: nextDelivery, previousStatus, relayId,
+				refreshWarning: "Message accepted, but worker status refresh failed. Do not resend.",
 			};
 		}
 		const result = this.requireResult(workerId);
 		return { ...result, delivery: nextDelivery, previousStatus, ...(relayId ? { relayId } : {}) };
 	}
 
-	async messageAllWorkers(message: string, delivery: "auto" | "steer" | "follow_up" = "auto"): Promise<AgentMessageResult[]> {
-		// Explicitly excludes UNREACHABLE_STATUSES (completed/aborted/error/exited)
-		// so broadcast never tries to prompt a disposed RPC client.
-		const deliverable: WorkerStatus[] = ["running", "idle", "waiting_followup"];
-		const targets = this.listWorkers().filter((worker) => deliverable.includes(worker.status));
-		const results: AgentMessageResult[] = [];
-		for (const worker of targets) {
+	async messageAllWorkers(message: string, delivery: "auto" | "steer" | "follow_up" = "auto", runningOnly = false): Promise<BroadcastReceipt[]> {
+		const eligible = (status: WorkerStatus) => status === "running" || (!runningOnly && (status === "idle" || status === "waiting_followup"));
+		const results: BroadcastReceipt[] = [];
+		for (const initial of this.listWorkers()) {
+			// Another target's RPC may have yielded long enough for this worker to settle.
+			const current = this.registry.getWorker(initial.workerId);
+			if (!current || !eligible(initial.status) || !eligible(current.status)) {
+				results.push({ worker: current ?? initial, outcome: "skipped", reason: !current ? "removed" : !eligible(initial.status) ? `initially ${initial.status}` : current.status });
+				continue;
+			}
 			try {
-				results.push(await this.messageWorker(worker.workerId, message, delivery));
+				const result = await this.messageWorker(current.workerId, message, delivery);
+				results.push({ ...result, outcome: result.refreshWarning ? "uncertain" : "delivered" });
 			} catch (error) {
-				const latest = this.registry.getWorker(worker.workerId);
-				if (!latest) continue;
 				results.push({
-					worker: { ...latest, error: error instanceof Error ? error.message : String(error) },
-					task: latest.currentTask ? this.registry.getTask(latest.currentTask.taskId) : undefined,
-					delivery: delivery === "follow_up" ? "follow_up" : "steer",
-					previousStatus: latest.status,
+					worker: current,
+					outcome: error instanceof RpcOutcomeUnknownError ? "uncertain" : "failed",
+					reason: error instanceof Error ? error.message : String(error),
 				});
 			}
 		}

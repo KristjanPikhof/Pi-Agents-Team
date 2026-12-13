@@ -193,10 +193,10 @@ test("/team-steer all routes by per-worker status and tolerates partial failure"
 	assert.match(out, new RegExp(`Prompted ${idle.worker.workerId}`));
 });
 
-test("/team-steer all swallows per-worker errors (CLAUDE.md: broadcasts must not abort on single failure)", async () => {
+test("/team-steer all distinguishes rejected, accepted with uncertain status and delivered recipients", async () => {
 	const transports: MockWorkerTransport[] = [];
 	const workerManager = new WorkerManager(() => {
-		const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+		const transport = new MockWorkerTransport({ autoCompletePrompt: false, rejectQueue: transports.length === 0 ? "queue rejected" : undefined });
 		transports.push(transport);
 		return new MockWorkerHandle(transport);
 	});
@@ -215,14 +215,51 @@ test("/team-steer all swallows per-worker errors (CLAUDE.md: broadcasts must not
 		cwd: process.cwd(),
 	});
 
+	await teamManager.delegateTask({ title: "third", goal: "third", profileName: "reviewer", cwd: process.cwd() });
+	const refresh = workerManager.refreshState.bind(workerManager);
+	workerManager.refreshState = async id => {
+		if (id === w2.worker.workerId) throw new Error("refresh failed");
+		return refresh(id);
+	};
 	const harness = installTeamSteerCommand(teamManager);
 	await harness.run("all check the spec link");
-	assert.equal(harness.emitted.length, 1);
-	// Both workers should appear in the output regardless of any per-worker
-	// quirks; emitted output never aborts mid-broadcast.
 	const out = harness.emitted[0]!;
-	assert.ok(out.includes(w1.worker.workerId), `expected ${w1.worker.workerId} in output, got: ${out}`);
-	assert.ok(out.includes(w2.worker.workerId), `expected ${w2.worker.workerId} in output, got: ${out}`);
+	assert.match(out, /Failed w1.*queue rejected/i);
+	assert.doesNotMatch(out, /Steered w1/);
+	assert.match(out, /Uncertain w2.*accepted.*refresh.*do not resend/i);
+	assert.match(out, /Delivered.*Steered w3/i);
+	assert.match(out, /\/team-steer w1/);
+	assert.equal(teamManager.getWorkerStatus(w1.worker.workerId)?.error, undefined);
+	assert.deepEqual(transports.map(t => t.commands.filter(c => c.type === "steer").length), [1, 1, 1]);
+});
+
+test("all --running-only rechecks targets before send; all --queue still wakes idle", async () => {
+	const transports: MockWorkerTransport[] = [];
+	const manager = new WorkerManager(() => {
+		const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+		transports.push(transport);
+		return new MockWorkerHandle(transport);
+	});
+	const team = new TeamManager({ workerManager: manager });
+	for (let i = 0; i < 3; i++) await team.delegateTask({ title: "run", goal: "work", profileName: "reviewer", cwd: process.cwd() });
+	transports[2]!.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	const send = manager.followUpWorker.bind(manager);
+	manager.followUpWorker = async (id, message) => {
+		if (id === "w1") transports[1]!.writeEvent({ type: "agent_settled" });
+		await send(id, message);
+	};
+	const harness = installTeamSteerCommand(team);
+	await harness.run("all --queue --running-only focus");
+	assert.match(harness.emitted[0]!, /Queued follow-up for w1/);
+	assert.match(harness.emitted[0]!, /Skipped w2/);
+	assert.match(harness.emitted[0]!, /Skipped w3/);
+	assert.equal(transports[0]!.commands.find(c => c.type === "follow_up")?.message, "focus");
+	for (const t of transports.slice(1)) assert.equal(t.commands.filter(c => c.type === "prompt").length, 1);
+	await harness.run("all --queue wake");
+	assert.match(harness.emitted[1]!, /Prompted w2/);
+	assert.match(harness.emitted[1]!, /Prompted w3/);
+	assert.match(steerTesting.parseSteerArgs("w1 --running-only hi").error ?? "", /all/);
 });
 
 test("/team-steer with missing message notifies usage", async () => {

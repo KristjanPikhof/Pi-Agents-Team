@@ -139,6 +139,9 @@ export class StrictJsonlParser {
 	}
 }
 
+// A transport failure after submission is not an explicit RPC rejection.
+export class RpcOutcomeUnknownError extends Error {}
+
 export class RpcClient {
 	private readonly emitter = new EventEmitter();
 	private readonly pending = new Map<string, Deferred<any>>();
@@ -252,7 +255,7 @@ export class RpcClient {
 			this.transport.stdin.write(body, (error) => {
 				if (!error) return;
 				this.pending.delete(id);
-				deferred.reject(error instanceof Error ? error : new Error(String(error)));
+				deferred.reject(new RpcOutcomeUnknownError(error.message, { cause: error }));
 			});
 		});
 	}
@@ -263,7 +266,7 @@ export class RpcClient {
 		this.transport.stdout.off("data", this.handleStdoutData);
 		this.transport.stdout.off("end", this.handleStdoutEnd);
 		this.parser.end();
-		this.rejectAllPending(new Error(reason));
+		this.rejectAllPending(new RpcOutcomeUnknownError(reason));
 		this.emitter.removeAllListeners();
 	}
 

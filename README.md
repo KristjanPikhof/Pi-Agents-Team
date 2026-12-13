@@ -64,7 +64,7 @@ Slash commands available once the extension is loaded. The orchestrator's own to
 | Command | What it does |
 |---|---|
 | `/team [worker-id]` | Open the live dashboard. Tabs cover Workers, Inspect, Console, and Cost; `/team <worker-id>` opens Inspect for that worker in TUI sessions. RPC/non-TUI sessions print a summary dashboard instead. |
-| `/team-steer <id\|all> [--queue] <message>` | Message one worker or broadcast to all. Running workers receive `steer` by default; `--queue` sends the message after the current turn. Idle or waiting workers are woken with a fresh prompt. |
+| `/team-steer <id\|all> [--running-only] [--queue] <message>` | Use `all --running-only` to skip idle workers. Broadcast receipts identify delivered, failed, uncertain and skipped targets; retry by ID, not by broadcast. Running workers receive `steer` by default; `--queue` sends the message after the current turn. Idle or waiting workers are woken with a fresh prompt. |
 | `/team-stop <id\|all>` | Stop one worker or every non-terminal worker. Running/starting workers are canceled, idle/waiting workers are closed, and terminal workers are skipped. |
 | `/team-copy <id>` | Copy task, summary, final answer, retained assistant tail, Activity, and Raw diagnostics to the clipboard. |
 | `/team-result <id>` | Print the transcript-free worker result and verbatim `<final_answer>` contents when available. |

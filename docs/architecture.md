@@ -337,7 +337,7 @@ Slash commands are supervision controls, not alternate chat channels:
 
 - `/team` and `/team <worker-id>`
 - `/team-enable on|off` (session-only by default; `--local` / `--global` to persist)
-- `/team-steer <id|all> <message> [--queue]`
+- `/team-steer <id|all> [--running-only] [--queue] <message>`: `all --running-only` rechecks eligibility before each RPC. Per-target receipts distinguish skipped targets, explicit rejections, accepted sends and uncertain transport or refresh outcomes.
 - `/team-stop <id|all>`
 - `/team-copy <id>`, `/team-result <id>`
 - `/team-init [global|local] [--force]`

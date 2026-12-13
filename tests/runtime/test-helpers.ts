@@ -13,6 +13,7 @@ export interface MockTransportOptions {
 	onCommand?: (command: MockCommand) => void;
 	promptText?: string | ((command: MockCommand) => string);
 	rejectPrompt?: string;
+	rejectQueue?: string;
 	promptDisposition?: "started" | "queued" | "handled";
 	queueDisposition?: "queued" | "handled";
 	autoCompletePrompt?: boolean;
@@ -157,7 +158,7 @@ export class MockWorkerTransport extends EventEmitter implements WorkerTransport
 				break;
 			case "steer":
 			case "follow_up":
-				this.respond(command, this.options.queueDisposition ? { disposition: this.options.queueDisposition } : undefined);
+				this.respond(command, this.options.queueDisposition ? { disposition: this.options.queueDisposition } : undefined, this.options.rejectQueue);
 				break;
 			case "abort":
 				this.respond(command, undefined);

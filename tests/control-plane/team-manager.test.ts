@@ -572,6 +572,7 @@ test("messageAllWorkers broadcasts to every deliverable worker", async () => {
 	const broadcast = await teamManager.messageAllWorkers("remember the spec link", "auto");
 	assert.equal(broadcast.length, 2);
 	const byId = new Map(broadcast.map((r) => [r.worker.workerId, r]));
+	assert.deepEqual(broadcast.map(receipt => receipt.outcome), ["delivered", "delivered"]);
 	assert.equal(byId.get(first.worker.workerId)?.delivery, "steer");
 	assert.equal(byId.get(second.worker.workerId)?.delivery, "prompt");
 });

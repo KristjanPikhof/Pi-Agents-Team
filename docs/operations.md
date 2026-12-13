@@ -261,6 +261,7 @@ Clipboard providers are picked by platform: `pbcopy` on macOS, `clip.exe` on Win
 /team-steer all remember: the user cares about power, not just perf
 /team-steer <worker-id> --queue after that, summarize the remaining risks
 /team-steer all --queue when you finish, include a risks section
+/team-steer all --running-only --queue finish the current check first
 ```
 
 `/team-steer` routes by current worker status:
@@ -269,7 +270,7 @@ Clipboard providers are picked by platform: `pbcopy` on macOS, `clip.exe` on Win
 - **Idle / waiting_followup workers** (session alive but not streaming): wakes the session with the message as a fresh user prompt, regardless of whether `--queue` was passed. This is the behavior you want — a bare `follow_up` RPC on an idle session just sits in a pending queue and nothing consumes it, so the worker would otherwise appear to "do nothing". The confirmation line reads `Prompted w1 (…:idle)` to make this explicit.
 - **Terminal workers** (`exited`, `aborted`, `error`, `completed`): cannot receive messages and are skipped.
 
-Use `all` to broadcast to every deliverable worker at once. The printed mode is per-worker, so you can see whether each target was steered, queued behind a live stream, or re-prompted.
+`all` includes idle and waiting workers even with `--queue`. Add `--running-only` to select workers running both at the start of the broadcast and immediately before their send. Each receipt names the worker. **Delivered** means Pi accepted the message, not that the work finished. **Skipped** means nothing was sent. For **Failed**, check the worker and retry only that ID if appropriate. **Uncertain** means the acknowledgement was lost or status refresh failed after acceptance. Inspect first; never repeat an accepted message or retry the whole broadcast.
 
 The orchestrator's `agent_message` tool takes `delivery: "auto" | "steer" | "follow_up"` and follows the same rules. Its tool result names the user-visible action: `Steering running agent fixer (w1).`, `Queued follow-up for fixer (w1).`, `Waking idle agent fixer (w1).`, or `Resuming agent fixer (w1).`
 
