@@ -212,6 +212,7 @@ interface WorkerRuntimeRecord extends ManagedWorkerRecord {
 	unsubscribers: Array<() => void>;
 	closing: boolean;
 	awaitingSettlement: boolean;
+	lateWake?: AbortController;
 	assistantFailure?: { status: "error" | "aborted"; message: string };
 	launchSnapshot: WorkerLaunchSnapshot;
 	requestedThinkingLevel: ThinkingLevel;
@@ -698,7 +699,7 @@ export class WorkerManager {
 		record.textBufferTruncated = false;
 		record.textBufferDroppedBytes = 0;
 		record.textBufferDroppedLines = 0;
-		record.awaitingSettlement = false;
+		this.endSettlement(record);
 		record.assistantFailure = undefined;
 		// Reuse keeps the same RPC session and launch-time model/thinking flags,
 		// so the post-launch clamp comparison remains valid for the reused task.
@@ -722,7 +723,15 @@ export class WorkerManager {
 		await record.handle.dispose();
 	}
 
+	private endSettlement(record: WorkerRuntimeRecord): void {
+		record.awaitingSettlement = false;
+		// Retire only the local acknowledgement observer, never the Pi run.
+		record.lateWake?.abort();
+		record.lateWake = undefined;
+	}
+
 	async promptWorker(workerId: string, message: string, signal?: AbortSignal): Promise<void> {
+		if (signal?.aborted) throw signal.reason;
 		const record = this.requireMessageableWorker(workerId);
 		const wasAwaitingSettlement = record.awaitingSettlement;
 		if (!wasAwaitingSettlement) {
@@ -743,17 +752,35 @@ export class WorkerManager {
 		record.state.lastEventAt = Date.now();
 		record.state.lastSummary = buildSummary(record.state, record.textBuffer);
 		this.emitter.emit("event", this.snapshot(workerId), { type: "worker_running", timestamp: record.state.lastEventAt });
+		if (!signal || wasAwaitingSettlement) return this.sendPrompt(record, message, wasAwaitingSettlement, signal);
+
+		// Bound the broadcast receipt, not the fresh prompt's lifecycle. Pi sends
+		// no settlement for handled or rejected input, so keep its ID observable.
+		const observer = new AbortController();
+		const generation = record.promptGeneration;
+		const outcome = this.sendPrompt(record, message, false, observer.signal).finally(() => {
+			if (record.lateWake === observer) record.lateWake = undefined;
+		});
+		return waitForAbort(outcome, signal, () => {
+			if (record.awaitingSettlement && record.promptGeneration === generation) record.lateWake = observer;
+			else observer.abort();
+			return signal.reason;
+		});
+	}
+
+	private async sendPrompt(record: WorkerRuntimeRecord, message: string, wasAwaitingSettlement: boolean, signal?: AbortSignal): Promise<void> {
+		const { workerId, promptGeneration } = record;
 		try {
 			const disposition = await record.client.prompt(message, { signal });
 			if (disposition === "handled" && !wasAwaitingSettlement) {
 				throw new Error("Worker prompt was handled by a Pi input extension; no agent run started. Check the worker extensions and delegate again.");
 			}
 		} catch (error) {
-			// A local broadcast deadline says nothing about whether the run started.
-			if (signal?.aborted && error === signal.reason) throw error;
+			if (signal?.aborted || !record.awaitingSettlement || record.promptGeneration !== promptGeneration
+				|| record.closing || this.workers.get(workerId) !== record) throw error;
 			const timestamp = Date.now();
 			const errorMessage = error instanceof Error ? error.message : String(error);
-			record.awaitingSettlement = false;
+			this.endSettlement(record);
 			record.state.status = "error";
 			record.state.error = errorMessage;
 			record.state.lastEventAt = timestamp;
@@ -825,7 +852,7 @@ export class WorkerManager {
 		const timestamp = Date.now();
 		// Pi emits agent_settled before the abort RPC response. Establish terminal
 		// precedence first so that event cannot expose a transient successful idle.
-		record.awaitingSettlement = false;
+		this.endSettlement(record);
 		record.state.status = "aborted";
 		record.state.lastEventAt = timestamp;
 		record.state.lastSummary = buildSummary(record.state, record.textBuffer || "Aborted");
@@ -857,7 +884,7 @@ export class WorkerManager {
 				? `Abort RPC failed: ${abortMessage}; process shutdown also failed: ${shutdownMessage}`
 				: `Abort RPC failed: ${abortMessage}; worker process was terminated`;
 			const failedAt = Date.now();
-			record.awaitingSettlement = false;
+			this.endSettlement(record);
 			record.state.status = shutdownMessage ? "error" : "aborted";
 			record.state.error = detail;
 			record.state.lastEventAt = failedAt;
@@ -1462,7 +1489,7 @@ export class WorkerManager {
 				});
 				break;
 			case "worker_settled":
-				record.awaitingSettlement = false;
+				this.endSettlement(record);
 				record.state.status = event.aborted ? "aborted" : record.assistantFailure?.status ?? "idle";
 				record.state.error = event.aborted ? "Worker run was aborted." : record.assistantFailure?.message;
 				record.state.lastSummary = buildSummary(record.state, record.state.error ?? record.textBuffer);
@@ -1501,7 +1528,7 @@ export class WorkerManager {
 				});
 				break;
 			case "worker_error":
-				record.awaitingSettlement = false;
+				this.endSettlement(record);
 				record.state.status = "error";
 				record.state.error = event.error;
 				record.state.lastSummary = buildSummary(record.state, event.error);
@@ -1541,7 +1568,7 @@ export class WorkerManager {
 			case "thinking_clamped":
 				break;
 			case "worker_exit": {
-				record.awaitingSettlement = false;
+				this.endSettlement(record);
 				const preserveTerminalStatus = UNREACHABLE_TERMINAL_STATUSES.has(record.state.status);
 				if (!preserveTerminalStatus) {
 					if (record.closing) {

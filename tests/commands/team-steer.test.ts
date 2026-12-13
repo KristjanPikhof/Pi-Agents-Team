@@ -262,7 +262,7 @@ test("all --running-only rechecks targets before send; all --queue still wakes i
 	assert.match(steerTesting.parseSteerArgs("w1 --running-only hi").error ?? "", /all/);
 });
 
-test("a timed-out broadcast wake can still settle normally", { timeout: 1500 }, async () => {
+async function timedOutWake() {
 	const blocked: string[] = [];
 	const transport = new MockWorkerTransport({ autoCompletePrompt: false, hangCommands: blocked });
 	const workerManager = new WorkerManager(() => new MockWorkerHandle(transport));
@@ -274,9 +274,66 @@ test("a timed-out broadcast wake can still settle normally", { timeout: 1500 }, 
 	const [receipt] = await team.messageAllWorkers("wake", "follow_up");
 	assert.equal(receipt?.outcome, "uncertain");
 	assert.equal(team.getWorkerStatus("w1")?.status, "running");
+	const id = transport.commands.find(c => c.type === "prompt" && c.message === "wake")?.id;
+	assert.ok(id);
+	const pending = (workerManager.getWorker("w1")!.client as unknown as { pending: Map<string, unknown> }).pending;
+	const reply = (outcome: "handled" | "rejected" | "started") => transport.writeEvent({
+		type: "response", command: "prompt", id, success: outcome !== "rejected",
+		...(outcome === "rejected" ? { error: "wake preflight rejected" } : { data: { disposition: outcome } }),
+	});
+	return { team, workerManager, transport, blocked, receipt, reply, pending };
+}
+
+for (const outcome of ["handled", "rejected"] as const) {
+	test(`late ${outcome} ends a timed-out wake without changing its receipt`, { timeout: 1500 }, async () => {
+		const { team, receipt, reply, pending } = await timedOutWake();
+		const wait = team.waitForTerminal(["w1"], { timeoutMs: 300 });
+		reply(outcome);
+		await waitForMicrotasks();
+		await team.pingWorkers({ mode: "active" });
+		assert.equal((await wait).reason, "all_terminal");
+		assert.equal(team.getWorkerStatus("w1")?.status, "error");
+		assert.match(team.getWorkerStatus("w1")?.error ?? "", outcome === "handled" ? /handled/ : /wake preflight rejected/);
+		assert.equal(receipt?.outcome, "uncertain");
+		assert.equal(pending.size, 0);
+	});
+}
+
+test("late started still requires settlement after a timed-out wake", { timeout: 1500 }, async () => {
+	const { team, transport, reply, pending } = await timedOutWake();
+	assert.equal(pending.size, 1);
+	reply("started");
+	transport.writeEvent({ type: "agent_end", messages: [] });
+	await waitForMicrotasks();
+	assert.equal(pending.size, 0);
+	assert.equal(team.getWorkerStatus("w1")?.status, "running");
 	transport.writeEvent({ type: "agent_settled" });
 	await waitForMicrotasks();
 	assert.equal(team.getWorkerStatus("w1")?.status, "idle");
+});
+
+test("settlement retires the timed-out wake before a new prompt generation", async () => {
+	const { team, transport, blocked, reply, pending } = await timedOutWake();
+	transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	assert.equal(pending.size, 0);
+	blocked.length = 0;
+	await team.messageWorker("w1", "new generation");
+	reply("rejected");
+	await waitForMicrotasks();
+	assert.equal(team.getWorkerStatus("w1")?.status, "running");
+	transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	assert.equal(team.getWorkerStatus("w1")?.status, "idle");
+});
+
+test("abort takes precedence over late wake rejection", async () => {
+	const { workerManager, reply, pending } = await timedOutWake();
+	const abort = workerManager.abortWorker("w1");
+	reply("rejected");
+	await abort;
+	assert.equal(pending.size, 0);
+	assert.equal(workerManager.getWorker("w1")?.state.status, "aborted");
 });
 
 for (const stage of ["steer", "get_state"]) {
