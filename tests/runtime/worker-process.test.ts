@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildWorkerProcessArgs, resolveWorkerSpawnImplementation, selectWorkerSpawn, spawnWorkerProcess, terminateWindowsWorkerTree } from "../../src/runtime/worker-process";
-import { WorkerManager } from "../../src/runtime/worker-manager";
+import { DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS, WorkerManager } from "../../src/runtime/worker-manager";
 import { RpcClient } from "../../src/runtime/rpc-client";
 import { buildPiVersionArgs, HOST_PI_VERSION, probeWorkerPiVersion, type ProbeWorkerPiVersion } from "../../src/runtime/pi-version";
 import { isolatedPiEnv } from "../integration/isolated-pi-env";
@@ -330,6 +330,23 @@ test("probe and worker preserve spaced command, entrypoint and argument paths", 
 	}
 });
 
+test("voluntary disposal shares one EOF shutdown and lets slow cleanup finish", async () => {
+	const handle = spawnWorkerProcess({
+		cwd: process.cwd(), command: process.execPath,
+		baseArgs: ["-e", `
+			process.on('SIGTERM', () => process.exit(2));
+			process.stdin.on('end', () => setTimeout(() => process.exit(0), 400));
+			process.stdin.resume();
+			console.log('ready');`],
+	});
+	await once(handle.transport.stdout, "data");
+	const first = handle.dispose();
+	assert.equal(handle.dispose(), first);
+	assert.equal((await first).code, 0);
+	assert.equal(handle.transport.stdin.writableEnded, true);
+	assert.equal(handle.dispose(), first);
+});
+
 test(`${process.platform} disposal terminates worker, child and grandchild`, {
 	timeout: 12_000,
 }, async (t) => {
@@ -380,7 +397,7 @@ test(`${process.platform} disposal terminates worker, child and grandchild`, {
 
 	const disposeStartedAt = Date.now();
 	await handle.dispose();
-	assert.ok(Date.now() - disposeStartedAt < 1_500, "tree disposal must settle within its grace and exit bounds");
+	assert.ok(Date.now() - disposeStartedAt < DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS, "tree disposal must settle within its grace and exit bounds");
 
 	const deadline = Date.now() + 1_500;
 	while (Date.now() < deadline) {

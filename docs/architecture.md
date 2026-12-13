@@ -245,6 +245,8 @@ Three verbs with different intents. Don't conflate them.
 | `/team-stop` (close path) | reusable (`idle`, `waiting_followup`) | Disposes the live RPC handle, sets the `closing` flag so `worker_exit` lands as `exited` not `aborted`. | `exited` |
 | overlay `[p]` prune | terminal (`idle`, `completed`, `aborted`, `error`, `exited`) | Calls `WorkerManager.removeWorker` (which closes any leftover live handle for `idle`/`waiting_followup` entries), unsubscribes RPC listeners, folds the worker's usage into `prunedWorkerUsageTotals`, then drops the registry entry. | (entry removed) |
 
+Voluntary close and session disposal end stdin and allow 1,250 ms for Pi cleanup. Explicit cancellation and failed launches skip this grace period. POSIX process groups then receive TERM and, after 250 ms, KILL if needed, including survivors of an exited wrapper. Windows uses `taskkill /T /F` with a 500 ms deadline and direct fallback. A final exit wait of 500 ms keeps the total within 2,250 ms; the manager allows 2,500 ms. Repeated disposal shares one promise.
+
 `closing` is a per-record flag on `WorkerRuntimeRecord`. `closeWorker` sets it before disposing the handle so the natural `worker_exit` event fired by the dispose can map to `exited` instead of the default `signal === "SIGTERM" ? "aborted" : "exited"` branch. Without the flag, an explicit close would arrive as a fake abort.
 
 `pruneTerminalWorkers` is async because `WorkerManager.removeWorker` awaits handle disposal for any reusable worker still holding a live session. Operators get a single-shot prune; the runtime guarantees no leaked processes after the await resolves. Usage retention happens in the registry removal path, so each removed worker is counted once and a later no-op prune cannot double-count it.

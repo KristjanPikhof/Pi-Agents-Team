@@ -72,10 +72,13 @@ export interface WorkerProcessHandle {
 
 export type SpawnWorkerProcess = (options: WorkerProcessOptions) => WorkerProcessHandle;
 
+// Pi MCP stdio shutdown allows two 500 ms intervals before killing a server.
+const PROCESS_EOF_GRACE_MS = 1_250;
 const PROCESS_TERMINATION_GRACE_MS = 250;
 const PROCESS_EXIT_WAIT_MS = 500;
 const WINDOWS_TREE_KILL_TIMEOUT_MS = 500;
-export const WORKER_PROCESS_DISPOSE_MAX_MS = WINDOWS_TREE_KILL_TIMEOUT_MS + PROCESS_EXIT_WAIT_MS;
+export const WORKER_PROCESS_DISPOSE_MAX_MS = PROCESS_EOF_GRACE_MS
+	+ Math.max(WINDOWS_TREE_KILL_TIMEOUT_MS, PROCESS_TERMINATION_GRACE_MS) + PROCESS_EXIT_WAIT_MS;
 
 interface KillableProcess {
 	pid?: number;
@@ -147,10 +150,13 @@ function signalPosixProcessGroup(processHandle: KillableProcess, signal: NodeJS.
 }
 
 async function waitForExitBounded(exitPromise: Promise<ExitInfo>, timeoutMs: number): Promise<ExitInfo | undefined> {
-	return Promise.race([
-		exitPromise,
-		delay(timeoutMs).then(() => undefined),
-	]);
+	const timeout = createDeferred<undefined>();
+	const timer = setTimeout(() => timeout.resolve(undefined), timeoutMs);
+	try {
+		return await Promise.race([exitPromise, timeout.promise]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandle {
@@ -196,12 +202,25 @@ class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandl
 			: signalPosixProcessGroup(this.transport, signal);
 	}
 
-	dispose(signal: NodeJS.Signals = "SIGTERM"): Promise<ExitInfo> {
+	dispose(signal?: NodeJS.Signals): Promise<ExitInfo> {
 		if (!this.disposePromise) this.disposePromise = this.disposeProcess(signal);
 		return this.disposePromise;
 	}
 
-	private async disposeProcess(signal: NodeJS.Signals): Promise<ExitInfo> {
+	private async disposeProcess(signal?: NodeJS.Signals): Promise<ExitInfo> {
+		if (!signal) {
+			this.transport.stdin.end();
+			const exit = await waitForExitBounded(this.exitPromise, PROCESS_EOF_GRACE_MS);
+			if (exit) {
+				if (this.platform === "win32" || !this.pid) return exit;
+				// A wrapper may exit on EOF but leave its process group alive.
+				try {
+					process.kill(-this.pid, 0);
+				} catch {
+					return exit;
+				}
+			}
+		}
 		if (this.platform === "win32") {
 			await terminateWindowsWorkerTree(this.transport);
 		} else {

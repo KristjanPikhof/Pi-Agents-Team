@@ -308,7 +308,7 @@ all tools, and a nonempty list selects exactly those tools. See
 Stops one worker or every non-terminal worker. The command automatically picks the right verb:
 
 - **Running / starting** workers: cancels — aborts the RPC session and shuts down the process. State is marked `exited`; a compact summary and authoritative usage can survive, but the final answer is live-session-only.
-- **Idle / waiting_followup** workers: closes — disposes the RPC session and flips status to `exited`. Use this when a worker is done and you want to free the process immediately rather than waiting for the next prune.
+- **Idle / waiting_followup** workers: closes — disposes the RPC session and flips status to `exited`. Closing stdin gives Pi up to 1.25 seconds to release resources, including MCP servers, before process-tree termination. Cancellation skips that grace period.
 - **Already-terminal** workers (`completed`/`aborted`/`error`/`exited`): refused with a note. Open `/team` and press `p` to remove them from the dashboard.
 
 `all` processes every non-terminal worker in one call and prints a per-worker summary. Per-worker failures don't abort the broadcast.

@@ -720,7 +720,7 @@ export class WorkerManager {
 		}
 		record.closing = true;
 		record.state.error = reason;
-		await record.handle.dispose();
+		await this.disposeHandleBounded(record.handle, `close for ${workerId}`);
 	}
 
 	private endSettlement(record: WorkerRuntimeRecord): void {
@@ -873,7 +873,7 @@ export class WorkerManager {
 				// TeamManager cannot reach its follow-up shutdown when abort rejects
 				// or hangs. Bounded disposal prevents either failure from stranding
 				// the cancellation call forever.
-				await this.disposeHandleBounded(record.handle, `abort cleanup for ${workerId}`);
+				await this.disposeHandleBounded(record.handle, `abort cleanup for ${workerId}`, "SIGTERM");
 			} catch (errorDuringShutdown) {
 				shutdownError = errorDuringShutdown;
 			}
@@ -1136,7 +1136,7 @@ export class WorkerManager {
 	private disposePendingHandleBounded(pending: PendingWorkerLaunch, label: string): Promise<void> {
 		if (!pending.disposePromise) {
 			pending.disposePromise = pending.handle
-				? this.disposeHandleBounded(pending.handle, label)
+				? this.disposeHandleBounded(pending.handle, label, "SIGTERM")
 				: Promise.resolve();
 		}
 		return pending.disposePromise;
@@ -1145,7 +1145,7 @@ export class WorkerManager {
 	private async disposeHandleBounded(
 		handle: WorkerProcessHandle,
 		label: string,
-		signal: NodeJS.Signals = "SIGTERM",
+		signal?: NodeJS.Signals,
 	): Promise<void> {
 		await this.withDeadline(handle.dispose(signal), this.handleDisposeTimeoutMs, label);
 	}
