@@ -202,6 +202,8 @@ Result:
 done
 ```
 
+An idle or waiting worker starts a new result on wake, even within the same task. Earlier answers remain in retained history, not in the current result. Queued continuations before settlement stay in the same run.
+
 If no `<final_answer>` block was extracted, the result says so:
 
 ```text

@@ -856,6 +856,39 @@ test("refreshStats clears nullable context percent and remaining after compactio
 	assert.equal(usage?.contextRemainingTokens, undefined);
 });
 
+test("fresh wakes isolate answers without losing history or resetting queued continuations", async () => {
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+	const manager = await launchRuntimeTestWorker("wake", transport);
+	const answer = () => manager.getWorker("wake")?.state.finalAnswer;
+	const summaries = () => manager.getWorkerActivity("wake")?.filter(row => row.actionKind === "final_summary");
+	const settle = async () => {
+		transport.writeEvent({ type: "agent_settled" });
+		await waitForMicrotasks();
+	};
+	await manager.promptWorker("wake", "review");
+	transport.writeEvent({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "<final_answer>approved</final_answer>" } });
+	await waitForMicrotasks();
+	assert.equal(summaries()?.length, 1);
+	await manager.promptWorker("wake", "queued continuation");
+	assert.equal(answer(), "approved");
+	await settle();
+	await manager.promptWorker("wake", "recheck");
+	assert.equal(answer(), undefined);
+	assert.match(manager.getWorkerTranscript("wake")!, /approved/);
+	await manager.refreshState("wake");
+	assert.doesNotMatch(manager.getWorker("wake")!.state.lastSummary!.headline, /approved/);
+	assert.equal(summaries()?.length, 1);
+	assert.equal(answer(), undefined);
+	transport.completePrompt("Blocked by new findings");
+	await settle();
+	assert.equal(answer(), undefined);
+	await manager.promptWorker("wake", "verify again");
+	transport.completePrompt("<final_answer>approved</final_answer>");
+	await settle();
+	assert.equal(answer(), "approved");
+	assert.equal(summaries()?.length, 2);
+});
+
 test("extractFinalAnswer pulls content from <final_answer> tag", async () => {
 	const { extractFinalAnswer } = await import("../../src/runtime/worker-manager");
 	const text = "preamble thinking\n<final_answer>\nheadline: done\nfindings:\n- x\n</final_answer>\ntrailing notes";

@@ -13,6 +13,10 @@ export function extractFinalAnswer(text: string): string | undefined {
 	return content && content.length > 0 ? content : undefined;
 }
 
+export function finalSummaryKey(finalAnswer: string): string {
+	return finalAnswer.replace(/\s+/g, " ").trim();
+}
+
 export function parseFinalAnswerSummaryFields(text: string): FinalAnswerSummaryFields {
 	const headline = /^headline:\s*(.+)$/im.exec(text)?.[1]?.trim();
 	const nextRecommendation = /^next_recommendation:\s*(.+)$/im.exec(text)?.[1]?.trim();

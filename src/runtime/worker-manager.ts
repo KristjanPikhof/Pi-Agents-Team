@@ -22,7 +22,7 @@ import {
 	type WorkerProcessOptions,
 } from "./worker-process.js";
 import { buildWorkerSummaryFromText, extractRelayQuestions } from "../comms/summary.js";
-import { extractFinalAnswer, parseFinalAnswerSummaryFields } from "./final-answer.js";
+import { extractFinalAnswer, finalSummaryKey, parseFinalAnswerSummaryFields } from "./final-answer.js";
 export { extractFinalAnswer } from "./final-answer.js";
 import { THINKING_LEVELS } from "../types.js";
 import type {
@@ -196,6 +196,8 @@ async function waitForAbort<T>(
 }
 
 interface WorkerRuntimeRecord extends ManagedWorkerRecord {
+	// Only textBuffer is eligible for current summaries and answer discovery.
+	priorPromptText: string;
 	textBuffer: string;
 	console: WorkerConsoleEvent[];
 	activity: WorkerActivityEvent[];
@@ -359,26 +361,25 @@ function transcriptTruncationNote(record: WorkerRuntimeRecord): string | undefin
 }
 
 function appendTranscriptText(record: WorkerRuntimeRecord, text: string): void {
-	const combined = record.textBuffer + text;
+	const combined = record.priorPromptText + record.textBuffer + text;
 	const trimmed = trimTranscriptTail(combined);
 	if (trimmed.droppedText) {
 		record.textBufferTruncated = true;
 		record.textBufferDroppedBytes += Buffer.byteLength(trimmed.droppedText, "utf8");
 		record.textBufferDroppedLines += Math.max(0, trimmed.droppedText.split("\n").length - 1);
 	}
-	record.textBuffer = trimmed.text;
+	record.priorPromptText = record.priorPromptText.slice(trimmed.droppedText.length);
+	record.textBuffer = trimmed.text.slice(record.priorPromptText.length);
 }
 
 function setTranscriptText(record: WorkerRuntimeRecord, text: string): void {
-	const trimmed = trimTranscriptTail(text);
-	record.textBufferTruncated = Boolean(trimmed.droppedText);
-	record.textBufferDroppedBytes = trimmed.droppedText ? Buffer.byteLength(trimmed.droppedText, "utf8") : 0;
-	record.textBufferDroppedLines = trimmed.droppedText ? Math.max(0, trimmed.droppedText.split("\n").length - 1) : 0;
-	record.textBuffer = trimmed.text;
-}
-
-function finalSummaryKey(finalAnswer: string): string {
-	return finalAnswer.replace(/\s+/g, " ").trim();
+	record.textBuffer = "";
+	if (!record.priorPromptText) {
+		record.textBufferTruncated = false;
+		record.textBufferDroppedBytes = 0;
+		record.textBufferDroppedLines = 0;
+	}
+	appendTranscriptText(record, text);
 }
 
 function buildSummary(state: WorkerRuntimeState, text: string): WorkerSummary {
@@ -537,6 +538,7 @@ export class WorkerManager {
 			client,
 			handle,
 			state: createInitialState(options),
+			priorPromptText: "",
 			textBuffer: "",
 			console: [],
 			activity: [],
@@ -673,6 +675,7 @@ export class WorkerManager {
 		record.state.pendingRelayQuestions = [];
 		record.state.lastSummary = undefined;
 		record.state.error = undefined;
+		record.priorPromptText = "";
 		record.textBuffer = "";
 		record.pendingTextDelta = "";
 		record.pendingTextFlushAt = 0;
@@ -715,11 +718,21 @@ export class WorkerManager {
 	async promptWorker(workerId: string, message: string): Promise<void> {
 		const record = this.requireMessageableWorker(workerId);
 		const wasAwaitingSettlement = record.awaitingSettlement;
-		record.assistantFailure = undefined;
+		if (!wasAwaitingSettlement) {
+			this.flushPendingText(record);
+			if (record.textBuffer) appendTranscriptText(record, "\n");
+			record.priorPromptText += record.textBuffer;
+			record.textBuffer = "";
+			record.state.finalAnswer = undefined;
+			record.finalSummaryKeys.clear();
+			record.finalAnswerStreamOpen = false;
+			record.finalAnswerMarkerCarry = "";
+			record.assistantFailure = undefined;
+		}
 		record.awaitingSettlement = true;
 		record.state.status = "running";
 		record.state.lastEventAt = Date.now();
-		record.state.lastSummary = buildSummary(record.state, record.textBuffer || message);
+		record.state.lastSummary = buildSummary(record.state, record.textBuffer);
 		this.emitter.emit("event", this.snapshot(workerId), { type: "worker_running", timestamp: record.state.lastEventAt });
 		try {
 			const disposition = await record.client.prompt(message);
@@ -858,7 +871,8 @@ export class WorkerManager {
 		const record = this.workers.get(workerId);
 		if (!record) return undefined;
 		const note = transcriptTruncationNote(record);
-		return note ? `${note}\n${record.textBuffer}` : record.textBuffer;
+		const retained = record.priorPromptText + record.textBuffer;
+		return note ? `${note}\n${retained}` : retained;
 	}
 
 	getWorkerConsole(workerId: string): WorkerConsoleEvent[] | undefined {

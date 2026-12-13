@@ -131,6 +131,8 @@ Repository development dependencies and validation use exactly Pi `1.10.0`. The 
 
 Worker prompts read Pi's RPC input disposition. If a fresh prompt returns `handled`, no model run started, so the runtime records an actionable error and rejects the prompt. It does not wait for a settlement that will never arrive. A handled input during an existing run leaves that run's settlement guard intact.
 
+A prompt outside an outstanding settlement starts a fresh answer generation. It clears answer eligibility, stream markers and summary deduplication before publishing running state. Prior prompt text shares the bounded in-memory transcript budget but cannot feed current summaries or Activity answer discovery. Queued prompts and retry loops retain the current generation.
+
 Final-answer stream markers are tracked across text deltas with a bounded carry and an open-block flag on the private runtime record. Body chunks inside an unfinished report do not become Thinking Activity, even after read-side flushes or transcript-tail eviction. Closing the block emits the deduplicated final summary. Raw chunks remain unchanged. The tracker resets at assistant-message boundaries and reuse; it is never persisted or included in public worker state.
 
 Only `message_end` events with `role: "assistant"` update assistant text, summaries, relays, final answers, and message usage. Tool-result and user messages cannot populate those fields. Tool results are already captured by `tool_execution_end` and appear in the matching tool’s details, without a duplicate assistant row.
