@@ -780,8 +780,9 @@ export default function (pi: ExtensionAPI): void {
 							if (outcome === "unchanged" && !entry) return false;
 							if (outcome === "uncertain") return block();
 							if (outcome !== "complete") {
-								// Legacy Pi still indexes the phantom even after we move its leaf back.
-								if (entry) {
+								// Even an unrelated tail can leave legacy Pi pointing at an absent
+								// child. Restore its parent without disturbing a navigated branch.
+								if (entry && manager === currentSessionManager() && currentLeafId() === leaf) {
 									if (parent === null) manager.resetLeaf?.();
 									else manager.branch?.(parent);
 								}

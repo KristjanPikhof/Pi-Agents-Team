@@ -527,7 +527,7 @@ test("leaf-advance append failure is resolved once and later durable state gets 
 // Use a disposable writer for the rolled-back model: the host manager sees
 // neither a new leaf nor an indexed entry, independently of the installed SDK.
 for (const model of ["indexed", "rolled back"] as const) {
-	for (const fault of ["partial", "complete", "no write", "foreign", "extra line", "changed boundary", "replaced", "short prefix", "wrong payload", "moved branch", "rewritten prefix", "partial metadata"] as const) {
+	for (const fault of ["partial", "complete", "no write", "foreign", "unrelated valid line", "extra line", "changed boundary", "replaced", "short prefix", "wrong payload", "moved branch", "rewritten prefix", "partial metadata"] as const) {
 		test(`failed persisted append (${model}): ${fault}`, async (t) => {
 			const dir = mkdtempSync(join(tmpdir(), "pi-team-boundary-"));
 			const manager = SessionManager.create(process.cwd(), dir);
@@ -536,7 +536,9 @@ for (const model of ["indexed", "rolled back"] as const) {
 			const original = readFileSync(path);
 			const writer = model === "indexed" ? manager : SessionManager.open(path, dir);
 			let expected = original;
+			const persist = writer._persist.bind(writer);
 			writer._persist = (entry) => {
+				writer._persist = persist;
 				const line = JSON.stringify(entry) + "\n";
 				const prefix = line.slice(0, line.indexOf(',"id":') - 3);
 				switch (fault) {
@@ -547,6 +549,7 @@ for (const model of ["indexed", "rolled back"] as const) {
 					case "rewritten prefix": writeFileSync(path, original.toString().replace("anchor", "edited") + prefix); break;
 					case "complete": appendFileSync(path, line); break;
 					case "foreign": appendFileSync(path, '{"partial":'); break;
+					case "unrelated valid line": SessionManager.open(path, dir).appendCustomEntry("other", {}); break;
 					case "extra line": appendFileSync(path, '{}\n' + line); break;
 					case "changed boundary": writeFileSync(path, original.toString().replace("anchor", "edited")); break;
 					case "replaced": renameSync(path, path + ".old"); writeFileSync(path, original); appendFileSync(path, prefix); break;
@@ -575,10 +578,11 @@ for (const model of ["indexed", "rolled back"] as const) {
 					manager.appendCustomEntry(type, data);
 				},
 			} as unknown as ExtensionAPI);
-			await start({ reason: "startup" }, {
+			const ctx = {
 				cwd: process.cwd(), sessionManager: manager, hasUI: true,
 				ui: { notify(message: string) { warnings.push(message); }, setStatus() {}, setWidget() {}, setTitle() {}, addAutocompleteProvider() {} },
-			} as unknown as ExtensionContext);
+			} as unknown as ExtensionContext;
+			await start({ reason: "startup" }, ctx);
 			const state = makeWidgetState();
 			state.activeWorkers.w1!.status = "completed";
 			observe(state);
@@ -591,6 +595,25 @@ for (const model of ["indexed", "rolled back"] as const) {
 			assert.equal(attempts, retry ? 2 : 1);
 			if (!retry) assert.deepEqual(readFileSync(path), expected);
 			if (fault === "moved branch") assert.equal(manager.getLeafId(), null);
+			if (fault === "extra line" && model === "indexed") {
+				assert.equal(manager.getLeafId(), SessionManager.open(path, dir).getLeafId(), "a durable child is not rolled back");
+			}
+			if (fault === "unrelated valid line") {
+				const message = manager.appendMessage(assistantMessage("ordinary host message"));
+				assert.deepEqual(readFileSync(path).subarray(0, expected.length), expected);
+				const reopened = SessionManager.open(path, dir);
+				assert.equal(reopened.getEntry(message)?.parentId, anchor);
+				assert.deepEqual(reopened.getBranch().map((item) => item.id), [anchor, message]);
+			}
+			if (fault === "short prefix") {
+				const restore = t.mock.method(TeamManager.prototype, "restore");
+				await start({ reason: "reload" }, ctx);
+				assert.equal(restore.mock.calls.at(-1)!.arguments[0].activeWorkers.w1, undefined);
+				assert.equal(manager.getLeafId(), anchor);
+				observe(state);
+				assert.equal(attempts, 1);
+				assert.deepEqual(readFileSync(path), expected);
+			}
 			if (fault === "complete" || retry) {
 				assert.equal(SessionManager.open(path, dir).getBranch().filter((e) => e.type === "custom").length, 1);
 			}

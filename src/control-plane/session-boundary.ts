@@ -33,7 +33,17 @@ export function captureSessionFileBoundary(path: string) {
 }
 
 type Boundary = ReturnType<typeof captureSessionFileBoundary>;
-type Outcome = "unchanged" | "repaired" | "complete" | "uncertain";
+type Outcome = "unchanged" | "repaired" | "complete" | "phantom" | "uncertain";
+
+function containsEntry(bytes: Buffer, id: string): boolean {
+	return bytes.toString("utf8").split("\n").some((line) => {
+		try {
+			return JSON.parse(line)?.id === id;
+		} catch {
+			return false; // A fragment cannot supply a durable parent on reopen.
+		}
+	});
+}
 
 // Both Pi versions serialize customType and data before the generated fields.
 // A rolled-back manager no longer knows the generated ID or timestamp. Match
@@ -66,7 +76,7 @@ function classify(bytes: Buffer, customType: string, record: TeamPersistenceReco
 	return bytes.length < line.length - 1 && bytes.equals(line.subarray(0, bytes.length)) ? "repaired" : "uncertain";
 }
 
-export function recoverSessionAppend(boundary: Boundary, customType: string, record: TeamPersistenceRecord, parentId: string | null, indexed: unknown): Outcome {
+export function recoverSessionAppend(boundary: Boundary, customType: string, record: TeamPersistenceRecord, parentId: string | null, indexed: { id?: string } | undefined): Outcome {
 	const { fd, path } = boundary;
 	const current = statSync(path, { bigint: true, throwIfNoEntry: false });
 	if (fd === undefined) return current ? "uncertain" : "unchanged";
@@ -75,9 +85,13 @@ export function recoverSessionAppend(boundary: Boundary, customType: string, rec
 	const delta = Number(current.size) - size;
 	if (delta < 0 || delta > MAX_APPEND_BYTES || !tail.equals(readBytes(fd, offset, tail.length))) return "uncertain";
 	if (!delta) return current.ctimeNs === stat.ctimeNs && current.mtimeNs === stat.mtimeNs ? "unchanged" : "uncertain";
-	const outcome = classify(readBytes(fd, size, delta), customType, record, parentId, indexed);
+	const bytes = readBytes(fd, size, delta);
+	const outcome = classify(bytes, customType, record, parentId, indexed);
 	const latest = fstatSync(fd, { bigint: true });
 	if (latest.size !== current.size || latest.ctimeNs !== current.ctimeNs) return "uncertain";
+	// The entire delta is known, but may be unrelated. Absence of the indexed
+	// child permits leaf rollback only, never a change to these bytes.
+	if (outcome === "uncertain" && indexed?.id && !containsEntry(bytes, indexed.id)) return "phantom";
 	if (outcome === "repaired") {
 		ftruncateSync(fd, size);
 		if (fstatSync(fd).size !== size || !tail.equals(readBytes(fd, offset, tail.length))) return "uncertain";
