@@ -397,6 +397,40 @@ test("voluntary disposal shares one EOF shutdown and lets slow cleanup finish", 
 	assert.equal(handle.dispose(), first);
 });
 
+for (const resistant of [false, true]) {
+	test(`${process.platform} early EOF wrapper exit ${resistant ? "reaps a resistant child" : "preserves child cleanup grace"}`, { timeout: 12_000 }, async () => {
+		const child = `
+			process.on('SIGTERM', () => {});
+			process.stdin.on('end', () => {
+				console.log('cleanup-start');
+				if (${resistant}) setTimeout(() => process.exit(2), 10000);
+				else setTimeout(() => console.log('cleanup-complete'), 400);
+			});
+			process.stdin.resume();
+			console.log(process.pid);`;
+		const wrapper = `
+			require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: ['pipe', 'inherit', 'inherit'] });
+			process.stdin.on('end', () => process.exit(0));
+			process.stdin.resume();`;
+		const handle = spawnWorkerProcess({ cwd: process.cwd(), command: process.execPath, baseArgs: ["-e", wrapper] });
+		let output = "";
+		handle.transport.stdout.on("data", chunk => { output += chunk; });
+		await once(handle.transport.stdout, "data");
+		const pid = Number(output.trim());
+		assert.ok(Number.isInteger(pid) && pid > 0);
+		const ended = once(handle.transport.stdout, "end", { signal: AbortSignal.timeout(8_000) });
+		const start = performance.now();
+		const exit = await handle.dispose();
+		assert.equal(exit.code, 0, "wrapper exited normally on EOF");
+		assert.ok(performance.now() - start < DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS);
+		await ended;
+		assert.match(output, /cleanup-start/);
+		assert.equal(output.includes("cleanup-complete"), !resistant);
+		// Only the descendant holds this pipe after the wrapper exits.
+		assert.equal(handle.transport.stdout.readableEnded, true);
+	});
+}
+
 test(`${process.platform} disposal terminates worker, child and grandchild`, {
 	timeout: 12_000,
 }, async (t) => {
