@@ -344,8 +344,7 @@ function getProjectConfigPromptNote(result: LoadedTeamProjectConfig): string | u
 		return `- Session-frozen project role config loaded from ${result.sourcePath}. Treat those profiles as the active role config for this session.`;
 	}
 	if (result.status === "invalid") {
-		const firstError = result.diagnostics.find((diagnostic) => diagnostic.severity === "error");
-		return `- Project role config is invalid${result.sourcePath ? ` at ${result.sourcePath}` : ""}. Delegation is disabled until it is fixed.${firstError ? ` First error: ${firstError.message}.` : ""}`;
+		return "Project role config is invalid. Delegation is disabled until it is fixed.";
 	}
 	return undefined;
 }
@@ -1314,11 +1313,13 @@ export default function (pi: ExtensionAPI): void {
 		if (!activeProjectConfig.enabled) {
 			return { systemPrompt: event.systemPrompt };
 		}
-		const projectConfigPromptNote = getProjectConfigPromptNote(activeProjectConfig);
+		const routingMode = activeProjectConfig.delegationEnabled ? teamManager.routingMode : "solo";
+		const projectConfigPromptNote = routingMode === "team" || activeProjectConfig.status === "invalid"
+			? getProjectConfigPromptNote(activeProjectConfig) : undefined;
 		return {
 			systemPrompt: [
 				event.systemPrompt,
-				buildOrchestratorPromptBundle(teamState, activeProjectConfig.config, teamManager.routingMode),
+				buildOrchestratorPromptBundle(teamState, activeProjectConfig.config, routingMode),
 				projectConfigPromptNote,
 			].filter((item): item is string => Boolean(item)).join("\n\n"),
 		};

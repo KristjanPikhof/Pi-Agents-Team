@@ -68,7 +68,7 @@ Slash commands available once the extension is loaded. The orchestrator's own to
 | `/team-stop <id\|all>` | Stop one worker or every non-terminal worker. Running/starting workers are canceled, idle/waiting workers are closed, and terminal workers are skipped. |
 | `/team-copy <id>` | Copy task, summary, final answer, retained assistant tail, Activity, and Raw diagnostics to the clipboard. |
 | `/team-result <id>` | Print the transcript-free worker result and verbatim `<final_answer>` contents when available. |
-| `/team-enable on\|off [--local\|--global]` | Toggle routing between **team** and **solo**. Without a flag the change is session-only; `--local` or `--global` persists `routingMode` to that config scope. |
+| `/team-enable on\|off [--local\|--global]` | Toggle routing between **team** and **solo**. Solo omits team instructions and the role catalog but keeps controls for existing workers. Without a flag the change is session-only; `--local` or `--global` persists `routingMode` to that config scope. |
 | `/team-init [global\|local] [--force]` | Scaffold `agents-team.json` with built-in roles, schema/scaffold markers, default routing, and worker access defaults. Existing files require `--force`, which backs up the previous file first. |
 
 In TUI sessions that support editor autocomplete, type `@` to complete tracked workers (`@w1`) and `$` to complete configured roles (`$reviewer`) while writing prompts or command arguments.

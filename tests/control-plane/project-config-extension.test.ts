@@ -424,6 +424,7 @@ test("solo routing blocks delegate_task with /team-enable guidance", async () =>
 	mkdirSync(cwd, { recursive: true });
 	writeProjectConfig(root, buildConfig({}, { routingMode: "solo" }));
 
+	let toggle: (args: string, context: any) => Promise<void>;
 	const tools: RegisteredTool[] = [];
 	const handlers = new Map<string, (...args: any[]) => Promise<unknown> | unknown>();
 
@@ -431,7 +432,9 @@ test("solo routing blocks delegate_task with /team-enable guidance", async () =>
 		registerTool(tool: RegisteredTool) {
 			tools.push(tool);
 		},
-		registerCommand() {},
+		registerCommand(name: string, spec: { handler: typeof toggle }) {
+			if (name === "team-enable") toggle = spec.handler;
+		},
 		on(event: string, handler: (...args: any[]) => Promise<unknown> | unknown) {
 			handlers.set(event, handler);
 		},
@@ -466,6 +469,14 @@ test("solo routing blocks delegate_task with /team-enable guidance", async () =>
 		}, undefined, undefined, ctx),
 		/Team routing off\. Run \/team-enable on to delegate\./,
 	);
+	const prompt = async () => (await handlers.get("before_agent_start")!({ systemPrompt: "base" }, ctx) as { systemPrompt: string }).systemPrompt;
+	const solo = await prompt();
+	assert.match(solo, /^base\n\n## Routing mode: solo/);
+	assert.doesNotMatch(solo, /Session-frozen project role config/);
+	await toggle!("on", ctx);
+	assert.match(await prompt(), /Available worker profiles/);
+	await toggle!("off", ctx);
+	assert.equal(await prompt(), solo);
 });
 
 test("fresh active local scaffold produces no scaffold freshness toast", async () => {

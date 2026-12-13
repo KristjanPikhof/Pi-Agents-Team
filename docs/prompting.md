@@ -158,7 +158,7 @@ When a session-frozen project config is active, both project prompt overrides an
 
 ## Injection point
 
-On `before_agent_start`, the extension replaces the orchestrator session's system prompt with `${originalSystemPrompt}\n\n${buildOrchestratorPromptBundle(state, config)}`. The bundle concatenates the markdown contract with a live status header (active worker count, relay count, transport, safety flags, available profiles). Worker prompts are loaded via `systemPromptPath` at launch time.
+On `before_agent_start`, the extension keeps the current turn's original system prompt and appends the bundle for the active routing mode. Team mode combines the markdown contract, a single fenced profile catalog and live notes (worker and relay counts, transport and safety flags). Solo mode skips all three and tells the agent to work directly while retaining control of existing workers. Invalid role configuration still adds a short warning. Worker prompts are loaded via `systemPromptPath` at launch time.
 
 ## Repository context in the brief
 

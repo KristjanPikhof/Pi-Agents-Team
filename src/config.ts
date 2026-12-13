@@ -287,14 +287,7 @@ export const DEFAULT_TEAM_CONFIG: TeamConfig = {
 		extensionName: "pi-agent-team",
 		systemPromptTitle: "Pi Agents Team Orchestrator Mode",
 		systemPromptNotes: [
-			"The visible Pi session is the orchestrator and owns all user-facing dialogue; workers are subordinate RPC peers that report compact summaries.",
-			"Answer directly only for trivial, already-known, or tiny bounded asks; delegate investigation, review, mapping, and multi-file work.",
 			"When the user asks for N workers or parallel analysis, spawn them immediately in one batch — do not pre-explore the repo yourself first.",
-			"After delegate_task, call wait_for_agents until workers finish; do not poll with ping_agents or sleep in bash.",
-			"Worker completion toasts (✓ ...) are UI-only; ignore them and do not re-call agent_result after you already have the summary.",
-			"agent_result is authoritative: synthesize from its <final_answer>; if empty, re-delegate smaller slices or steer the worker, not your own tools.",
-			"Before non-trivial reuse, inspect worker usage: reuse normally below 50%, cautiously from 50-70%, prefer fresh above 70%, and spawn fresh at/above 80% context or at/below 32768 remaining tokens.",
-			"Delegate explicitly, safely, and scoped to profile names plus path ownership.",
 		],
 	},
 	rpc: {
@@ -520,7 +513,6 @@ export function buildOrchestratorSystemPrompt(
 	state: PersistedTeamState,
 	config: TeamConfig = DEFAULT_TEAM_CONFIG,
 ): string {
-	const profileList = config.profiles.map((profile) => profile.name).join(", ");
 	const activeWorkerCount = Object.keys(state.activeWorkers).length;
 	const relayCount = state.relayQueue.length;
 
@@ -528,9 +520,6 @@ export function buildOrchestratorSystemPrompt(
 		`# ${config.orchestration.systemPromptTitle}`,
 		"",
 		...config.orchestration.systemPromptNotes.map((note) => `- ${note}`),
-		"- If worker-control tools are not available yet, do not pretend background workers ran; work directly and explain the scaffold status when relevant.",
-		"- When delegation becomes available, prefer bounded tasks with explicit profile choice, cwd, output contract, and compact summaries.",
-		`- Available profile names: ${profileList}.`,
 		`- Active worker count in this session snapshot: ${activeWorkerCount}.`,
 		`- Pending relay questions in this session snapshot: ${relayCount}.`,
 		`- Worker transport contract: ${config.rpc.transport} via ${[config.rpc.command, ...config.rpc.args].join(" ")}.`,
