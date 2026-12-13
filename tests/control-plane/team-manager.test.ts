@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createDefaultTeamState, DEFAULT_TEAM_CONFIG } from "../../src/config";
 import { TeamManager } from "../../src/control-plane/team-manager";
 import { WorkerManager } from "../../src/runtime/worker-manager";
@@ -25,6 +27,138 @@ function createMockWorkerManager(options?: ConstructorParameters<typeof MockWork
 	});
 	return { workerManager, transports };
 }
+
+const writer = {
+	title: "Update", goal: "Edit files", profileName: "fixer", cwd: process.cwd(),
+	pathScope: { roots: ["src"], allowWrite: true, allowReadOutsideRoots: false },
+};
+
+test("write reservations serialize launch, reuse and idle wake through settlement, not agent_end", async t => {
+	const { workerManager, transports } = createMockWorkerManager({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager });
+	t.after(() => team.dispose());
+	const first = team.delegateTask(writer);
+	await assert.rejects(team.delegateTask(writer), /w1.*t1.*narrow.*defer.*override/i);
+	await first;
+	assert.equal(transports.length, 1);
+	transports[0]!.writeEvent({ type: "agent_end", messages: [] });
+	await waitForMicrotasks();
+	await assert.rejects(team.delegateTask(writer), /w1.*t1/);
+	await settleTransport(transports[0]);
+	const reuse = team.delegateTask({ ...writer, reuseWorkerId: "w1" });
+	await assert.rejects(team.delegateTask(writer), /w1/);
+	await assert.rejects(team.messageWorker("w1", "race"), /reserved|pending/);
+	await reuse;
+	await settleTransport(transports[0]);
+	const other = await team.delegateTask(writer);
+	await assert.rejects(team.messageWorker("w1", "wake", "follow_up"), /defer/);
+	await assert.rejects(team.delegateTask({ ...writer, reuseWorkerId: "w1" }), /defer/);
+	await team.cancelWorker(other.worker.workerId);
+	assert.equal((await team.messageWorker("w1", "wake", "follow_up")).delivery, "prompt");
+	assert.equal((await team.messageWorker("w1", "queue", "follow_up")).delivery, "follow_up");
+	await assert.rejects(team.delegateTask(writer), /w1/);
+	await settleTransport(transports[0]);
+	await team.delegateTask(writer);
+});
+
+test("overlap override binds exact roots and owner generation and never grants write rights", async t => {
+	const { workerManager, transports } = createMockWorkerManager({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager });
+	t.after(() => team.dispose());
+	await team.delegateTask(writer);
+	let writeScopeOverride = "";
+	await assert.rejects(team.delegateTask(writer), (error: Error) => {
+		writeScopeOverride = /writeScopeOverride=([a-f0-9]+)/.exec(error.message)?.[1] ?? "";
+		return !!writeScopeOverride;
+	});
+	await assert.rejects(team.delegateTask({ ...writer, profileName: "reviewer", writeScopeOverride }), /Read-only/);
+	await assert.rejects(team.delegateTask({ ...writer, pathScope: { ...writer.pathScope, roots: ["src/ui"] }, writeScopeOverride }), /defer/);
+	await team.delegateTask({ ...writer, writeScopeOverride });
+	await assert.rejects(team.delegateTask({ ...writer, writeScopeOverride }), /defer/);
+	await settleTransport(transports[0]);
+	await settleTransport(transports[1]);
+	await team.messageWorker("w1", "wake");
+	await assert.rejects(team.delegateTask({ ...writer, writeScopeOverride }), /defer/);
+});
+
+test("writer launch failure, failed reuse refresh and exit leave no stale reservations", async t => {
+	let fail = true;
+	const options = { autoCompletePrompt: false, rejectSessionStats: "" };
+	const transport = new MockWorkerTransport(options);
+	const workerManager = new WorkerManager(() => {
+		if (fail) throw new Error("launch denied");
+		return new MockWorkerHandle(transport);
+	});
+	const team = new TeamManager({ workerManager });
+	t.after(() => team.dispose());
+	await assert.rejects(team.delegateTask(writer), /Worker launch failed/);
+	fail = false;
+	const { worker } = await team.delegateTask(writer);
+	await settleTransport(transport);
+	options.rejectSessionStats = "refresh denied";
+	await assert.rejects(team.delegateTask({ ...writer, reuseWorkerId: worker.workerId }), /refresh denied/);
+	options.rejectSessionStats = "";
+	await team.messageWorker(worker.workerId, "wake");
+	transport.kill();
+	await waitForMicrotasks();
+	fail = true;
+	await assert.rejects(team.delegateTask(writer), /Worker launch failed/);
+});
+
+test("a targeted wake override keeps ownership through a timed out broadcast receipt", async t => {
+	const options = { autoCompletePrompt: false, hangCommands: [] as string[] };
+	const { workerManager, transports } = createMockWorkerManager(options);
+	const team = new TeamManager({ workerManager, broadcastTimeoutMs: 20 });
+	t.after(() => team.dispose());
+	await team.delegateTask(writer);
+	await settleTransport(transports[0]);
+	await team.delegateTask(writer);
+	let token = "";
+	await assert.rejects(team.messageWorker("w1", "wake"), (error: Error) => {
+		token = /writeScopeOverride=([a-f0-9]+)/.exec(error.message)?.[1] ?? "";
+		return !!token;
+	});
+	await assert.rejects(team.delegateTask({ ...writer, writeScopeOverride: token }), /defer/);
+	await team.messageWorker("w1", "wake", "auto", undefined, undefined, token);
+	await settleTransport(transports[0]);
+	await settleTransport(transports[1]);
+	options.hangCommands.push("prompt");
+	const receipts = await team.messageAllWorkers("wake");
+	assert.deepEqual(receipts.map(r => r.outcome).sort(), ["failed", "uncertain"]);
+	await assert.rejects(team.delegateTask(writer), /defer/);
+});
+
+test("checkpoint rechecks other owners when a missing parent becomes a symlink", async t => {
+	const cwd = mkdtempSync(join(tmpdir(), "writer-"));
+	t.after(() => rmSync(cwd, { force: true, recursive: true }));
+	mkdirSync(join(cwd, "other"));
+	const { workerManager } = createMockWorkerManager({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager });
+	t.after(() => team.dispose());
+	await team.delegateTask({ ...writer, cwd });
+	const request = { ...writer, cwd, pathScope: { ...writer.pathScope, roots: ["other"] } };
+	const unsubscribe = team.onBeforePrompt(() => symlinkSync(join(cwd, "other"), join(cwd, "src"), "junction"));
+	await assert.rejects(team.delegateTask(request), /scope changed for w1/);
+	unsubscribe();
+	await assert.rejects(team.delegateTask(request), /overlaps w1/);
+});
+
+test("failed writer prompts and checkpoint path changes release ownership", async t => {
+	const cwd = mkdtempSync(join(tmpdir(), "writer-"));
+	t.after(() => rmSync(cwd, { force: true, recursive: true }));
+	mkdirSync(join(cwd, "other"));
+	const options = { rejectPrompt: "prompt denied", autoCompletePrompt: false };
+	const { workerManager } = createMockWorkerManager(options);
+	const team = new TeamManager({ workerManager });
+	t.after(() => team.dispose());
+	const request = { ...writer, cwd };
+	await assert.rejects(team.delegateTask(request), /prompt denied/);
+	options.rejectPrompt = "";
+	const unsubscribe = team.onBeforePrompt(() => symlinkSync(join(cwd, "other"), join(cwd, "src"), "junction"));
+	await assert.rejects(team.delegateTask(request), /scope changed/i);
+	unsubscribe();
+	await team.delegateTask(request);
+});
 
 async function settleWorker(workerManager: WorkerManager, workerId: string): Promise<void> {
 	const transport = (workerManager as any).workers.get(workerId)?.handle?.transport as MockWorkerTransport | undefined;

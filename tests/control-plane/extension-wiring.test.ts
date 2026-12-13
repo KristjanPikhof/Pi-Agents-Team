@@ -253,9 +253,9 @@ test("extension registers control-plane tools and operator commands", () => {
 	for (const tool of tools) assertStrictFunctionSchema(tool);
 
 	const optionalParameters: Record<string, string[]> = {
-		delegate_task: ["cwd", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId"],
+		delegate_task: ["cwd", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
 		agent_status: ["workerId"],
-		agent_message: ["delivery", "relayId"],
+		agent_message: ["delivery", "relayId", "writeScopeOverride"],
 		ping_agents: ["workerIds", "mode"],
 		wait_for_agents: ["workerIds", "timeoutMs", "wakeOnRelay"],
 	};

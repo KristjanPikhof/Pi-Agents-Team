@@ -1,13 +1,14 @@
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { DEFAULT_TEAM_CONFIG } from "../config.js";
 import { RpcOutcomeUnknownError } from "../runtime/rpc-client.js";
-import { TaskRegistry } from "./task-registry.js";
+import { TaskRegistry, type WriteOwner } from "./task-registry.js";
 import { resolveWorkerMessageDelivery, type WorkerMessageDeliveryResolved } from "../comms/agent-messaging.js";
 import { buildPassivePing } from "../comms/ping.js";
 import { buildWorkerTaskPrompt } from "../prompts/contracts.js";
 import { WorkerManager, type AssistantChunk, type ManagedWorkerRecord, type WorkerActivityEvent, type WorkerConsoleEvent } from "../runtime/worker-manager.js";
-import { applyLaunchPolicy } from "../safety/launch-policy.js";
-import { isPathWithinProjectRoot } from "../safety/path-scope.js";
+import { applyLaunchPolicy, resolvePathScope } from "../safety/launch-policy.js";
+import { isPathWithinProjectRoot, writeRoots } from "../safety/path-scope.js";
 import type { WorkerCharge } from "../runtime/event-normalizer.js";
 import { aggregateWorkerUsage } from "../usage.js";
 import type {
@@ -78,6 +79,7 @@ export interface DelegateTaskRequest {
 	systemPromptPath?: string;
 	extensionMode?: WorkerExtensionMode;
 	reuseWorkerId?: string;
+	writeScopeOverride?: string;
 }
 
 const REUSABLE_STATUSES: ReadonlySet<WorkerStatus> = new Set<WorkerStatus>(["idle", "waiting_followup"]);
@@ -150,7 +152,16 @@ type ActiveRefreshOutcome =
 	| { status: "registry_only"; message: string }
 	| { status: "failed" | "timeout"; message: string };
 
+interface WriteReservation extends WriteOwner {
+	scope: TeamPathScope;
+	cwd: string;
+	approved: Set<string>;
+	generation: string;
+	prompted: boolean;
+}
+
 export class TeamManager {
+	private readonly writers = new Map<string, WriteReservation>();
 	private readonly events = new EventEmitter();
 	private readonly registry: TaskRegistry;
 	private readonly workerManager: WorkerManager;
@@ -180,6 +191,12 @@ export class TeamManager {
 		this.broadcastTimeoutMs = options?.broadcastTimeoutMs ?? 5_000;
 		this.displayCost = options?.displayCost !== false;
 		this.workerManager.onEvent((worker) => {
+			const { workerId, status } = worker.state;
+			const owner = this.writers.get(workerId);
+			// Stats refresh during reuse can still publish the previous idle task.
+			if (owner && (UNREACHABLE_STATUSES.has(status) || (owner.prompted && status === "idle"))) {
+				this.writers.delete(workerId);
+			}
 			this.registry.upsertWorker(worker.state);
 			this.events.emit("state_change", this.snapshot());
 		});
@@ -260,6 +277,67 @@ export class TeamManager {
 		return this.registry.snapshot();
 	}
 
+	private currentWriters(): WriteReservation[] {
+		// Keep the original reservation as well as any newly resolved symlink targets.
+		return Array.from(this.writers.values(), owner => ({
+			...owner, roots: [...new Set([...owner.roots, ...writeRoots(owner.scope, owner.cwd)])],
+		}));
+	}
+
+	private reserveWrite(workerId: string, task: DelegatedTaskInput, action: "launch" | "reuse" | "wake", override?: string): WriteReservation | undefined {
+		if (!task.pathScope?.allowWrite) return undefined;
+		const scope = structuredClone(task.pathScope);
+		const roots = writeRoots(scope, task.cwd);
+		if (this.writers.has(workerId)) throw new Error(`Worker ${workerId} already has a reserved write task.`);
+		const conflicts = this.registry.writeConflicts(roots, this.currentWriters());
+		if (conflicts.length) {
+			// Fresh retries allocate new IDs. Reuse and wake must target the same worker.
+			const target = action === "launch" ? task.profileName : workerId;
+			const key = [action, target, roots, conflicts.map(c => [c.generation, c.roots])];
+			const token = createHash("sha256").update(JSON.stringify(key)).digest("hex");
+			if (override !== token) {
+				const owners = conflicts.map(c => `${c.workerId}/${c.taskId} ${JSON.stringify(c.roots)}`).join(", ");
+				throw new Error(`Write scope overlaps ${owners}. Narrow the scope, defer until settlement, or explicitly override with writeScopeOverride=${token}.`);
+			}
+		}
+		const owner = {
+			workerId, taskId: task.taskId, scope, cwd: task.cwd, roots, generation: randomUUID(), prompted: false,
+			approved: new Set(conflicts.map(c => c.generation)),
+		};
+		this.writers.set(workerId, owner);
+		return owner;
+	}
+
+	private validateWrite(owner: WriteReservation | undefined, task: DelegatedTaskInput): void {
+		if (!owner) return;
+		const profile = this.config.profiles.find(p => p.name === task.profileName);
+		if (!profile || this.writers.get(owner.workerId) !== owner) throw new Error("Write reservation expired.");
+		const scope = resolvePathScope({ profile, cwd: task.cwd, pathScope: task.pathScope }, this.config, profile.tools);
+		if (!orderedArrayEqual(owner.roots, writeRoots(scope, task.cwd))) {
+			throw new Error("Write scope changed before prompting. Re-delegate with the updated roots.");
+		}
+		// Any original overlap was explicitly approved by the later reservation.
+		for (const other of this.registry.writeConflicts(owner.roots, this.currentWriters())) {
+			if (other.workerId !== owner.workerId && !owner.approved.has(other.generation) && !other.approved.has(owner.generation)) {
+				throw new Error(`Write scope changed for ${other.workerId}/${other.taskId}. Narrow or defer and retry.`);
+			}
+		}
+		owner.prompted = true;
+	}
+
+	private releaseWrite(owner: WriteReservation | undefined): void {
+		if (owner && this.writers.get(owner.workerId) === owner) this.writers.delete(owner.workerId);
+	}
+
+	private async promptTask(workerId: string, task: DelegatedTaskInput, owner?: WriteReservation): Promise<void> {
+		try {
+			await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task));
+		} catch (error) {
+			this.releaseWrite(owner);
+			throw error;
+		}
+	}
+
 	async delegateTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {
 		const profile = this.config.profiles.find((item) => item.name === request.profileName);
 		if (!profile) {
@@ -306,6 +384,7 @@ export class TeamManager {
 			createdAt: Date.now(),
 		};
 
+		const owner = this.reserveWrite(workerId, task, "launch", request.writeScopeOverride);
 		this.registry.registerTask(task);
 
 		let worker: ManagedWorkerRecord;
@@ -333,6 +412,7 @@ export class TeamManager {
 				signal,
 			});
 		} catch (error) {
+			this.releaseWrite(owner);
 			this.registry.removeWorker(workerId);
 			this.registry.unregisterTask(taskId);
 			this.events.emit("state_change", this.snapshot());
@@ -344,7 +424,9 @@ export class TeamManager {
 			signal?.throwIfAborted();
 			this.events.emit("before_prompt", this.snapshot());
 			signal?.throwIfAborted();
+			this.validateWrite(owner, task);
 		} catch (error) {
+			this.releaseWrite(owner);
 			try {
 				await this.workerManager.shutdownWorker(workerId);
 			} catch {
@@ -356,7 +438,7 @@ export class TeamManager {
 			this.events.emit("state_change", this.snapshot());
 			throw error;
 		}
-		await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task));
+		await this.promptTask(workerId, task, owner);
 		const liveWorker = this.workerManager.getWorker(workerId);
 		if (liveWorker) {
 			this.registry.upsertWorker(liveWorker.state);
@@ -410,7 +492,7 @@ export class TeamManager {
 		return this.workerManager.onActivityEvent(listener);
 	}
 
-	async messageWorker(workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto", relayId?: string, signal?: AbortSignal): Promise<AgentMessageResult> {
+	async messageWorker(workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto", relayId?: string, signal?: AbortSignal, writeScopeOverride?: string): Promise<AgentMessageResult> {
 		const worker = this.requireWorker(workerId);
 		const previousStatus = worker.status;
 		if (UNREACHABLE_STATUSES.has(worker.status)) {
@@ -436,7 +518,17 @@ export class TeamManager {
 			} else if (nextDelivery === "follow_up") {
 				await this.workerManager.followUpWorker(workerId, message, signal);
 			} else {
-				await this.workerManager.promptWorker(workerId, message, signal);
+				signal?.throwIfAborted();
+				const task = worker.currentTask;
+				const owner = task && this.reserveWrite(workerId, task, "wake", writeScopeOverride);
+				try {
+					if (task) this.validateWrite(owner, task);
+					await this.workerManager.promptWorker(workerId, message, signal);
+				} catch (error) {
+					// A broadcast deadline can expire while Pi is still executing the prompt.
+					if (!owner?.prompted || this.workerManager.getWorker(workerId)?.state.status !== "running") this.releaseWrite(owner);
+					throw error;
+				}
 			}
 			if (relayId !== undefined) {
 				this.registry.upsertWorker(this.workerManager.acknowledgeRelay(workerId, relayId));
@@ -669,14 +761,6 @@ export class TeamManager {
 		}
 
 		signal?.throwIfAborted();
-		await this.workerManager.refreshStats(resolvedId, signal);
-		const refreshedWorker = this.workerManager.getWorker(resolvedId);
-		if (refreshedWorker) {
-			rejectSaturatedReuse(refreshedWorker.state);
-		} else {
-			throw new Error(`Cannot reuse worker ${resolvedId}: runtime record missing after stats refresh. Delegate fresh.`);
-		}
-
 		const taskId = this.nextTaskId();
 		const task: DelegatedTaskInput = {
 			taskId,
@@ -693,14 +777,27 @@ export class TeamManager {
 			createdAt: Date.now(),
 		};
 
-		const preparedWorker = this.workerManager.prepareWorkerReuse(resolvedId, task);
+		const owner = this.reserveWrite(resolvedId, task, "reuse", request.writeScopeOverride);
+		let preparedWorker: ManagedWorkerRecord;
+		try {
+			await this.workerManager.refreshStats(resolvedId, signal);
+			const refreshedWorker = this.workerManager.getWorker(resolvedId);
+			if (!refreshedWorker) throw new Error(`Cannot reuse worker ${resolvedId}: runtime record missing after stats refresh. Delegate fresh.`);
+			rejectSaturatedReuse(refreshedWorker.state);
+			preparedWorker = this.workerManager.prepareWorkerReuse(resolvedId, task);
+		} catch (error) {
+			this.releaseWrite(owner);
+			throw error;
+		}
 		this.registry.registerTask(task);
 		this.registry.upsertWorker(preparedWorker.state);
 		try {
 			signal?.throwIfAborted();
 			this.events.emit("before_prompt", this.snapshot());
 			signal?.throwIfAborted();
+			this.validateWrite(owner, task);
 		} catch (error) {
+			this.releaseWrite(owner);
 			try {
 				await this.workerManager.shutdownWorker(resolvedId);
 			} catch {
@@ -712,7 +809,7 @@ export class TeamManager {
 			this.events.emit("state_change", this.snapshot());
 			throw error;
 		}
-		await this.workerManager.promptWorker(resolvedId, buildWorkerTaskPrompt(task));
+		await this.promptTask(resolvedId, task, owner);
 		const liveWorker = this.workerManager.getWorker(resolvedId);
 		if (liveWorker) {
 			this.registry.upsertWorker(liveWorker.state);
@@ -768,6 +865,7 @@ export class TeamManager {
 
 	async dispose(): Promise<void> {
 		this.activeRefreshes.clear();
+		this.writers.clear();
 		await this.workerManager.dispose();
 	}
 
@@ -782,6 +880,7 @@ export class TeamManager {
 		const removed: WorkerRuntimeState[] = [];
 		for (const worker of terminal) {
 			// The runtime may have published a newer total during disposal.
+			this.writers.delete(worker.workerId);
 			const result = this.registry.removeWorker(worker.workerId);
 			if (result) removed.push(result);
 		}

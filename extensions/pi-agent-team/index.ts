@@ -33,7 +33,12 @@ import { THINKING_LEVELS, type LoadedTeamProjectConfig, type PersistedTeamState,
 const DELEGATE_TASK_MODEL_DESCRIPTION = "Override the worker model (e.g. \"provider/model-id\"). Defaults to the orchestrator's current model.";
 const SCOPED_MODEL_PREVIEW_LIMIT = 8;
 
+const WriteScopeOverride = Type.Optional(Type.String({
+	description: "Only for an explicitly approved overlap: copy the exact writeScopeOverride token from the conflict for this request. Prefer narrowing or deferring.",
+}));
+
 const DelegateTaskSchema = Type.Object({
+	writeScopeOverride: WriteScopeOverride,
 	title: Type.String({ description: "Short title for the delegated task" }),
 	goal: Type.String({ description: "What the worker should accomplish" }),
 	profileName: Type.String({ description: "Worker profile name — see the 'Available worker profiles' block in the system prompt for the live list. Names are user-declared in agents-team.json; don't invent names." }),
@@ -52,6 +57,7 @@ const WorkerLookupSchema = Type.Object({
 }, { additionalProperties: false });
 
 const WorkerMessageSchema = Type.Object({
+	writeScopeOverride: WriteScopeOverride,
 	workerId: Type.String({ description: "Target worker id" }),
 	message: Type.String({ description: "Instruction for the worker" }),
 	relayId: Type.Optional(Type.String({ description: "For a decision reply, copy the exact pending relayId and give your explicit answer in message. An assumption is not approval." })),
@@ -1068,6 +1074,7 @@ export default function (pi: ExtensionAPI): void {
 				projectTrusted,
 				projectTrustRoot: projectTrusted === undefined ? undefined : activeProjectConfig.projectRoot ?? ctx.cwd,
 				reuseWorkerId: params.reuseWorkerId ?? undefined,
+				writeScopeOverride: params.writeScopeOverride ?? undefined,
 			}, signal);
 			teamState = teamManager.snapshot();
 			renderUi(activeContext, teamState, spinnerFrame, activeProjectConfig.config, isTeamActive(activeProjectConfig), teamManager.routingMode, activeProjectConfig.displayCost);
@@ -1149,7 +1156,7 @@ export default function (pi: ExtensionAPI): void {
 			ensureNotReloading();
 			const delivery = params.delivery === "steer" || params.delivery === "follow_up" ? params.delivery : "auto";
 			const workerId = teamManager.resolveWorkerId(params.workerId) ?? params.workerId;
-			const result = await teamManager.messageWorker(workerId, params.message, delivery, params.relayId);
+			const result = await teamManager.messageWorker(workerId, params.message, delivery, params.relayId, undefined, params.writeScopeOverride);
 			return {
 				content: [{ type: "text", text: formatAgentMessageResult(result) }],
 				details: result,

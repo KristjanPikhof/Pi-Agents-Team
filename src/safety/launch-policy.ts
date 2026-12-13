@@ -120,7 +120,7 @@ function resolveSystemPromptPath(request: LaunchPolicyRequest, config: TeamConfi
 	return getWorkerPromptPath(request.profile.name, config);
 }
 
-function resolvePathScope(
+export function resolvePathScope(
 	request: LaunchPolicyRequest,
 	config: TeamConfig,
 	tools: string[],
