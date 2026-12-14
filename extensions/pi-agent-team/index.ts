@@ -1169,7 +1169,7 @@ export default function (pi: ExtensionAPI): void {
 					},
 				};
 			}
-			const compactResult = formatWorkerCompact(result.worker);
+			const compactResult = formatWorkerCompact(result.worker, teamManager.reviewReceipt(workerId));
 			return {
 				content: [{ type: "text", text: compactResult }],
 				details: resultDetails(result),

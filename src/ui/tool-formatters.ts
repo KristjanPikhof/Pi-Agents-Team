@@ -1,4 +1,5 @@
 import { truncateToWidth, visibleWidth as measureVisibleWidth } from "@earendil-works/pi-tui";
+import type { TeamManager } from "../control-plane/team-manager.js";
 import { sanitizeTerminalText } from "./theme.js";
 import type { DelegatedTaskInput, WaitRelay, WorkerRuntimeState, WorkerStatus } from "../types.js";
 import { formatProfileLabel, formatWorkerDisplayId, formatWorkerIdList, formatWorkerLabel, formatWorkerStatusLabel, formatWorkerToolLabel } from "./display-grammar.js";
@@ -90,7 +91,27 @@ export interface WaitForAgentsFormatInput {
 	newRelays?: WaitRelay[];
 }
 
+type Receipt = ReturnType<TeamManager["reviewReceipt"]>;
+
+export function formatReviewReceipt(receipt: Receipt): string[] {
+	if (!receipt) return [];
+	const list = (items: string[]) => items.length ? items.map(item => JSON.stringify(item)).join(", ") : "none";
+	return [
+		`Verification: ${receipt.state} · ${receipt.ids.join(" → ")} · repairs ${receipt.repairs}/1`,
+		`Next: ${receipt.next}`,
+		`Revision (${receipt.implementation ?? "pending"}): ${receipt.revision ?? "unavailable"}`,
+		...(receipt.state === "stale" ? [`Stale evidence: ${receipt.evidenceRevision}`] : []),
+		`Affected files (reported): ${list(receipt.files)}`,
+		`Observed checks: ${list(receipt.observed)}`,
+		`Reported checks: ${list(receipt.reported)}`,
+		`Reviewer ${JSON.stringify(receipt.reviewer)}: ${receipt.verdict ?? "no valid verdict"}${receipt.reason ? ` · ${JSON.stringify(receipt.reason)}` : ""}`,
+		`Blockers: ${list(receipt.blockers)}`,
+		`Cost coverage: ${receipt.cost === undefined ? "hidden" : `workers only · ${receipt.partial ? "partial" : "RPC reported"} · $${receipt.cost.toFixed(4)}`}`,
+	].map(line => sanitizeTerminalText(line).replace(/[\u2028-\u202e\u2066-\u2069]/g, " "));
+}
+
 export interface FormatWorkerDetailOptions {
+	receipt?: Receipt;
 	transcript?: string;
 	compactUsage?: boolean;
 	includeProfileLine?: boolean;
@@ -329,9 +350,10 @@ export function formatAgentResultNotReady(worker: WorkerRuntimeState): string {
 	].join("\n");
 }
 
-export function formatWorkerCompact(worker: WorkerRuntimeState): string {
+export function formatWorkerCompact(worker: WorkerRuntimeState, receipt?: Receipt): string {
 	const lines: string[] = [];
 	appendWorkerCompactHeader(lines, worker);
+	lines.push(...formatReviewReceipt(receipt));
 	appendRelayQuestions(lines, worker);
 	appendWorkerSummary(lines, worker);
 	appendFinalAnswer(lines, worker, { includeResultNotes: true });
@@ -341,6 +363,7 @@ export function formatWorkerCompact(worker: WorkerRuntimeState): string {
 export function formatWorkerDetail(worker: WorkerRuntimeState, options: FormatWorkerDetailOptions = {}): string {
 	const lines: string[] = [];
 	appendWorkerResultHeader(lines, worker);
+	lines.push(...formatReviewReceipt(options.receipt));
 	appendRelayQuestions(lines, worker);
 	if (worker.detached) appendWorkerSummary(lines, worker);
 	appendFinalAnswer(lines, worker);

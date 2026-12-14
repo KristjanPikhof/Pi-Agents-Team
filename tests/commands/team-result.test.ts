@@ -72,6 +72,19 @@ test("/team-result <id> emits the formatted worker detail for a known worker", a
 	assert.doesNotMatch(detailSection, /^Goal:/m);
 });
 
+test("/team-result retry is explicit and refuses ordinary work", async t => {
+	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(new MockWorkerTransport())) });
+	t.after(() => team.dispose());
+	await team.delegateTask({ title: "Read", goal: "Read", profileName: "reviewer", cwd: process.cwd() });
+	const harness = installTeamResultCommand(team);
+	const retry = t.mock.method(team, "retryReview");
+	await harness.run("w1");
+	assert.equal(retry.mock.callCount(), 0);
+	await harness.run("w1 --retry");
+	assert.equal(retry.mock.callCount(), 1);
+	assert.match(harness.notifications[0]!.message, /original implementation/);
+});
+
 test("/team-result with an unknown id notifies and does not emit", async () => {
 	const workerManager = new WorkerManager(() => new MockWorkerHandle(new MockWorkerTransport()));
 	const teamManager = new TeamManager({ workerManager });

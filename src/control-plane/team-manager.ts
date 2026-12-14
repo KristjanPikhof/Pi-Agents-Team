@@ -224,7 +224,10 @@ export class TeamManager {
 				this.releaseWrite(owner);
 			}
 			this.registry.upsertWorker(worker.state);
-			if (UNREACHABLE_STATUSES.has(status) && worker.state.currentTask?.reviewStep) this.stopReview(workerId);
+			if (UNREACHABLE_STATUSES.has(status) && worker.state.currentTask?.reviewStep) {
+				const flow = this.reviewFor(workerId);
+				if (status !== "error" || !flow?.allowReviewerFailure(workerId)) flow?.stop(workerId);
+			}
 			this.events.emit("state_change", this.snapshot());
 		});
 	}
@@ -405,8 +408,22 @@ export class TeamManager {
 		for (const flow of this.reviews.values()) flow.stop();
 	}
 
+	private reviewFor(id: string) {
+		for (const flow of this.reviews.values()) if (flow.ids.has(id)) return flow;
+	}
+
 	private stopReview(id: string) {
-		for (const flow of this.reviews.values()) if (flow.ids.has(id)) flow.stop(id);
+		this.reviewFor(id)?.stop(id);
+	}
+
+	reviewReceipt(id: string) {
+		if (this.registry.getWorker(id)?.currentTask?.reviewStep) return this.reviewFor(id)?.receipt();
+	}
+
+	retryReview(id: string) {
+		const flow = this.reviews.get(id);
+		if (!flow) throw new Error("Select the original implementation worker to retry review.");
+		void flow.retry().then(() => this.events.emit("state_change", this.snapshot()));
 	}
 
 	async delegateTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {
@@ -522,7 +539,7 @@ export class TeamManager {
 		}
 		this.events.emit("state_change", this.snapshot());
 		const result = { worker: liveWorker?.state ?? worker.state, task };
-		if (flow) void flow.run(structuredClone(result)).catch(() => flow.stop());
+		if (flow) void flow.run(structuredClone(result)).then(() => this.events.emit("state_change", this.snapshot()));
 		return result;
 	}
 

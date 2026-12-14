@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { DEFAULT_TEAM_CONFIG } from "../../src/config.js";
+import { CompactPersistenceJournal } from "../../src/control-plane/persistence.js";
+import { formatWorkerCompact, formatWorkerDetail } from "../../src/ui/tool-formatters.js";
 import { TeamManager } from "../../src/control-plane/team-manager.js";
 import { WorkerManager } from "../../src/runtime/worker-manager.js";
 import { MockWorkerHandle, MockWorkerTransport, waitForMicrotasks } from "../runtime/test-helpers.js";
@@ -77,6 +79,9 @@ test("one authorized repair, new content and one fresh recheck; repeated blocker
 	await waitForMicrotasks();
 	await assert.rejects(team.messageWorker("w3", "again"), /cannot be repeated/);
 	assert.equal(transports.length, 4);
+	assert.equal(team.reviewReceipt("w1")?.state, "blocked");
+	assert.deepEqual(team.reviewReceipt("w4")?.blockers, ["missing case"]);
+	assert.throws(() => team.retryReview("w1"), /eligible/);
 });
 
 test("approval, incomplete or stale verdicts, prose and replayed tags never start repairs", async t => {
@@ -92,6 +97,7 @@ test("approval, incomplete or stale verdicts, prose and replayed tags never star
 			: variant === "wrong" ? verdict(index, "block", "old") : variant === "prose" ? `verification: ${block}`
 			: variant === "duplicate" ? `old</final_answer><final_answer>${block}` : block);
 		assert.equal(transports.length, start + 2, variant);
+		assert.equal(team.reviewReceipt(`w${start + 1}`)?.state, variant === "happy" ? "accepted" : variant === "stale" ? "stale" : "incomplete", variant);
 	}
 });
 
@@ -108,6 +114,50 @@ test("solo switch, cancellation, disposal and a late parent failure stop review 
 		if (team.getWorkerStatus("w2")?.status === "running") await settle(1, verdict(1, "block"));
 		assert.equal(transports.length, 2, action);
 	}
+});
+
+test("retry only the failed recheck once, retaining successful work and the repair cap", async t => {
+	const { team, request, transports, settle, file, verdict } = fixture(t);
+	await team.delegateTask(request);
+	await settle(0, ready);
+	await settle(1, verdict(1, "block"));
+	writeFileSync(file, "updated");
+	await settle(2, ready);
+	await settle(3, "verification: approve");
+	assert.match(team.reviewReceipt("w1")!.next, /--retry/);
+	team.retryReview("w1");
+	assert.throws(() => team.retryReview("w1"), /eligible/);
+	await waitForMicrotasks();
+	await settle(4, verdict(4, "block"));
+	assert.equal(transports.length, 5);
+	assert.equal(team.reviewReceipt("w1")?.repairs, 1);
+	assert.equal(team.reviewReceipt("w1")?.state, "blocked");
+	assert.throws(() => team.retryReview("w1"), /eligible/);
+});
+
+test("receipts distinguish observations, revalidate handoff, preserve final text and stay out of compact state", async t => {
+	let checks = 0;
+	const { team, request, settle, file, verdict, transports } = fixture(t, async () => {
+		checks++;
+		return [process.execPath, "-e", "process.exit(0)"];
+	});
+	await team.delegateTask({ ...request, requiredChecks: ["unit"] });
+	await settle(0, ready);
+	for (let i = 0; i < 100 && transports.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 20));
+	await settle(1, verdict(1));
+	const receipt = team.reviewReceipt("w1")!;
+	assert.equal(checks, 1);
+	assert.equal(receipt.state, "accepted");
+	const worker = team.getWorkerStatus("w1")!;
+	for (const text of [formatWorkerCompact(worker, receipt), formatWorkerDetail(worker, { receipt })]) {
+		assert.match(text, /Verification: accepted[\s\S]*Observed checks: "unit: pass"[\s\S]*Reported checks: "lint reported"[\s\S]*Cost coverage:/);
+		assert.ok(text.endsWith(ready));
+	}
+	const records = new CompactPersistenceJournal().prepare(team.snapshot(), team.config);
+	assert.doesNotMatch(JSON.stringify(records), /private detail|review-v1|lint reported|checked a|migration/);
+	writeFileSync(file, "later edit");
+	assert.equal(team.reviewReceipt("w2")?.state, "stale");
+	assert.throws(() => team.retryReview("w1"), /eligible/);
 });
 
 test("missing, same or write-enabled reviewer fails before launch; ordinary work stays single-step", async t => {
