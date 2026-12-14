@@ -7,7 +7,8 @@ import { fingerprintRevision, launchWorkspace } from "./revision.js";
 export class ReviewScope {
 	private readonly roots: { lexical: string; physical: string }[];
 	private readonly workspace: string;
-	private readonly baseline: Map<string, string>;
+	private baseline: Map<string, string>;
+	private touched = new Set<string>();
 
 	constructor(task: DelegatedTaskInput) {
 		const workspace = launchWorkspace(task.cwd);
@@ -31,14 +32,20 @@ export class ReviewScope {
 		return files;
 	}
 
-	coversChanges(task: DelegatedTaskInput, revision: string, reported: string[]) {
+	recordChanges(task: DelegatedTaskInput, revision: string, reported: string[]) {
 		const current = this.snapshot(task, revision);
-		const changed = new Set([...this.baseline.keys(), ...current.keys()].filter(path => this.baseline.get(path) !== current.get(path)));
-		if (!changed.size || changed.size !== reported.length) return false;
+		const delta = [...new Set([...this.baseline.keys(), ...current.keys()])].filter(path => this.baseline.get(path) !== current.get(path));
+		// A repair must change scoped bytes relative to the blocked revision. Even
+		// reverted paths remain part of the cumulative independent review.
+		const touched = new Set([...this.touched, ...delta]);
+		if (!delta.length || touched.size !== reported.length) return false;
+		const remaining = new Set(touched);
 		for (const file of reported) {
 			const root = this.roots.find(({ lexical }) => isPathWithinScope(file, { ...task.pathScope!, roots: [lexical] }, task.cwd));
-			if (!root || !changed.delete(resolve(root.physical, relative(root.lexical, resolve(task.cwd, file))))) return false;
+			if (!root || !remaining.delete(resolve(root.physical, relative(root.lexical, resolve(task.cwd, file))))) return false;
 		}
-		return !changed.size;
+		this.baseline = current;
+		this.touched = touched;
+		return true;
 	}
 }

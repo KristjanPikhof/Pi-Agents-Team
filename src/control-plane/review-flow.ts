@@ -1,7 +1,6 @@
 import { buildWorkerSummaryFromText } from "../comms/summary.js";
 import { fingerprintRevision } from "./revision.js";
 import { ReviewScope } from "./review-scope.js";
-import { isPathWithinScope } from "../safety/path-scope.js";
 import { resolvePathScope } from "../safety/launch-policy.js";
 import type { DelegatedTaskInput } from "../types.js";
 import type { ApproveCheck } from "./local-check.js";
@@ -42,7 +41,6 @@ export class ReviewFlow {
 	private pending = true;
 	private retryUsed = false;
 	private retryRequest?: DelegateTaskRequest;
-	private originalTask?: DelegatedTaskInput;
 	private priorBlockers: string[] = [];
 	private activeChild?: string;
 	private implementation?: VerificationEvidence;
@@ -127,7 +125,6 @@ export class ReviewFlow {
 	}
 
 	run(initial: AgentResult) {
-		this.originalTask = initial.task;
 		return this.execute(() => this.round(initial));
 	}
 
@@ -143,7 +140,7 @@ export class ReviewFlow {
 	}
 
 	private async repairIfBlocked() {
-		if (this.result?.decision !== "block" || this.repairs || !this.originalTask) return;
+		if (this.result?.decision !== "block" || this.repairs) return;
 		this.priorBlockers = this.result.blockers;
 		const original = this.implementation!;
 		const guard = () => {
@@ -162,34 +159,26 @@ export class ReviewFlow {
 		this.result = undefined;
 		this.review = undefined;
 		this.implementation = undefined;
-		await this.round(repair, { task: this.originalTask, original });
+		await this.round(repair);
 	}
 
-	private async round(initial: AgentResult, prior?: { task: DelegatedTaskInput; original: VerificationEvidence }) {
+	private async round(initial: AgentResult) {
 		const worker = await this.settled(initial);
 		const task = worker?.currentTask;
 		const answer = worker?.finalAnswer;
 		if (!worker || !task?.pathScope || !answer || answer.match(/^\s*implementation:.*$/gim)?.join().trim() !== "implementation: ready") return;
-		const scope = task.pathScope;
 		const listedRisks = buildWorkerSummaryFromText(answer, worker).risks;
 		const risks = listedRisks.length ? listedRisks : answer.match(/^risks:[ \t]*(.+)$/mi)?.slice(1);
 		if (!risks?.length || risks.some(risk => !risk.trim()) || answer.match(/^(?:changed_files|files_changed):/gim)?.length !== 1
 			|| answer.match(/^verification:/gim)?.length !== 1 || answer.match(/^risks:/gim)?.length !== 1) return;
-		if (prior) {
-			const updated = fingerprintRevision(prior.task);
-			if (!updated || updated === prior.original.fingerprint) return;
-		}
 		const { signal } = this.controller;
 		const approve: ApproveCheck | undefined = this.approve && (async request => {
 			this.scope.assertPinned();
 			return this.approve!(request);
 		});
 		const evidence = await this.team.verifyWorker(worker.workerId, task.taskId, approve, signal, entry => {
-			this.scope.assertPinned();
 			const { changedFiles, verification } = entry.reported;
-			if (!changedFiles.length || !verification.length || changedFiles.some(file => !isPathWithinScope(file, scope, task.cwd))) return false;
-			return prior ? prior.original.reported.changedFiles.every(file => changedFiles.includes(file))
-				: this.scope.coversChanges(task, entry.fingerprint, changedFiles);
+			return verification.length > 0 && this.scope.recordChanges(task, entry.fingerprint, changedFiles);
 		});
 		if (!evidence) return;
 		this.implementation = evidence;

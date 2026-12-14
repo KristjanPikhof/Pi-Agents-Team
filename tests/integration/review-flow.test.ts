@@ -128,6 +128,35 @@ test("one authorized repair, new content and one fresh recheck; repeated blocker
 	assert.throws(() => team.retryReview("w1"), /eligible/);
 });
 
+test("only a real repair delta under the pinned roots with complete cumulative coverage earns a recheck", async t => {
+	for (const variant of ["unrelated", "retarget", "omit-new", "omit-original", "complete"]) {
+		const { team, request, transports, settle, prompt, file } = fixture(t);
+		const src = join(request.cwd, "src");
+		const other = join(request.cwd, "other");
+		const alias = join(request.cwd, "alias");
+		mkdirSync(src); mkdirSync(other);
+		symlinkSync(src, alias, "junction");
+		await team.delegateTask({ ...request, pathScope: { ...request.pathScope, roots: ["alias"] } });
+		writeFileSync(join(src, "a"), "implementation");
+		await settle(0, ready.replace("- a", "- alias/a"));
+		const revision = (index: number) => prompt(index).match(/[a-f0-9]{64}/)?.[0];
+		await settle(1, JSON.stringify(["review-v1", revision(1), "block", ["alias/a"], "incomplete", ["fix edge"]]));
+		assert.equal(transports.length, 3);
+		if (variant === "unrelated") writeFileSync(file, "unrelated tracked edit");
+		else if (variant === "retarget") {
+			rmSync(alias); symlinkSync(other, alias, "junction");
+			writeFileSync(join(alias, "a"), "sibling edit");
+		} else writeFileSync(join(src, "b"), "edge case");
+		const paths = variant === "complete" ? "- alias/a\n- alias/b" : variant === "omit-original" ? "- alias/b" : "- alias/a";
+		await settle(2, ready.replace("- a", paths));
+		assert.equal(transports.length, variant === "complete" ? 4 : 3, variant);
+		if (variant === "complete") {
+			await settle(3, JSON.stringify(["review-v1", revision(3), "approve", ["alias/a", "alias/b"], "verified", []]));
+			assert.equal(team.reviewReceipt("w1")?.state, "accepted");
+		} else assert.notEqual(team.reviewReceipt("w1")?.state, "accepted");
+	}
+});
+
 test("approval, incomplete or stale verdicts, prose and replayed tags never start repairs", async t => {
 	const { team, request, settle, transports, verdict, file } = fixture(t);
 	for (const variant of ["happy", "incomplete", "wrong", "prose", "duplicate", "stale"]) {
