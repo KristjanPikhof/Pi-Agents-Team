@@ -76,7 +76,7 @@ Package entrypoint (dist/extensions/index.js for npm; extensions/index.ts for lo
 
 `TeamManager` matches the confirmation to a fresh plan preview, maps normalized request and profile roots into one linked checkout, and reruns launch policy there. The scheduler has one cwd for the entire graph, including review children. Thus no credential crosses workspaces. Before prompts, recheck ownership and physical scope. RPC uses `--no-approve`; a local check still requires separate operator confirmation for that owned cwd.
 
-Pruning removes workers, not ownership handles. Restore and disposal forget handles without touching Git. `/team worktrees` uses live metadata only and rechecks session trust, plan activity, worker retention, directory identity, Git backlink, cleanliness and commit reachability before a non-forced Git removal. Inspection never grants ownership.
+Pruning removes workers, not ownership handles. Restore and disposal forget handles without touching Git. `/team worktrees` uses live metadata only and rechecks session trust, plan activity, worker retention, directory identity, Git backlink, cleanliness and commit reachability before a non-forced Git removal. Exclusion uses lexical or physical containment, including descendants and scope aliases. Pending tasks, retained workers, launch snapshots and original plus current write reservations block overlapping creation or removal. Index checks reject gitlinks and hidden entries even when porcelain status is empty. Inspection never grants ownership.
 
 ## Delegation flow
 

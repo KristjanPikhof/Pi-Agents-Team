@@ -126,6 +126,14 @@ export function isPathScopeNarrowerOrEqual(
 	);
 }
 
+// For exclusion (not authorization), either lexical or physical containment is
+// sufficient. Include read scopes and ancestors that grant access to the tree.
+export function touchesWorktree(tree: string, cwd: string, scope?: TeamPathScope): boolean {
+	const path = resolve(cwd);
+	if (isAbsolutePathWithinRoot(path, tree) || isAbsolutePathWithinRoot(physicalPath(path), tree)) return true;
+	return !!scope && writeRootsOverlap([tree], writeRoots({ ...scope, allowWrite: true }, path));
+}
+
 export function mapWorktreeScope(scope: TeamPathScope | undefined, source: string, cwd: string): TeamPathScope | undefined {
 	if (!scope) return;
 	const roots = scope.roots.map(root => {

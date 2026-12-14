@@ -84,6 +84,22 @@ test("confirmed isolated checkout owns a fresh linked directory pinned to the pr
 	assert.equal(git(cwd, "status", "--porcelain"), "");
 });
 
+test("cleanup refuses an integrated gitlink added after launch with unsaved submodule content", t => {
+	const { cwd, context, git } = fixture(t);
+	const tree = previewWorktree(context).create(context, true);
+	t.after(() => rmSync(dirname(tree.cwd), { recursive: true, force: true }));
+	writeFileSync(join(cwd, ".gitmodules"), '[submodule "deps"]\n\tpath = deps\n\turl = ./deps\n');
+	git(cwd, "add", ".gitmodules");
+	git(cwd, "update-index", "--add", "--cacheinfo", `160000,${tree.base},deps`);
+	git(cwd, "commit", "-qm", "add gitlink");
+	git(tree.cwd, "checkout", "-q", "--detach", git(cwd, "rev-parse", "HEAD"));
+	const unsaved = join(tree.cwd, "deps", "unsaved.txt");
+	writeFileSync(unsaved, "preserve me");
+	assert.equal(git(tree.cwd, "status", "--porcelain", "--ignored", "--ignore-submodules=none"), "");
+	assert.throws(() => tree.remove(true), /gitlink/);
+	assert.equal(readFileSync(unsaved, "utf8"), "preserve me");
+});
+
 test("cleanup preserves ignored files, hidden modifications and a replaced checkout", t => {
 	const { cwd, context, git } = fixture(t);
 	const tree = previewWorktree(context).create(context, true);
@@ -96,6 +112,9 @@ test("cleanup preserves ignored files, hidden modifications and a replaced check
 	assert.throws(() => tree.remove(true), /ignored/);
 	assert.equal(readFileSync(ignored, "utf8"), "keep");
 	rmSync(ignored);
+	git(tree.cwd, "update-index", "--skip-worktree", "a");
+	assert.throws(() => tree.remove(true), /hidden/);
+	git(tree.cwd, "update-index", "--no-skip-worktree", "a");
 	git(tree.cwd, "update-index", "--assume-unchanged", "a");
 	writeFileSync(join(tree.cwd, "a"), "hidden");
 	assert.throws(() => tree.remove(true), /hidden/);

@@ -58,8 +58,8 @@ function requireIntegrated(cwd: string, source: string, base: string, admin: str
 	if (git(cwd, "rev-list", "--count", base, "HEAD", ...history, "--not", target, "--") !== "0") {
 		throw new Error("Unintegrated worktree commits. Integrate and verify manually first.");
 	}
-	if (git(cwd, "ls-files", "-v", "-z").split("\0").some(row => row && !row.startsWith("H "))
-		|| git(cwd, "status", "--porcelain=v1", "--ignored", "--untracked-files=all", "--ignore-submodules=none")) {
+	requireVisibleIndex(cwd);
+	if (git(cwd, "status", "--porcelain=v1", "--ignored", "--untracked-files=all", "--ignore-submodules=none")) {
 		throw new Error("Worktree is dirty or has ignored or hidden files. Preserve and inspect them manually.");
 	}
 }

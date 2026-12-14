@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -132,6 +132,70 @@ test("Inspect and /team worktrees expose the live base; active and unconfirmed c
 	assert.deepEqual(team.listWorktrees(), []);
 	assert.equal(git(context.cwd, "rev-parse", "HEAD"), tree.base);
 	assert.equal(git(context.cwd, "status", "--porcelain"), "");
+});
+
+test("a pending writer targeting the preview destination blocks worktree creation", async t => {
+	const { team, context, plan } = setup(t);
+	delete team.config.profiles.find(profile => profile.name === "fixer")!.pathScope;
+	const draft = team.previewIsolation(plan, context);
+	t.after(() => rmSync(dirname(draft.cwd), { recursive: true, force: true }));
+	const writer = team.delegateTask({ title: "Pending", goal: "Edit", profileName: "fixer", cwd: context.cwd,
+		pathScope: { roots: [join(draft.cwd, "future")], allowWrite: true, allowReadOutsideRoots: false } });
+	assert.equal(team.listWriteOwners().length, 1);
+	assert.throws(() => team.startPlan(plan, context, undefined, draft.cwd), /overlapping/);
+	assert.equal(existsSync(draft.cwd), false);
+	await writer;
+});
+
+test("owned checkout rejects standalone, nested, aliased and scoped access outside the confirmed plan", async t => {
+	const { team, tree, context, plan, transports } = await isolated(t);
+	await team.cancelWorker("w1");
+	await team.pruneTerminalWorkers();
+	const nested = join(tree.cwd, "nested");
+	mkdirSync(nested);
+	const alias = join(context.cwd, "alias");
+	symlinkSync(tree.cwd, alias, "junction");
+	const read = plan.steps[1]!.brief;
+	for (const cwd of [`${tree.cwd}/`, nested, alias, join(alias, "nested")]) {
+		await assert.rejects(team.delegateTask({ ...read, cwd }), /reserved/);
+		assert.throws(() => team.startPlan({ parallelism: 1, steps: [{ id: "read", needs: [], brief: read }] }, { cwd }), /reserved/);
+	}
+	await assert.rejects(team.delegateTask({ ...read, cwd: context.cwd, pathScope: {
+		roots: [join(alias, "a")], allowWrite: false, allowReadOutsideRoots: false,
+	} }), /reserved/);
+	assert.equal(transports.length, 1);
+});
+
+test("cleanup checks running worker directories including descendants and aliases", async t => {
+	const { team, runtime, tree, context, plan } = await isolated(t);
+	await team.cancelWorker("w1");
+	await team.pruneTerminalWorkers();
+	const alias = join(context.cwd, "alias");
+	symlinkSync(tree.cwd, alias, "junction");
+	mkdirSync(join(tree.cwd, "nested"));
+	const read = plan.steps[1]!.brief;
+	for (const cwd of [`${tree.cwd}/`, join(tree.cwd, "nested"), join(alias, "nested")]) {
+		const task = { ...read, cwd, taskId: "external", requestedBy: "orchestrator" as const, contextHints: [], createdAt: Date.now() };
+		await runtime.launchWorker({ workerId: "other", profileName: "reviewer", task, cwd, tools: ["read"], extensionMode: "worker-minimal" });
+		await runtime.promptWorker("other", "read");
+		assert.throws(() => team.removeWorktree(tree.cwd, context, true), /prune/);
+		assert.ok(existsSync(tree.cwd));
+		await runtime.removeWorker("other");
+	}
+});
+
+test("cleanup rechecks physical scope after a live worker's alias moves", async t => {
+	const { team, tree, context, plan } = await isolated(t);
+	await team.cancelWorker("w1");
+	await team.pruneTerminalWorkers();
+	const read = plan.steps[1]!.brief;
+	const link = join(context.cwd, "scope");
+	symlinkSync(context.cwd, link, "junction");
+	await team.delegateTask({ ...read, cwd: context.cwd, pathScope: { roots: [link], allowWrite: false, allowReadOutsideRoots: false } });
+	rmSync(link);
+	symlinkSync(tree.cwd, link, "junction");
+	assert.throws(() => team.removeWorktree(tree.cwd, context, true), /prune/);
+	assert.ok(existsSync(tree.cwd));
 });
 
 test("dirty and unintegrated work survives cancellation, prune, restore and shutdown without adoption", async t => {

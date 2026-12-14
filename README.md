@@ -83,7 +83,7 @@ Set `"workerBudgetUsd": 2.5` in `agents-team.json` for a one-time advisory warni
 
 For isolated review, open `/team` → `l`, preview a one-step or multi-step plan, press `i`, then confirm with uppercase `I`. All steps share the detached checkout, not the original. Prerequisites: a trusted, clean Git repository root with a committed HEAD and no gitlinks or hidden index flags, permission for paths outside the project, and explicit confirmation. See [worktree safeguards](docs/operations.md#worktree-safeguards).
 
-Inspect shows location and base. Use `/team worktrees` for explicit cleanup after manual integration, verification and pruning. Cancellation, reload and prune never remove a checkout. After reload use `git worktree list --porcelain` to rediscover it; ownership is not restored.
+Inspect shows location and base. Use `/team worktrees` for explicit cleanup after manual integration, verification and pruning. Cleanup refuses gitlinks, active or retained workers and overlapping scopes, including aliases. Cancellation, reload and prune never remove a checkout. After reload use `git worktree list --porcelain` to rediscover it; ownership is not restored.
 
 ## Session persistence and recovery
 
