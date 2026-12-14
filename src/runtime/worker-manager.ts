@@ -1013,8 +1013,30 @@ export class WorkerManager {
 	}
 
 	async verifyReuseModel(workerId: string, signal?: AbortSignal) {
-		const expected = this.requireWorker(workerId).launchSnapshot.model;
-		verifySelectedModel(await this.refreshState(workerId, signal), expected);
+		const record = this.requireMessageableWorker(workerId);
+		const { promptGeneration, launchSnapshot } = record;
+		const taskId = record.state.currentTask?.taskId;
+		const deadline = new AbortController();
+		const timer = setTimeout(() => deadline.abort(), this.statsTimeoutMs);
+		let state: RpcSessionState;
+		try {
+			// A preflight is not a status refresh: don't publish a stale idle observation.
+			state = await record.client.getState(signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal);
+		} catch {
+			// Even when a broadcast deadline expired, delivery has definitely not started.
+			throw new Error("Could not verify the worker model. No prompt was sent.");
+		} finally {
+			clearTimeout(timer);
+		}
+		verifySelectedModel(state, launchSnapshot.model);
+		// Recheck synchronously at the point of use, after other pending reads or wakes.
+		return () => {
+			if (signal?.aborted || state.isStreaming !== false || this.workers.get(workerId) !== record
+				|| record.closing || record.awaitingSettlement || !REUSABLE_STATUSES.has(record.state.status)
+				|| record.promptGeneration !== promptGeneration || record.state.currentTask?.taskId !== taskId) {
+				throw new Error("Worker changed during model verification. No prompt was sent.");
+			}
+		};
 	}
 
 	async refreshState(workerId: string, signal?: AbortSignal): Promise<RpcSessionState> {

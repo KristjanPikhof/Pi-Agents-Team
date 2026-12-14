@@ -785,7 +785,6 @@ export class TeamManager {
 			if (worker.currentTask.reviewStep === "implementation" && !this.reviews.has(workerId)) {
 				throw new Error("A repair cannot be repeated. Delegate a new task for further changes.");
 			}
-			this.stopReview(workerId);
 		}
 
 		if (relayId !== undefined) this.pendingReplies.add(relayId);
@@ -799,7 +798,12 @@ export class TeamManager {
 				const task = worker.currentTask;
 				const owner = task && this.reserveWrite(workerId, task, "wake", writeScopeOverride);
 				try {
+					if (this.config.modelRouting?.enabled) {
+						const assertCurrent = await this.workerManager.verifyReuseModel(workerId, signal);
+						assertCurrent();
+					}
 					if (task) this.validateWrite(owner, task);
+					if (task?.reviewStep) this.stopReview(workerId);
 					this.costs.markShared(workerId);
 					await this.workerManager.promptWorker(workerId, message, signal);
 				} catch (error) {
@@ -1048,8 +1052,9 @@ export class TeamManager {
 		const owner = this.reserveWrite(resolvedId, task, "reuse", request.writeScopeOverride);
 		let preparedWorker: ManagedWorkerRecord;
 		try {
-			if (this.config.modelRouting?.enabled) await this.workerManager.verifyReuseModel(resolvedId, signal);
+			const assertCurrent = this.config.modelRouting?.enabled ? await this.workerManager.verifyReuseModel(resolvedId, signal) : undefined;
 			await this.workerManager.refreshStats(resolvedId, signal);
+			assertCurrent?.();
 			this.validateLiveModel(request);
 			const refreshedWorker = this.workerManager.getWorker(resolvedId);
 			if (!refreshedWorker) throw new Error(`Cannot reuse worker ${resolvedId}: runtime record missing after stats refresh. Delegate fresh.`);

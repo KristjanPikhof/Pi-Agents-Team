@@ -233,6 +233,8 @@ Result:
 done
 ```
 
+With model routing enabled, direct and broadcast wakes first check the worker's current provider and model against its original launch selection. A mismatch or failed check sends no prompt and produces a failed broadcast receipt. Delegate fresh if a different model is intended. Messages steering or queuing an active run do not start a new prompt.
+
 An idle or waiting worker starts a new result on wake, even within the same task. Earlier answers remain in retained history, not in the current result. Queued continuations before settlement stay in the same run.
 
 If no `<final_answer>` block was extracted, the result says so:

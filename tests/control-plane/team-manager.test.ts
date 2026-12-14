@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createDefaultTeamState, DEFAULT_TEAM_CONFIG } from "../../src/config";
 import { TeamManager } from "../../src/control-plane/team-manager";
+import { TaskRegistry } from "../../src/control-plane/task-registry";
 import { WorkerManager } from "../../src/runtime/worker-manager";
 import type { WorkerProcessOptions } from "../../src/runtime/worker-process";
 import { resolveProfile } from "../../src/profiles/loader";
@@ -774,6 +775,46 @@ test("messageWorker returns the resolved delivery mode for each call", async () 
 		"prompt",
 		"explicit follow_up targeting an idle worker should still upgrade to prompt so the session wakes",
 	);
+});
+
+test("routed wakes verify the pinned worker before direct and broadcast prompts without blocking running steer", async t => {
+	const model = { provider: "custom", id: "chat" };
+	const hung: string[] = [];
+	const transports = [new MockWorkerTransport({ hangCommands: hung }), new MockWorkerTransport({ autoCompletePrompt: false })];
+	let index = 0;
+	const workerManager = new WorkerManager(() => {
+		const transport = transports[index++]!;
+		transport.setState({ model });
+		return new MockWorkerHandle(transport);
+	}, undefined, { statsTimeoutMs: 100 });
+	const registry = new TaskRegistry();
+	const team = new TeamManager({ workerManager, registry, broadcastTimeoutMs: 30,
+		config: { ...DEFAULT_TEAM_CONFIG, modelRouting: { enabled: true, rules: { inspect: "custom/chat" } } } });
+	t.after(() => team.dispose());
+	const brief = { title: "inspect", goal: "inspect", profileName: "reviewer", cwd: process.cwd(), taskClass: "inspect" };
+	await team.delegateTask(brief);
+	await team.delegateTask(brief);
+	await settleTransport(transports[0]);
+	const idle = transports[0]!;
+	const running = transports[1]!;
+	for (const transport of transports) transport.setState({ model: { ...model, provider: "other" } });
+	const previous = team.getWorkerStatus("w1")?.finalAnswer;
+	await assert.rejects(team.messageWorker("w1", "direct", "follow_up"), /model/i);
+	assert.deepEqual((await team.messageAllWorkers("broadcast")).map(r => r.outcome), ["failed", "delivered"]);
+	assert.equal(running.commands.filter(c => c.type === "steer").length, 1);
+	registry.upsertWorker({ ...team.getWorkerStatus("w1")!, status: "waiting_followup" });
+	idle.setState({ model: null });
+	await assert.rejects(team.messageWorker("w1", "unresolved"), /model/i);
+	hung.push("get_state");
+	await assert.rejects(team.messageWorker("w1", "direct timeout"), /no prompt was sent/i);
+	assert.deepEqual((await team.messageAllWorkers("timeout")).map(r => r.outcome), ["failed", "delivered"]);
+	assert.equal(team.getWorkerStatus("w1")?.finalAnswer, previous);
+	assert.equal(idle.commands.filter(c => c.type === "prompt").length, 1);
+	hung.length = 0;
+	idle.setState({ model });
+	const wakes = await Promise.allSettled([team.messageWorker("w1", "first"), team.messageWorker("w1", "second")]);
+	assert.equal(wakes.filter(result => result.status === "fulfilled").length, 1);
+	assert.equal(idle.commands.filter(c => c.type === "prompt").length, 2);
 });
 
 test("messageAllWorkers broadcasts to every deliverable worker", async () => {
