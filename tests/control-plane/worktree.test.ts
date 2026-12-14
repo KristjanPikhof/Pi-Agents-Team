@@ -22,6 +22,33 @@ test("isolated checkout needs trusted Git root, policy, clean source and current
 	assert.equal(existsSync(dirname(draft.cwd)), false);
 });
 
+test("preview and confirmation reject hidden index flags even when status reports clean", t => {
+	for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+		const { cwd, context, git } = fixture(t);
+		const draft = previewWorktree(context);
+		git(cwd, "update-index", flag, "a");
+		writeFileSync(join(cwd, "a"), "not in HEAD");
+		assert.equal(git(cwd, "status", "--porcelain"), "");
+		assert.throws(() => previewWorktree(context), /hidden/);
+		assert.throws(() => draft.create(context, true), /hidden/);
+		assert.equal(existsSync(dirname(draft.cwd)), false);
+		assert.equal(readFileSync(join(cwd, "a"), "utf8"), "not in HEAD");
+	}
+});
+
+test("preflight rejects uninitialized gitlinks before allocating a checkout", t => {
+	const { cwd, context, git } = fixture(t);
+	const draft = previewWorktree(context);
+	git(cwd, "update-index", "--add", "--cacheinfo", `160000,${draft.base},deps`);
+	git(cwd, "commit", "-qm", "gitlink");
+	mkdirSync(join(cwd, "deps"));
+	writeFileSync(join(cwd, "deps", "unsaved.txt"), "preserve");
+	assert.equal(git(cwd, "status", "--porcelain"), "");
+	assert.throws(() => previewWorktree(context), /gitlink/);
+	assert.throws(() => draft.create(context, true), /gitlink/);
+	assert.equal(existsSync(dirname(draft.cwd)), false);
+});
+
 test("destination collisions and symlink substitutions preserve existing contents", t => {
 	const { cwd, context } = fixture(t);
 	for (const link of [false, true]) {

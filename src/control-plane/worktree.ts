@@ -34,7 +34,17 @@ function repository(cwd: string) {
 	return { common, admin, identity: [directory(cwd), directory(common), directory(admin)].join("/") };
 }
 
+// Porcelain can be empty for modified assume-unchanged/skip-worktree entries
+// and for untracked content below an uninitialized gitlink (also tagged H).
+function requireVisibleIndex(cwd: string) {
+	const entries = git(cwd, "ls-files", "-v", "--stage", "-z").split("\0");
+	if (entries.some(row => row && !/^H (?:100644|100755|120000) [0-9a-f]+ 0\t/.test(row))) {
+		throw new Error("Isolation refuses gitlinks, hidden index flags and unresolved entries.");
+	}
+}
+
 function clean(cwd: string) {
+	requireVisibleIndex(cwd);
 	if (git(cwd, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")) throw new Error("Isolation requires a clean repository including untracked files.");
 }
 
