@@ -134,6 +134,22 @@ export class WorkflowRun {
 			&& this.team.isPlanPromptCurrent(worker.workerId);
 	}
 
+	private beginCancellation(slot: Slot) {
+		slot.cancelled = true;
+		return () => {
+			slot.failure = "cancelled";
+			this.schedule();
+		};
+	}
+
+	/** Direct worker cancellation must hold the same slot as cancellation from the plan panel. */
+	holdWorkerCancellation(workerId: string, reviewIds?: ReadonlySet<string>) {
+		for (const slot of this.slots.values()) {
+			if (!slot.owner || slot.cancelled || !this.active(slot)) continue;
+			if (slot.owner === workerId || reviewIds?.has(slot.owner)) return this.beginCancellation(slot);
+		}
+	}
+
 	async act(id: string, action: "cancel" | "retry") {
 		const slot = this.slots.get(id);
 		const accepted = this.accepted();
@@ -145,18 +161,15 @@ export class WorkflowRun {
 			this.slots.set(id, retry);
 			this.dispatch(retry);
 		} else {
-			slot.cancelled = true;
-			slot.controller?.abort();
-			const worker = slot.owner && this.team.getWorkerStatus(slot.owner);
-			if (!slot.step.brief.reviewerProfile && worker && worker.currentTask?.taskId === slot.taskId
-				&& this.team.isPlanPromptCurrent(worker.workerId) && ["running", "waiting_followup"].includes(worker.status)) {
-				await this.team.cancelWorker(worker.workerId, () => {
-					slot.failure = "cancelled";
-					this.schedule();
-				});
-				return;
+			const stopped = this.beginCancellation(slot);
+			if (slot.owner && slot.taskId) {
+				// Claim the active review child before aborting the caller signal. Only
+				// confirmed cleanup frees capacity, even when the abort RPC rejects.
+				const cleanup = this.team.cancelPlanStep(slot.owner, slot.taskId, stopped);
+				slot.controller?.abort();
+				return cleanup;
 			}
-			slot.failure = "cancelled";
+			return stopped();
 		}
 		this.schedule();
 	}

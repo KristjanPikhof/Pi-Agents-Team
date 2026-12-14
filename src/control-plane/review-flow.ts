@@ -46,6 +46,7 @@ export class ReviewFlow {
 		files: string[]; reported: string[]; observed: string[];
 	};
 	private activeChild?: string;
+	private execution?: Promise<void>;
 	private implementation?: VerificationEvidence;
 	private review?: VerificationEvidence;
 	private result?: Verdict;
@@ -93,6 +94,21 @@ export class ReviewFlow {
 		}
 	}
 
+	/** Explicit plan cancellation owns cleanup; do not also launch the detached stop() cascade. */
+	async cancelActive(onStopped: () => void) {
+		const child = this.activeChild;
+		const status = child && this.team.getWorkerStatus(child)?.status;
+		this.stopWithoutCascade();
+		if (child && (status === "running" || status === "waiting_followup")) {
+			await this.team.cancelWorker(child, onStopped);
+			return;
+		}
+		// A reviewer or repair still launching has no prompt to abort. Its signal
+		// unwinds launchTask, including bounded startup cleanup, before execute ends.
+		if (!status || status === "starting") await this.execution;
+		onStopped();
+	}
+
 	private track(id: string) {
 		this.ids.add(id);
 		this.activeChild = id;
@@ -132,7 +148,8 @@ export class ReviewFlow {
 	}
 
 	run(initial: AgentResult) {
-		return this.execute(() => this.round(initial));
+		this.execution = this.execute(() => this.round(initial));
+		return this.execution;
 	}
 
 	retry() {

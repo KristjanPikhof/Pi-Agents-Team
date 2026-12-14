@@ -510,6 +510,16 @@ export class TeamManager {
 
 	planView() { return this.plan?.view(); }
 
+	async cancelPlanStep(owner: string, taskId: string, onStopped: () => void) {
+		const flow = this.reviews.get(owner);
+		if (flow && this.plannedReviews.has(flow) && !flow.signal.aborted) return flow.cancelActive(onStopped);
+		const worker = this.getWorkerStatus(owner);
+		if (worker?.currentTask?.taskId === taskId && this.isPlanPromptCurrent(owner)
+			&& (worker.status === "running" || worker.status === "waiting_followup")) {
+			await this.cancelWorker(owner, onStopped);
+		} else onStopped();
+	}
+
 	async planAction(planId: string, id: string, action: "cancel" | "retry") {
 		if (!this.plan || planId !== this.plan.id || this.routingMode !== "team") throw new Error("Plan changed or stopped.");
 		await this.plan.act(id, action);
@@ -1078,7 +1088,10 @@ export class TeamManager {
 	}
 
 	async cancelWorker(workerId: string, onStopped?: () => void): Promise<AgentResult> {
-		this.stopReview(workerId);
+		const flow = this.reviewFor(workerId);
+		flow?.stop(workerId);
+		// A parent stop may already have handed this slot to its running child's cleanup.
+		onStopped ??= this.plan?.holdWorkerCancellation(workerId, flow?.ids);
 		const owner = this.writers.get(workerId);
 		// abortWorker premarks aborted before clear_queue; keep the reservation and slot until cleanup resolves.
 		if (owner) owner.stopping = "pending";
