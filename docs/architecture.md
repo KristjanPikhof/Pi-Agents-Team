@@ -70,6 +70,10 @@ Package entrypoint (dist/extensions/index.js for npm; extensions/index.ts for lo
       └─ Slash commands         (/team, /team-steer, /team-stop, /team-copy, /team-result, /team-enable, /team-init)
 ```
 
+## Worktree ownership
+
+`control-plane/worktree.ts` separates read-only preview from explicit creation. Ownership is a live capability tied to directory identities, the linked Git administrative directory and the original common repository. A path or Git listing alone never supplies ownership. No capability is serialized.
+
 ## Delegation flow
 
 ```text
