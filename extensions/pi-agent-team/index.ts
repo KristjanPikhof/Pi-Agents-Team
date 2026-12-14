@@ -1082,7 +1082,7 @@ export default function (pi: ExtensionAPI): void {
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const manager = teamManager;
 			if (params.reviewerProfile !== undefined && (!ctx.hasUI || ctx.mode !== "tui"
-				|| !await ctx.ui.confirm("Independent review?", `Launch a fresh read-only ${quoted(params.reviewerProfile)} after successful implementation, authorizing one scoped repair and fresh recheck if blocked?`)
+				|| !await ctx.ui.confirm("Independent review?", `Share scoped before/after text (including deletions) with a fresh read-only ${quoted(params.reviewerProfile)} after successful implementation, authorizing one scoped repair and fresh recheck if blocked?`)
 				|| manager !== teamManager)) throw new Error("Review requires interactive approval of the selected reviewer.");
 			const defaults = launchDefaults(ctx);
 			const pathScope = params.pathScopeRoots?.length

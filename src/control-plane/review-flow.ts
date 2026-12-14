@@ -9,6 +9,7 @@ import type { AgentResult, DelegateTaskRequest, TeamManager } from "./team-manag
 
 export interface ReviewLaunch {
 	step: NonNullable<DelegatedTaskInput["reviewStep"]>;
+	reviewProof?: string;
 	allocated(id: string): void;
 	beforePrompt(): void;
 }
@@ -76,11 +77,14 @@ export class ReviewFlow {
 		else caller?.addEventListener("abort", () => this.stop(), { once: true, signal: this.signal });
 	}
 
-	stopWithoutCascade() { this.controller.abort(); }
+	stopWithoutCascade() {
+		this.controller.abort();
+		this.scope.discard();
+	}
 
 	stop(except?: string) {
 		if (this.controller.signal.aborted) return;
-		this.controller.abort();
+		this.stopWithoutCascade();
 		const child = this.activeChild;
 		if (child && child !== except && this.team.getWorkerStatus(child)?.status === "running") {
 			void this.team.cancelWorker(child).catch(() => { /* Keep cancellation terminal even if RPC shutdown fails. */ });
@@ -121,6 +125,7 @@ export class ReviewFlow {
 			// Failed checks, launch rejection and stale credentials never advance a step.
 		} finally {
 			this.pending = false;
+			if (!this.retryRequest || this.retryUsed || this.signal.aborted) this.scope.discard();
 		}
 	}
 
@@ -195,7 +200,9 @@ export class ReviewFlow {
 		this.reviewing = true;
 		this.retryRequest = request;
 		try {
-			const review = await this.launch(request, this.signal, { step: "review", allocated: id => this.track(id), beforePrompt: () => this.checkRevision() });
+			const review = await this.launch(request, this.signal, {
+				step: "review", reviewProof: this.scope.reviewProof(), allocated: id => this.track(id), beforePrompt: () => this.checkRevision(),
+			});
 			const reviewer = await this.settled(review);
 			const current = this.team.getWorkerStatus(review.worker.workerId);
 			if (!current || current.pendingRelayQuestions.length || !["error", "idle"].includes(current.status)) this.retryRequest = undefined;

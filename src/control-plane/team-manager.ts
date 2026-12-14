@@ -388,9 +388,9 @@ export class TeamManager {
 		this.releaseWrite(owner);
 	}
 
-	private async promptTask(workerId: string, task: DelegatedTaskInput, owner?: WriteReservation, signal?: AbortSignal): Promise<void> {
+	private async promptTask(workerId: string, task: DelegatedTaskInput, owner?: WriteReservation, signal?: AbortSignal, reviewProof?: string): Promise<void> {
 		try {
-			await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task), signal);
+			await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task, reviewProof), signal);
 			signal?.throwIfAborted();
 		} catch (error) {
 			this.releaseWrite(owner);
@@ -538,7 +538,7 @@ export class TeamManager {
 			this.events.emit("state_change", this.snapshot());
 			throw error;
 		}
-		await this.promptTask(workerId, task, owner, task.reviewStep ? signal : undefined);
+		await this.promptTask(workerId, task, owner, task.reviewStep ? signal : undefined, hooks?.reviewProof);
 		const liveWorker = this.workerManager.getWorker(workerId);
 		if (liveWorker) {
 			this.registry.upsertWorker(liveWorker.state);

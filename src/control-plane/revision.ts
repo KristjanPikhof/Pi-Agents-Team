@@ -58,7 +58,7 @@ function verifyObjects(objects: Map<string, string>, data: Buffer): void {
 
 /** No diff drivers, clean filters, index refresh, or reliance on Git's stat cache. */
 export function fingerprintRevision(task: DelegatedTaskInput, workspace = launchWorkspace(task.cwd),
-	onFile?: (path: string, digest: string) => void): string | undefined {
+	onFile?: (path: string, digest: string, bytes?: Buffer) => void): string | undefined {
 	try {
 		const roots = task.pathScope?.roots;
 		requireValid(roots?.length && isAbsolute(task.cwd));
@@ -129,7 +129,9 @@ export function fingerprintRevision(task: DelegatedTaskInput, workspace = launch
 					requireValid(opened.isFile() && stat.ino === opened.ino && stat.dev === opened.dev && opened.size === stat.size);
 					const content = createHash("sha256");
 					let size = 0;
+					let reads = 0;
 					for (let n = readSync(fd, chunk); n; n = readSync(fd, chunk)) {
+						reads++;
 						size += n;
 						requireValid(size <= stat.size);
 						content.update(chunk.subarray(0, n));
@@ -137,7 +139,9 @@ export function fingerprintRevision(task: DelegatedTaskInput, workspace = launch
 					requireValid(size === stat.size && fstatSync(fd).ctimeMs === stat.ctimeMs);
 					const digest = content.digest("hex");
 					add(digest);
-					onFile?.(physical, `${stat.mode}:${digest}`);
+					// The visitor must copy before returning. Only expose complete bytes from
+					// the very same read as the digest, never reopen a potentially moved path.
+					onFile?.(physical, `${stat.mode}:${digest}`, reads <= 1 ? chunk.subarray(0, size) : undefined);
 				} finally {
 					closeSync(fd);
 				}
