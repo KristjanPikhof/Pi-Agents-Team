@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { previewWorktree } from "../../src/control-plane/worktree.js";
@@ -55,4 +55,29 @@ test("confirmed isolated checkout owns a fresh linked directory pinned to the pr
 	assert.equal(git(tree.cwd, "branch", "--show-current"), "");
 	assert.throws(() => draft.create(context, true), /occupied/);
 	assert.equal(git(cwd, "status", "--porcelain"), "");
+});
+
+test("cleanup preserves ignored files, hidden modifications and a replaced checkout", t => {
+	const { cwd, context, git } = fixture(t);
+	const tree = previewWorktree(context).create(context, true);
+	const parent = dirname(tree.cwd);
+	t.after(() => rmSync(parent, { recursive: true, force: true }));
+	mkdirSync(join(cwd, ".git", "info"), { recursive: true });
+	writeFileSync(join(cwd, ".git", "info", "exclude"), "ignored\n");
+	const ignored = join(tree.cwd, "ignored");
+	writeFileSync(ignored, "keep");
+	assert.throws(() => tree.remove(true), /ignored/);
+	assert.equal(readFileSync(ignored, "utf8"), "keep");
+	rmSync(ignored);
+	git(tree.cwd, "update-index", "--assume-unchanged", "a");
+	writeFileSync(join(tree.cwd, "a"), "hidden");
+	assert.throws(() => tree.remove(true), /hidden/);
+	const original = join(parent, "original");
+	renameSync(tree.cwd, original);
+	mkdirSync(tree.cwd);
+	writeFileSync(join(tree.cwd, ".git"), readFileSync(join(original, ".git")));
+	writeFileSync(join(tree.cwd, "a"), "base\n");
+	assert.throws(() => tree.remove(true), /ownership/);
+	assert.equal(readFileSync(join(original, "a"), "utf8"), "hidden");
+	assert.ok(existsSync(join(tree.cwd, "a")));
 });

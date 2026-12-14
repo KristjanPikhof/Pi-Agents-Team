@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { registerTeamCommand } from "../../src/commands/team.js";
+import { createTeamDashboardOverlayComponent } from "../../src/ui/overlay.js";
 import { DEFAULT_TEAM_CONFIG } from "../../src/config.js";
 import { TeamManager } from "../../src/control-plane/team-manager.js";
 import { WorkerManager } from "../../src/runtime/worker-manager.js";
@@ -88,5 +91,65 @@ test("panel confirms one detached workspace for review, repair, recheck and gate
 	}
 	await assert.rejects(team.delegateTask({ ...plan.steps[1]!.brief, cwd: context.cwd, reuseWorkerId: "w2" }), /isolated/);
 	assert.equal(readFileSync(join(context.cwd, "a"), "utf8"), "base\n");
+	assert.equal(git(context.cwd, "status", "--porcelain"), "");
+});
+
+async function isolated(t: TestContext) {
+	const session = setup(t);
+	const { team, context, plan } = session;
+	const single = { ...plan, steps: plan.steps.slice(0, 1) };
+	const tree = team.previewIsolation(single, context);
+	t.after(() => rmSync(dirname(tree.cwd), { recursive: true, force: true }));
+	team.startPlan(single, context, undefined, tree.cwd);
+	await waitForMicrotasks();
+	return { ...session, tree };
+}
+
+test("Inspect and /team worktrees expose the live base; active and unconfirmed cleanup refuse", async t => {
+	const { team, tree, context, git } = await isolated(t);
+	const overlay = createTeamDashboardOverlayComponent({ terminal: { rows: 50, columns: 120 } }, team, team.snapshot(), () => {}, { initialWorkerId: "w1" });
+	t.after(() => overlay.dispose());
+	overlay.handleInput("2");
+	const rendered = overlay.render(120).join("\n");
+	assert.ok(rendered.includes(tree.base), rendered);
+	assert.match(rendered, /Isolated worktree/);
+	assert.throws(() => team.removeWorktree(tree.cwd, context, true), /prune/);
+	await team.cancelWorker("w1");
+	await team.pruneTerminalWorkers();
+	assert.throws(() => team.removeWorktree(tree.cwd, context, false), /Confirm/);
+	let run!: (args: string, ctx: ExtensionContext) => Promise<void>;
+	registerTeamCommand({ registerCommand: (_name: string, spec: { handler: typeof run }) => { run = spec.handler; } } as unknown as ExtensionAPI,
+		{ teamManager: team, launchDefaults: () => context, emitText: () => assert.fail() });
+	const messages: string[] = [];
+	for (const confirm of [false, true]) {
+		await run("worktrees", { cwd: context.cwd, hasUI: true, mode: "tui", ui: {
+			select: async (_title: string, choices: string[]) => choices[0],
+			confirm: async (_title: string, text: string) => { assert.ok(text.includes(tree.base)); return confirm; },
+			notify: (message: string) => messages.push(message),
+		} } as unknown as ExtensionContext);
+		assert.equal(existsSync(tree.cwd), !confirm, messages.join("\n"));
+	}
+	assert.deepEqual(team.listWorktrees(), []);
+	assert.equal(git(context.cwd, "rev-parse", "HEAD"), tree.base);
+	assert.equal(git(context.cwd, "status", "--porcelain"), "");
+});
+
+test("dirty and unintegrated work survives cancellation, prune, restore and shutdown without adoption", async t => {
+	const { team, tree, context, git } = await isolated(t);
+	const file = join(tree.cwd, "a");
+	writeFileSync(file, "important");
+	await team.cancelWorker("w1");
+	await team.pruneTerminalWorkers();
+	assert.throws(() => team.removeWorktree(tree.cwd, context, true), /dirty/);
+	git(tree.cwd, "commit", "-qam", "isolated");
+	assert.throws(() => team.removeWorktree(tree.cwd, context, true), /Unintegrated/);
+	writeFileSync(file, "preserve me");
+	team.restore(team.snapshot());
+	assert.deepEqual(team.listWorktrees(), []);
+	assert.throws(() => team.removeWorktree(tree.cwd, context, true), /owned/);
+	await team.dispose();
+	assert.equal(readFileSync(file, "utf8"), "preserve me");
+	assert.ok(git(context.cwd, "worktree", "list", "--porcelain").includes(tree.cwd));
+	assert.equal(git(context.cwd, "rev-parse", "HEAD"), tree.base);
 	assert.equal(git(context.cwd, "status", "--porcelain"), "");
 });

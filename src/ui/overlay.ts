@@ -284,13 +284,17 @@ function pushInspectList(body: string[], label: string, values: string[], palett
 	for (const value of values) body.push(`  ${value}`);
 }
 
-function buildInspectText(worker: WorkerRuntimeState, transcript: string | undefined, consoleEvents: WorkerConsoleEvent[] | undefined, activityEvents: WorkerActivityEvent[] | undefined, palette: ThemedPalette, displayCost: boolean, showDetails: boolean, receipt?: ReturnType<TeamManager["reviewReceipt"]>): string {
+function buildInspectText(worker: WorkerRuntimeState, transcript: string | undefined, consoleEvents: WorkerConsoleEvent[] | undefined, activityEvents: WorkerActivityEvent[] | undefined, palette: ThemedPalette, displayCost: boolean, showDetails: boolean, receipt?: ReturnType<TeamManager["reviewReceipt"]>, tree?: ReturnType<TeamManager["listWorktrees"]>[number]): string {
 	const lines: string[] = [];
 	const statusBody = [bold(sanitizeTerminalText(worker.currentTask?.title ?? "No assigned task"))];
 	if (showDetails) statusBody.push(fieldLine("Role", sanitizeTerminalText(worker.profileName)));
 	statusBody.push(fieldLine("Thinking", formatThinking(worker, palette)));
 	if (worker.lastToolName) statusBody.push(fieldLine("Last tool", sanitizeTerminalText(worker.lastToolName)));
 	pushInspectBlock(lines, "Status", statusBody, palette, formatInspectStatus(worker, palette));
+	if (tree) pushInspectBlock(lines, "Isolated worktree", [
+		fieldLine("Location", sanitizeTerminalText(tree.cwd)), fieldLine("Base", tree.base),
+		"Save commits on a branch, integrate manually and verify. /team worktrees for cleanup.",
+	], palette);
 	if (receipt) pushInspectBlock(lines, "Review snapshot · r to refresh", formatReviewReceipt(receipt), palette);
 
 	const operatorBody: string[] = [];
@@ -1094,6 +1098,7 @@ interface OverlayTeamManager extends Partial<Pick<TeamManager, "previewModels" |
 	config?: Pick<TeamManager["config"], "profiles">;
 	listWriteOwners?: TeamManager["listWriteOwners"];
 	reviewReceipt?: TeamManager["reviewReceipt"];
+	listWorktrees?: TeamManager["listWorktrees"];
 	costAttribution?: TeamManager["costAttribution"];
 	onStateChange?: TeamManager["onStateChange"];
 	displayCost?: boolean;
@@ -1439,6 +1444,7 @@ export function createTeamDashboardOverlayComponent(
 			displayCost,
 			state.inspectDetailsExpanded,
 			receipt,
+			teamManager.listWorktrees?.().find(tree => tree.cwd === worker.currentTask?.cwd),
 		), width);
 		// Reserve 1 row for the [follow]/scroll header; the rest is the visible window.
 		const visible = Math.max(1, rows - 1);

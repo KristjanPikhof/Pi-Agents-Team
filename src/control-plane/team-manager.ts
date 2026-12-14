@@ -313,6 +313,8 @@ export class TeamManager {
 	}
 
 	restore(state: PersistedTeamState): void {
+		this.worktrees.clear();
+		this.isolation = undefined;
 		this.plan?.stop();
 		this.plan = undefined;
 		this.stopReviews();
@@ -472,6 +474,22 @@ export class TeamManager {
 		const tree = this.worktrees.get(cwd);
 		if (!tree || !profile) return profile;
 		return { ...profile, pathScope: mapWorktreeScope(profile.pathScope, tree.source, cwd) };
+	}
+
+	listWorktrees() {
+		return Array.from(this.worktrees.values(), ({ cwd, base, source }) => ({ cwd, base, source }));
+	}
+
+	removeWorktree(cwd: string, context: PlanContext, confirmed: boolean) {
+		const tree = this.worktrees.get(cwd);
+		if (this.disposed || !tree || tree.source !== context.cwd || context.projectTrusted !== true || !context.projectTrustRoot
+			|| !isPathWithinProjectRoot(tree.source, context.projectTrustRoot, tree.source)) throw new Error("Not an owned worktree in this trusted session.");
+		if ((this.plan && !this.plan.finished) || Object.values(this.snapshot().taskRegistry).some(task => task.cwd === cwd)
+			|| this.workerManager.listWorkers().some(worker => worker.state.currentTask?.cwd === cwd)) {
+			throw new Error("Finish or cancel the plan and prune its workers before cleanup.");
+		}
+		tree.remove(confirmed);
+		this.worktrees.delete(cwd);
 	}
 
 	ownsCheckWorkspace(source: string, cwd: string) {
@@ -1211,6 +1229,8 @@ export class TeamManager {
 
 	async dispose(): Promise<void> {
 		this.disposed = true;
+		this.worktrees.clear();
+		this.isolation = undefined;
 		this.plan?.stop();
 		this.plan = undefined;
 		for (const flow of this.reviews.values()) flow.stopWithoutCascade();

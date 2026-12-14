@@ -87,6 +87,13 @@ From `/team` → `l`, preview a plan (one step is fine), then press `i`. Inspect
 
 Set `reviewerProfile` on the writer for fresh independent review, optional repair and recheck there. Only confirmed same-workspace successors can consume this plan’s acceptance. Nothing transfers into another plan or checkout. Before starting dependent work elsewhere, manually integrate and verify the resulting revision there.
 
+### Preserve, integrate and clean up
+
+1. In Inspect, note the **Location** and **Base**. `/team worktrees` lists live session locations even after pruning. Esc keeps everything. Cancellation, shutdown, pruning and reload do not delete worktrees. These are temporary directories: protect valuable work before OS cleanup.
+2. From the source repository, use `git worktree list --porcelain` to rediscover checkouts, including after reload. Match the exact path and HEAD. Inspect `git -C "<checkout>" status --ignored`, `git -C "<checkout>" diff <base>` and the commit history. Preserve untracked and ignored files separately. Before leaving detached HEAD, save the work on a uniquely named branch and commit the intended changes there. Never move an existing branch to recover work.
+3. Review, integrate manually in the intended source branch and run checks there. Confirm the isolated commits are reachable from its HEAD. Switch the clean linked checkout back to detached HEAD at its saved commit if necessary. Squashed or cherry-picked equivalents do not establish ancestry; inspect those manually.
+4. Finish or cancel outstanding plan steps. Read receipts before `/team` → `p` (prunes terminal workers). In a trusted TUI use `/team worktrees`, select the location, verify the source and base, then explicitly confirm removal. The manager refuses active plans, retained workers, unowned or replaced directories, locked operations, dirty, ignored or hidden files and unintegrated HEAD or reflog commits. It never forces removal, merges or deletes branches. After reload it cannot reclaim ownership: inspect manually and only after preserving and verifying the work use normal non-forced `git worktree remove "<checkout>"` from the source repository.
+
 ## Run a dependency plan
 
 In `/team` press `l` (lowercase L), then `n` if an earlier plan is showing. Paste JSON locally; a bracketed paste replaces the whole draft (32,768 characters max). Replace the example roles with configured ones. When explicitly requested, `delegate_task` with `plan: true` and ordinary title, goal, profileName and expectedOutput opens this editor seeded with one step. Do not send the graph through chat or tool arguments: Pi records those independently.
