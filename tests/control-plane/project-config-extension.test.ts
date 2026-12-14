@@ -430,6 +430,9 @@ test("trusted project config loads when ctx.isProjectTrusted returns true", asyn
 	writeProjectConfig(root, {
 		schemaVersion: 4,
 		scaffoldVersion: TEAM_SCAFFOLD_VERSION,
+		templates: [{ name: "privateDraft", inputs: {}, workspace: "session", plan: { parallelism: 1, steps: [
+			{ id: "read", needs: [], brief: { title: "Inspect", goal: "Private template goal", profileName: "trusted-only", expectedOutput: "Notes" } },
+		] } }],
 		roles: {
 			"trusted-only": {
 				whenToUse: "Use only when the trusted project config is loaded.",
@@ -451,6 +454,7 @@ test("trusted project config loads when ctx.isProjectTrusted returns true", asyn
 
 	assert.ok(notifications.some(({ message }) => /loaded session-frozen project config/i.test(message)));
 	assert.match(beforeStart.systemPrompt, /trusted-only/);
+	assert.doesNotMatch(beforeStart.systemPrompt, /privateDraft|Private template goal/);
 	assert.match(getDelegateTaskProfileDescription(tools), /trusted-only/);
 });
 

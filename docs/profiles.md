@@ -243,6 +243,14 @@ Inline text is the escape hatch when you don't want to maintain a separate markd
 }
 ```
 
+## Workflow templates
+
+`templates` is an optional array of up to 16 objects with unique `name`, `workspace` (`session` or `worktree`), `inputs` (up to 16 named string defaults, 256 characters each) and a [dependency plan](operations.md#run-a-dependency-plan) in `plan`. Names follow step ID syntax. Only the winning file supplies templates. Untrusted project files are skipped, not merged. Invalid active definitions block delegation. This additive schema 4 field changes neither scaffold 3 defaults nor saved state. No migration; older releases may reject the new field.
+
+Use `{{name}}` in title, goal, expected output, criteria, context or relative roots under a fixed directory (e.g. `src/{{module}}`). Path values are single ASCII segments beginning with a letter, digit, `_` or `-`, then those characters or dots. No traversal, outside reads, executable expressions, control characters, dollar signs, backticks or other braces. Declare and use every input. Both source and expanded plan must fit 32,768 characters. Never put secrets in definitions or inputs: expanded text reaches workers.
+
+Use literal configured roles, task classes and check labels. Set `reviewerProfile` for independent verification and `requiredChecks` only with review. Writers and roles with default scopes need explicit matching or narrower `pathScope` with `allowReadOutsideRoots: false`. No skills, tool, model, cwd or trust overrides. Scope remains a delegation check, not a sandbox.
+
 ## Task-class model routing
 
 In the winning `agents-team.json`, add `"modelRouting": { "enabled": true, "rules": { "inspect": "custom/chat" } }` and reload. Replace `custom/chat` with an exact Pi provider/model. Use up to 64 case-sensitive class names starting with an ASCII letter followed by letters, digits, `_` or `-` (32 characters total). No built-in role or Pi setting changes. Absent or disabled routing preserves ordinary inheritance, including Pi's default if there is no host model.

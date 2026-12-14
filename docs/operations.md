@@ -96,6 +96,8 @@ Set `reviewerProfile` on the writer for fresh independent review, optional repai
 
 ## Run a dependency plan
 
+Define reusable [workflow templates](profiles.md#workflow-templates) in the active `agents-team.json` and reload. Invalid definitions disable delegation; correct the file rather than regenerating it. Template check names are requests for evidence, not commands or consent.
+
 In `/team` press `l` (lowercase L), then `n` if an earlier plan is showing. Paste JSON locally; a bracketed paste replaces the whole draft (32,768 characters max). Replace the example roles with configured ones. When explicitly requested, `delegate_task` with `plan: true` and ordinary title, goal, profileName and expectedOutput opens this editor seeded with one step. Do not send the graph through chat or tool arguments: Pi records those independently.
 
 ```json
