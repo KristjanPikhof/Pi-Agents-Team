@@ -1,36 +1,82 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, readlinkSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readFileSync, readSync, readlinkSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DelegatedTaskInput } from "../types.js";
 
 function requireValid(value: unknown): asserts value {
 	if (!value) throw new Error("Unavailable verification revision");
 }
 
+function identity(...paths: string[]): string {
+	return JSON.stringify(paths.map(path => {
+		const stat = lstatSync(path, { bigint: true });
+		requireValid(stat.isDirectory());
+		return [path, String(stat.dev), String(stat.ino)];
+	}));
+}
+
+/** Pin the actual launch directories without invoking Git on ordinary delegations. */
+export function launchWorkspace(path: string): string | undefined {
+	try {
+		const cwd = realpathSync.native(path);
+		for (let repo = cwd; ; repo = dirname(repo)) {
+			const marker = join(repo, ".git");
+			const stat = lstatSync(marker, { throwIfNoEntry: false });
+			if (stat) {
+				if (stat.isDirectory()) return identity(repo, cwd, marker);
+				requireValid(stat.isFile() && stat.size <= 4096);
+				const target = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(readFileSync(marker, "utf8"))?.[1];
+				requireValid(target);
+				return identity(repo, cwd, realpathSync.native(resolve(repo, target)));
+			}
+			if (dirname(repo) === repo) return undefined;
+		}
+	} catch {
+		return undefined;
+	}
+}
+
+// A listing (or --batch-check) alone doesn't establish that each object can be read.
+function verifyObjects(objects: Map<string, string>, data: Buffer): void {
+	let offset = 0;
+	for (const [oid, type] of objects) {
+		const end = data.indexOf(10, offset);
+		requireValid(end >= offset && end - offset < 100);
+		const [id, kind, length] = data.toString("ascii", offset, end).split(" ");
+		const size = Number(length);
+		requireValid(id === oid && kind === type && Number.isSafeInteger(size) && size >= 0);
+		offset = end + 1 + size;
+		requireValid(data[offset] === 10);
+		const digest = createHash(oid.length === 40 ? "sha1" : "sha256")
+			.update(`${type} ${size}\0`).update(data.subarray(end + 1, offset)).digest("hex");
+		requireValid(digest === oid);
+		offset++;
+	}
+	requireValid(offset === data.length);
+}
+
 /** No diff drivers, clean filters, index refresh, or reliance on Git's stat cache. */
-export function fingerprintRevision(task: DelegatedTaskInput): string | undefined {
+export function fingerprintRevision(task: DelegatedTaskInput, workspace = launchWorkspace(task.cwd)): string | undefined {
 	try {
 		const roots = task.pathScope?.roots;
 		requireValid(roots?.length && isAbsolute(task.cwd));
 		const cwd = realpathSync.native(task.cwd);
-		const git = (...args: string[]) => {
-			const output = execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
-				cwd, timeout: 5000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
-			});
-			return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output);
-		};
+		requireValid(workspace && launchWorkspace(task.cwd) === workspace);
+		const runGit = (args: string[], input?: string) => execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
+			cwd, input, timeout: 5000, maxBuffer: (input ? 64 : 8) * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"],
+			env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_NO_REPLACE_OBJECTS: "1" },
+		});
+		const git = (...args: string[]) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(runGit(args));
 		requireValid(!process.env.GIT_DIR && !process.env.GIT_WORK_TREE && !process.env.GIT_INDEX_FILE);
-		const [top, gitDir, head, end] = git("rev-parse", "--show-toplevel", "--absolute-git-dir", "HEAD").split("\n");
-		requireValid(top && gitDir && head && /^[a-f0-9]{40,64}$/.test(head) && end === "");
+		const [top, gitDir, head, tree, end] = git("rev-parse", "--show-toplevel", "--absolute-git-dir", "HEAD", "HEAD^{tree}").split("\n");
+		requireValid(top && gitDir && head && tree && /^[a-f0-9]{40,64}$/.test(head) && end === "");
+		const objects = new Map([[head, "commit"], [tree, "tree"]]);
 		const repo = realpathSync.native(top);
 		const hash = createHash("sha256");
 		const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts) + "\n");
-		add(task.taskId, task.cwd, roots, head);
-		for (const path of [repo, cwd, realpathSync.native(gitDir)]) {
-			const stat = lstatSync(path, { bigint: true });
-			add(path, String(stat.dev), String(stat.ino));
-		}
+		requireValid(identity(repo, cwd, realpathSync.native(gitDir)) === workspace);
+		add(task.taskId, task.cwd, roots, head, workspace);
 		const inside = (path: string) => {
 			const suffix = relative(repo, path);
 			requireValid(!isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`));
@@ -96,12 +142,19 @@ export function fingerprintRevision(task: DelegatedTaskInput): string | undefine
 		add(index);
 		for (const row of index.split("\0")) {
 			if (!row) continue;
-			requireValid(/^(100644|100755|120000) [a-f0-9]+ 0\t/.test(row));
+			const oid = /^(?:100644|100755|120000) ([a-f0-9]+) 0\t/.exec(row)?.[1];
+			requireValid(oid);
+			objects.set(oid, "blob");
 			visit(join(repo, row.slice(row.indexOf("\t") + 1)));
 		}
-		for (const name of git("-C", repo, "ls-tree", "-rz", "--name-only", "HEAD").split("\0")) {
-			if (name) visit(join(repo, name));
+		for (const row of git("-C", repo, "ls-tree", "-rtz", tree).split("\0")) {
+			if (!row) continue;
+			const match = /^\d+ (blob|tree) ([a-f0-9]+)\t/.exec(row);
+			requireValid(match?.[1] && match[2]);
+			objects.set(match[2], match[1]);
+			if (match[1] === "blob") visit(join(repo, row.slice(match[0].length)));
 		}
+		verifyObjects(objects, runGit(["cat-file", "--batch"], [...objects.keys()].join("\n") + "\n"));
 		for (const root of roots) {
 			const path = resolve(task.cwd, root);
 			const suffix = relative(task.cwd, path);

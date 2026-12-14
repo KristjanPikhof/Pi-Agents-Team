@@ -151,6 +151,75 @@ test("review, acceptance and handoff revalidate private evidence; a new prompt i
 	assert.notEqual((await team.verifyWorker(id, taskId))?.runId, ref.runId);
 });
 
+test("a retargeted launch cwd cannot mint evidence for another workspace, even after reuse", async t => {
+	const first = fixture(t);
+	const second = fixture(t);
+	const alias = join(first.cwd, "alias");
+	symlinkSync(first.cwd, alias, "dir");
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+	t.after(() => team.dispose());
+	const request = { ...first.task, cwd: alias, requiredChecks: ["test"] };
+	const launch = async (reuseWorkerId?: string) => {
+		const { worker } = await team.delegateTask({ ...request, reuseWorkerId });
+		transport.completePrompt("<final_answer>headline: done</final_answer>");
+		transport.writeEvent({ type: "agent_settled" });
+		await waitForMicrotasks();
+		return worker;
+	};
+	const worker = await launch();
+	const id = worker.workerId;
+	const taskId = worker.currentTask!.taskId;
+	const ref = (await team.verifyWorker(id, taskId, pass))!;
+	assert.ok(team.currentVerification(ref));
+	rmSync(alias);
+	symlinkSync(second.cwd, alias, "dir");
+	assert.equal(team.currentVerification(ref), undefined);
+	let approvals = 0;
+	const approve = async () => { approvals++; return pass(); };
+	assert.equal(await team.verifyWorker(id, taskId, approve), undefined);
+	const reused = await launch(id);
+	assert.equal(await team.verifyWorker(id, reused.currentTask!.taskId, approve), undefined);
+	assert.equal(approvals, 0);
+});
+
+test("a valid loose object stored under the wrong staged ID fails content verification", t => {
+	const { git, cwd, file, revision } = fixture(t);
+	const objectPath = (ref: string) => {
+		const oid = git("rev-parse", ref).trim();
+		return join(cwd, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+	};
+	writeFileSync(file, "other");
+	git("add", "src/a");
+	assert.ok(revision());
+	const staged = objectPath(":src/a");
+	rmSync(staged);
+	writeFileSync(staged, readFileSync(objectPath("HEAD:src/a")));
+	assert.equal(revision(), undefined);
+});
+
+test("missing staged-only blobs revoke evidence without fetching from a promisor remote", async t => {
+	const { team, id, taskId, cwd, file, git } = await settled(t);
+	writeFileSync(file, "staged only");
+	git("add", "src/a");
+	writeFileSync(file, "first");
+	const oid = git("rev-parse", ":src/a").trim();
+	const path = join(cwd, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+	const source = fixture(t);
+	writeFileSync(source.file, "staged only");
+	source.git("add", "src/a");
+	source.git("commit", "-qm", "remote blob");
+	git("remote", "add", "origin", source.cwd);
+	git("config", "remote.origin.promisor", "true");
+	const ref = (await team.verifyWorker(id, taskId, pass))!;
+	assert.ok(team.currentVerification(ref));
+	rmSync(path);
+	assert.equal(team.currentVerification(ref), undefined);
+	assert.equal(await team.verifyWorker(id, taskId, pass), undefined);
+	assert.throws(() => readFileSync(path), /ENOENT/);
+	assert.equal(git("count-objects", "-v").match(/^packs: (\d+)/m)?.[1], "0");
+});
+
 test("staging alone during a passing check invalidates the run; missing Git metadata revokes an earlier result", async t => {
 	const { team, id, taskId, cwd, file } = await settled(t);
 	writeFileSync(file, "dirty");

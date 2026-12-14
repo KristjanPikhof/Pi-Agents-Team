@@ -3,7 +3,7 @@ import { buildDashboardEntries, createDefaultTeamState, normalizePersistedTeamSt
 import { collectPendingRelayQuestions } from "../comms/relay-queue.js";
 import { compareWorkerIds, type DelegatedTaskInput, type PersistedTeamState, type VerificationRun, type WorkerRuntimeState, type WorkerUsageAggregate } from "../types.js";
 import { addWorkerUsageToAggregate } from "../usage.js";
-import { fingerprintRevision } from "./revision.js";
+import { fingerprintRevision, launchWorkspace } from "./revision.js";
 import { observeLocalCheck, type ApproveCheck } from "./local-check.js";
 import { writeRootsOverlap } from "../safety/path-scope.js";
 
@@ -20,8 +20,14 @@ export interface VerificationEvidence extends VerificationRun {
 }
 
 export class TaskRegistry {
+	private readonly workspaces = new Map<string, string>();
 	private readonly evidence = new Map<string, VerificationEvidence>();
 	private readonly checking = new Set<string>();
+
+	private revision(workerId: string, task: DelegatedTaskInput): string | undefined {
+		const workspace = this.workspaces.get(workerId);
+		return workspace && fingerprintRevision(task, workspace);
+	}
 
 	private matchesDeclaration(run: VerificationRun): boolean {
 		const task = this.state.taskRegistry[run.taskId];
@@ -38,13 +44,13 @@ export class TaskRegistry {
 		if (signal?.aborted || !run || run.workerId !== workerId || run.taskId !== taskId || worker?.status !== "idle"
 			|| task?.taskId !== taskId || !this.matchesDeclaration(run) || this.checking.has(workerId)) return undefined;
 		this.evidence.delete(workerId);
-		const fingerprint = fingerprintRevision(task);
+		const fingerprint = this.revision(workerId, task);
 		if (!fingerprint) return undefined;
 		const entry = { ...run, evidenceId: randomUUID(), cwd: task.cwd, fingerprint };
 		this.evidence.set(workerId, entry);
 		this.checking.add(workerId);
 		const current = () => this.evidence.get(workerId) === entry && live()?.runId === run.runId
-			&& fingerprintRevision(task) === fingerprint;
+			&& this.revision(workerId, task) === fingerprint;
 		try {
 			if (approve) {
 				for (const check of entry.checks) {
@@ -76,7 +82,7 @@ export class TaskRegistry {
 		const worker = this.state.activeWorkers[entry.workerId];
 		if (live?.runId !== entry.runId || !this.matchesDeclaration(entry) || !this.matchesDeclaration(live)
 			|| worker?.status !== "idle" || worker.currentTask?.taskId !== entry.taskId
-			|| fingerprintRevision(worker.currentTask) !== entry.fingerprint) {
+			|| this.revision(entry.workerId, worker.currentTask) !== entry.fingerprint) {
 			this.evidence.delete(entry.workerId);
 			return undefined;
 		}
@@ -95,12 +101,19 @@ export class TaskRegistry {
 	}
 
 	restore(nextState: PersistedTeamState): void {
+		this.workspaces.clear();
 		this.evidence.clear();
 		this.state = normalizePersistedTeamState(nextState);
 		this.refreshDerivedState();
 	}
 
-	registerTask(task: DelegatedTaskInput): void {
+	registerTask(task: DelegatedTaskInput, launchingWorkerId?: string): void {
+		// Reuse keeps the original process cwd, even if a lexical alias now points elsewhere.
+		if (launchingWorkerId) {
+			const workspace = launchWorkspace(task.cwd);
+			if (workspace) this.workspaces.set(launchingWorkerId, workspace);
+			else this.workspaces.delete(launchingWorkerId);
+		}
 		this.state.taskRegistry[task.taskId] = structuredClone(task);
 		this.touch();
 	}
@@ -138,6 +151,7 @@ export class TaskRegistry {
 	}
 
 	removeWorker(workerId: string): WorkerRuntimeState | undefined {
+		this.workspaces.delete(workerId);
 		const worker = this.state.activeWorkers[workerId];
 		if (!worker) return undefined;
 		this.state.prunedWorkerUsageTotals = addWorkerUsageToAggregate(this.state.prunedWorkerUsageTotals, worker.usage);

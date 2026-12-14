@@ -428,7 +428,7 @@ export class TeamManager {
 		const { taskId } = task;
 
 		const owner = this.reserveWrite(workerId, task, "launch", request.writeScopeOverride);
-		this.registry.registerTask(task);
+		this.registry.registerTask(task, workerId);
 
 		let worker: ManagedWorkerRecord;
 		try {
