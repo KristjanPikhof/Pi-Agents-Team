@@ -26,6 +26,108 @@ function fixture(t: TestContext) {
 	return { team, transports, finish, titles };
 }
 
+test("pre-ACK abort or solo retains the running plan writer until settlement", async t => {
+	for (const stop of ["abort", "solo"]) {
+		const controller = new AbortController();
+		const transports: MockWorkerTransport[] = [];
+		const team = new TeamManager({ workerManager: new WorkerManager(() => {
+			const transport = new MockWorkerTransport({ autoCompletePrompt: false, onCommand(command) {
+				if (command.type !== "prompt" || transports.length !== 1) return;
+				if (stop === "abort") controller.abort();
+				else team.setRoutingMode("solo");
+			} });
+			transports.push(transport);
+			return new MockWorkerHandle(transport);
+		}) });
+		t.after(() => team.dispose());
+		const brief = { ...step("writer").brief, profileName: "fixer", pathScope: { roots: ["src"], allowWrite: true, allowReadOutsideRoots: false } };
+		team.startPlan({ parallelism: 1, steps: [{ id: "write", needs: [], brief }, step("after")] }, context, controller.signal);
+		await flush();
+		team.setRoutingMode("team");
+		assert.equal(team.getWorkerStatus("w1")?.status, "running");
+		assert.equal(team.listWriteOwners()[0]?.workerId, "w1", stop);
+		await assert.rejects(team.delegateTask({ ...brief, ...context }), /overlaps/);
+		transports[0]!.writeEvent({ type: "agent_settled" });
+		await flush();
+		assert.deepEqual(team.listWriteOwners(), []);
+		assert.equal(transports.length, 1);
+	}
+});
+
+test("ordinary dependencies require exactly one canonical block without surrounding prose", async t => {
+	const block = `<final_answer>${ready}</final_answer>`;
+	for (const answer of [`${block}<final_answer>deliverable: blocked</final_answer>`, block.replaceAll("_", "-"), `prefix ${block}`, `${block} suffix`]) {
+		const { team, transports } = fixture(t);
+		team.startPlan({ parallelism: 1, steps: [step("base"), step("child", "base")] }, context);
+		await flush();
+		transports[0]!.completePrompt(answer);
+		transports[0]!.writeEvent({ type: "agent_settled" });
+		await flush();
+		assert.equal(team.planView()!.rows[0]!.reason, "missing or invalid deliverable", answer);
+		assert.equal(transports.length, 1);
+	}
+});
+
+test("replacement prompts cannot satisfy a dependency or preserve a failed run's retry", async t => {
+	for (const immediate of [true, false]) {
+		const { team, transports, finish } = fixture(t);
+		const plan = team.startPlan({ parallelism: 1, steps: [step("base"), step("child", "base")] }, context);
+		await flush();
+		let wake: Promise<unknown> | undefined;
+		const off = team.onStateChange(state => {
+			if (immediate && state.activeWorkers.w1?.status === "idle") {
+				off();
+				wake = team.messageWorker("w1", "replacement");
+			}
+		});
+		transports[0]!.completePrompt("<final_answer>headline: incomplete</final_answer>");
+		transports[0]!.writeEvent({ type: "agent_settled" });
+		await flush();
+		if (!immediate) {
+			assert.equal(team.planView()!.rows[0]!.retry, true);
+			wake = team.messageWorker("w1", "replacement");
+		}
+		await wake;
+		assert.equal(team.getWorkerStatus("w1")?.status, "running");
+		await finish(0);
+		assert.equal(team.getWorkerStatus("w1")?.finalAnswer, ready);
+		assert.equal(transports.length, 1);
+		assert.equal(team.planView()!.rows[0]!.retry, false);
+		await assert.rejects(team.planAction(plan.id, "base", "retry"));
+	}
+});
+
+test("failed abort releases plan capacity after confirmed cleanup and notifies independent work", async t => {
+	const transports: MockWorkerTransport[] = [];
+	const cleanup = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const team = new TeamManager({ workerManager: new WorkerManager(() => {
+		const transport = new MockWorkerTransport({ autoCompletePrompt: false, hangCommands: ["abort"] });
+		transports.push(transport);
+		const handle = new MockWorkerHandle(transport);
+		const dispose = handle.dispose.bind(handle);
+		handle.dispose = async signal => {
+			cleanup.resolve();
+			await release.promise;
+			return dispose(signal);
+		};
+		return handle;
+	}, undefined, { abortTimeoutMs: 20 }) });
+	t.after(() => team.dispose());
+	const plan = team.startPlan({ parallelism: 1, steps: [step("base"), step("child", "base"), step("independent")] }, context);
+	await flush();
+	const cancelled = assert.rejects(team.planAction(plan.id, "base", "cancel"), /worker process was terminated/);
+	await cleanup.promise;
+	assert.equal(team.planView()!.busy, 1);
+	assert.equal(transports.length, 1);
+	release.resolve();
+	await cancelled;
+	await flush();
+	assert.equal(team.planView()!.rows[0]!.reason, "cancelled");
+	assert.equal(team.getWorkerStatus("w2")?.currentTask?.title, "independent");
+	assert.equal(transports.length, 2);
+});
+
 test("diamond consumes slots before asynchronous launch and joins only once after settlement", async t => {
 	const { team, transports, finish, titles } = fixture(t);
 	const steps = [step("root"), step("b", "root"), step("c", "root"), step("join", "b", "c")];

@@ -75,7 +75,7 @@ In TUI sessions that support editor autocomplete, type `@` to complete tracked w
 
 ### Dependency plans (TUI, opt in)
 
-Open `/team`, press `l` (lowercase L), paste a [JSON plan](docs/operations.md#run-a-dependency-plan), then Enter to preview and `y` to confirm. `delegate_task` with `plan: true` opens the same local editor seeded with one brief. Never send the graph as a tool argument. Plans run 1–16 fresh steps, up to four at once. Success requires an explicit ordinary deliverable or a current independent approval, not just idle status. Reopen `l` for owners, blockers, cancellation and eligible retries. Plans are session-only and never replayed.
+Open `/team`, press `l` (lowercase L), paste a [JSON plan](docs/operations.md#run-a-dependency-plan), then Enter to preview and `y` to confirm. `delegate_task` with `plan: true` opens the same local editor seeded with one brief. Never send the graph as a tool argument. Plans run 1–16 fresh steps, up to four at once. Success requires one canonical `<final_answer>` from the original ordinary prompt or a current independent approval. Waking a settled worker cannot complete its old dependency or preserve its retry. Reopen `l` for owners, blockers, cancellation and eligible retries. Plans are session-only and never replayed.
 
 ## Session persistence and recovery
 

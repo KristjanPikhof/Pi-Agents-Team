@@ -6,6 +6,8 @@
 
 `WorkflowRun` owns one ephemeral graph per manager. Status transitions, reservation releases and review completion coalesce into a microtask. Slots are consumed synchronously, including startup and the full review/repair chain. Conflicts defer without override. At dispatch and before prompting, all ancestors must still have the same valid live run or accepted review. Reuse, prune and stale revisions invalidate handoff. Failures are sticky; independent branches continue. Solo, caller abort, cancel-all, restore and disposal stop scheduling permanently. The registry tracks launched tasks normally, not the graph or its credentials.
 
+Before publishing `running`, the runtime pins the ordinary plan prompt generation privately. Only that generation can supply canonical evidence or remain eligible for retry, even when a listener wakes the same task synchronously at settlement. Cancellation of the prompt acknowledgement observer does not relinquish a running writer. A step cancellation releases capacity after process cleanup succeeds, including fallback cleanup after a failed abort RPC.
+
 ## TL;DR
 
 One visible Pi session stays the orchestrator. All bounded work moves into RPC-backed background workers spawned via `pi --mode rpc`. The orchestrator never mirrors worker transcripts into its own context: it reads compact runtime state plus a verbatim `<final_answer>` block per worker and synthesizes from that.

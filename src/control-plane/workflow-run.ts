@@ -65,7 +65,8 @@ export class WorkflowRun {
 			if (receipt?.state === "pending" && !slot.credential) return;
 			if (receipt?.state === "accepted") credential = `${receipt.ids.at(-1)}:${receipt.revision}`;
 			else reason = `review ${receipt?.state ?? "unavailable"}`;
-		} else if (worker.status === "idle") {
+		} else if (!this.team.isPlanPromptCurrent(slot.owner)) reason = "original prompt no longer current";
+		else if (worker.status === "idle") {
 			if (worker.pendingRelayQuestions.length) reason = "unanswered relay";
 			else credential = this.team.planDeliverable(slot.owner, slot.taskId!);
 		} else if (["starting", "running", "waiting_followup"].includes(worker.status) && !slot.credential) return;
@@ -122,14 +123,15 @@ export class WorkflowRun {
 		void this.launch(slot.step, controller.signal, {
 			allocated: (owner, taskId) => { slot.owner = owner; slot.taskId = taskId; }, beforePrompt: guard,
 		}).catch(error => {
-			slot.failure = error instanceof Error ? error.message.slice(0, 256) : "launch failed";
+			if (!slot.cancelled) slot.failure = error instanceof Error ? error.message.slice(0, 256) : "launch failed";
 		}).finally(() => { slot.launching = false; this.schedule(); });
 	}
 
 	private retryable(slot: Slot) {
 		const worker = slot.owner && this.team.getWorkerStatus(slot.owner);
 		return !slot.retried && !slot.cancelled && slot.failure === "missing or invalid deliverable"
-			&& !!worker && worker.status === "idle" && !worker.pendingRelayQuestions.length && worker.currentTask?.taskId === slot.taskId;
+			&& !!worker && worker.status === "idle" && !worker.pendingRelayQuestions.length && worker.currentTask?.taskId === slot.taskId
+			&& this.team.isPlanPromptCurrent(worker.workerId);
 	}
 
 	async act(id: string, action: "cancel" | "retry") {
@@ -146,8 +148,13 @@ export class WorkflowRun {
 			slot.cancelled = true;
 			slot.controller?.abort();
 			const worker = slot.owner && this.team.getWorkerStatus(slot.owner);
-			if (!slot.step.brief.reviewerProfile && worker && worker.currentTask?.taskId === slot.taskId && ["running", "waiting_followup"].includes(worker.status)) {
-				await this.team.cancelWorker(worker.workerId);
+			if (!slot.step.brief.reviewerProfile && worker && worker.currentTask?.taskId === slot.taskId
+				&& this.team.isPlanPromptCurrent(worker.workerId) && ["running", "waiting_followup"].includes(worker.status)) {
+				await this.team.cancelWorker(worker.workerId, () => {
+					slot.failure = "cancelled";
+					this.schedule();
+				});
+				return;
 			}
 			slot.failure = "cancelled";
 		}

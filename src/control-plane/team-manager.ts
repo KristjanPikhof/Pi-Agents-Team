@@ -409,10 +409,11 @@ export class TeamManager {
 
 	private async promptTask(workerId: string, task: DelegatedTaskInput, owner?: WriteReservation, signal?: AbortSignal, reviewProof?: string, requireDeliverable = false): Promise<void> {
 		try {
-			await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task, reviewProof, requireDeliverable), signal);
+			await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task, reviewProof, requireDeliverable), signal, requireDeliverable);
 			signal?.throwIfAborted();
 		} catch (error) {
-			this.releaseWrite(owner);
+			// Aborting the ACK observer does not stop Pi. Settlement or confirmed cleanup releases a live writer.
+			if (!owner?.prompted || this.workerManager.getWorker(workerId)?.state.status !== "running") this.releaseWrite(owner);
 			throw error;
 		}
 	}
@@ -478,7 +479,10 @@ export class TeamManager {
 		if (conflicts.length) return `write owner ${conflicts.map(c => `${c.workerId}/${c.taskId}`).join(", ")}`;
 	}
 
+	isPlanPromptCurrent(id: string) { return this.workerManager.isPlanPromptCurrent(id); }
+
 	planDeliverable(id: string, taskId: string) {
+		if (!this.isPlanPromptCurrent(id)) return;
 		const run = this.workerManager.getVerificationRun(id);
 		const answer = this.registry.getWorker(id)?.finalAnswer;
 		if (run?.taskId !== taskId || !answer || answer.match(/^\s*deliverable:.*$/gim)?.join().trim() !== "deliverable: ready") return;
@@ -1073,21 +1077,18 @@ export class TeamManager {
 		return results;
 	}
 
-	async cancelWorker(workerId: string): Promise<AgentResult> {
+	async cancelWorker(workerId: string, onStopped?: () => void): Promise<AgentResult> {
 		this.stopReview(workerId);
 		const owner = this.writers.get(workerId);
-		if (owner) {
-			// abortWorker premarks aborted before clear_queue; late events during
-			// that interval must not advertise the roots as available.
-			owner.stopping = "pending";
-			try {
-				await this.workerManager.abortWorker(workerId);
-			} finally {
-				await this.stopWriter(owner);
-			}
-		} else {
+		// abortWorker premarks aborted before clear_queue; keep the reservation and slot until cleanup resolves.
+		if (owner) owner.stopping = "pending";
+		try {
 			await this.workerManager.abortWorker(workerId);
-			await this.workerManager.shutdownWorker(workerId);
+		} finally {
+			// A failed RPC can still have terminated Pi. shutdownWorker joins that same cleanup promise.
+			if (owner) await this.stopWriter(owner);
+			else await this.workerManager.shutdownWorker(workerId);
+			onStopped?.();
 		}
 		const worker = this.registry.markWorkerExited(workerId, "Worker cancelled by orchestrator.");
 		if (!worker) {
