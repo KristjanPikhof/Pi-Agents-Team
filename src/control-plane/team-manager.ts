@@ -440,7 +440,14 @@ export class TeamManager {
 	}
 
 	reviewReceipt(id: string) {
-		if (this.registry.getWorker(id)?.currentTask?.reviewStep) return this.reviewFor(id)?.receipt();
+		if (!this.registry.getWorker(id)?.currentTask?.reviewStep) return;
+		const flow = this.reviewFor(id);
+		if (!flow) return;
+		const receipt = flow.receipt();
+		if (this.plannedReviews.has(flow) && receipt.state === "incomplete") {
+			receipt.next = "Inspect the blocked plan in /team [l]. Standalone review retry is unavailable.";
+		}
+		return receipt;
 	}
 
 	retryReview(id: string) {
@@ -450,11 +457,24 @@ export class TeamManager {
 		void flow.retry().then(() => this.events.emit("state_change", this.snapshot()));
 	}
 
-	planConflict({ brief }: WorkflowStep, cwd: string) {
+	private planScope({ brief }: WorkflowStep, cwd: string) {
 		const profile = this.config.profiles.find(p => p.name === brief.profileName);
 		if (!profile) throw new Error("Unavailable profile.");
-		const scope = resolvePathScope({ profile, cwd, pathScope: brief.pathScope }, this.config, profile.tools);
-		const conflicts = this.registry.writeConflicts(writeRoots(scope, cwd), this.currentWriters());
+		return resolvePathScope({ profile, cwd, pathScope: brief.pathScope }, this.config, profile.tools);
+	}
+
+	previewPlan(input: WorkflowPlan, cwd: string) {
+		const plan = this.validatePlan(input, cwd);
+		const rows = plan.steps.map(step => {
+			const scope = this.planScope(step, cwd);
+			const conflict = this.planConflict(step, cwd);
+			return { scope, roots: writeRoots(scope, cwd), reason: [step.needs.length ? `needs ${step.needs.join(", ")}` : "", conflict].filter(Boolean).join("; ") || "ready" };
+		});
+		return { plan, rows };
+	}
+
+	planConflict(step: WorkflowStep, cwd: string) {
+		const conflicts = this.registry.writeConflicts(writeRoots(this.planScope(step, cwd), cwd), this.currentWriters());
 		if (conflicts.length) return `write owner ${conflicts.map(c => `${c.workerId}/${c.taskId}`).join(", ")}`;
 	}
 
@@ -470,14 +490,19 @@ export class TeamManager {
 		signal?.throwIfAborted();
 		if (this.disposed || this.routingMode !== "team" || (this.plan && !this.plan.finished)) throw new Error("Team unavailable or plan still active.");
 		const { cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel } = context;
-		const plan = this.validatePlan(input, cwd);
+		const { plan, rows } = this.previewPlan(input, cwd);
 		this.plan?.stop();
-		this.plan = new WorkflowRun(this, plan, cwd, ({ brief }, abort, hooks) => this.launchTask({
-			...brief, cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel,
-		}, abort, undefined, hooks), () => this.events.emit("state_change", this.snapshot()));
+		this.plan = new WorkflowRun(this, plan, cwd, async (step, abort, hooks) => {
+			if (!orderedArrayEqual(rows[plan.steps.indexOf(step)]!.roots, writeRoots(this.planScope(step, cwd), cwd))) {
+				throw new Error("Write roots changed since confirmation.");
+			}
+			return this.launchTask({ ...step.brief, cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel }, abort, undefined, hooks);
+		}, () => this.events.emit("state_change", this.snapshot()));
 		this.plan.start(signal);
 		return this.plan.view();
 	}
+
+	stopPlan() { this.plan?.stop(); }
 
 	planView() { return this.plan?.view(); }
 

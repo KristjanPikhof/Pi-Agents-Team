@@ -73,6 +73,10 @@ Slash commands available once the extension is loaded. The orchestrator's own to
 
 In TUI sessions that support editor autocomplete, type `@` to complete tracked workers (`@w1`) and `$` to complete configured roles (`$reviewer`) while writing prompts or command arguments.
 
+### Dependency plans (TUI, opt in)
+
+Open `/team`, press `l` (lowercase L), paste a [JSON plan](docs/operations.md#run-a-dependency-plan), then Enter to preview and `y` to confirm. `delegate_task` with `plan: true` opens the same local editor seeded with one brief. Never send the graph as a tool argument. Plans run 1–16 fresh steps, up to four at once. Success requires an explicit ordinary deliverable or a current independent approval, not just idle status. Reopen `l` for owners, blockers, cancellation and eligible retries. Plans are session-only and never replayed.
+
 ## Session persistence and recovery
 
 Pi Agents Team writes compact worker transitions to Pi's append-only JSONL session. It persists bounded worker/profile identity, terminal status and timestamps, compact summaries, and Pi-reported usage. Task metadata, prompts, paths, relays, final answers, transcripts, stream deltas, activity/tool output, process IDs, raw runtime errors, and lifecycle guards stay out of the persisted payload.

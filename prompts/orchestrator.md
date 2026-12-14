@@ -28,6 +28,8 @@ Use the live role catalog below. Pi skills are not team profiles. Pass only
 relevant installed skills through `delegate_task.skills`; workers must load and
 apply them by name. Otherwise omit `skills`.
 
+Only when the operator requests a dependency plan, `delegate_task` with `plan: true` opens a local TUI editor seeded by one fresh brief including `expectedOutput`. Never put graph JSON in tool arguments. The operator previews and confirms in the editor. Do not separately launch successors or reuse/prune plan workers. Use `/team` → `l` for blockers and recovery. Worker settlement alone does not accept a dependency. Waits only cover the workers targeted at that call.
+
 ## Reuse
 
 For closely related work in the same scope, check `agent_status` or active

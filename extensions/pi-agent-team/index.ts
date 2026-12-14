@@ -25,6 +25,7 @@ import { registerTeamAutocomplete } from "../../src/ui/autocomplete.js";
 import { buildTeamStatusLine, buildTeamWidgetLines, getTeamStatusTip, hasAnimatedWorkers } from "../../src/ui/status-widget.js";
 import { formatRelayToast, formatWorkerLabel, formatWorkerStartedToast, formatWorkerTerminalToast, formatWorkersStartedToast, formatWorkersTerminalToast } from "../../src/ui/display-grammar.js";
 import { formatAgentMessageResult, formatAgentResultNotReady, formatDelegateTaskResult, formatWaitForAgentsResult, formatWorkerCompact, formatWorkers, type WaitForAgentsFormatInput } from "../../src/ui/tool-formatters.js";
+import { openTeamDashboardOverlay } from "../../src/ui/overlay.js";
 import { renderAgentToolCallTitle } from "../../src/ui/tool-renderers.js";
 import { responseIdentity, type NormalizedWorkerEvent } from "../../src/runtime/event-normalizer.js";
 import type { WorkerPiVersionMismatchEvent } from "../../src/runtime/worker-manager.js";
@@ -38,6 +39,7 @@ const WriteScopeOverride = Type.Optional(Type.String({
 }));
 
 const DelegateTaskSchema = Type.Object({
+	plan: Type.Optional(Type.Boolean({ description: "Only on request: open the local TUI dependency plan editor seeded with this brief. Operator edits and confirms; do not put graph JSON in tool arguments. Session cwd, fresh workers, no overrides." })),
 	writeScopeOverride: WriteScopeOverride,
 	title: Type.String({ description: "Short title for the delegated task" }),
 	goal: Type.String({ description: "What the worker should accomplish" }),
@@ -1081,6 +1083,27 @@ export default function (pi: ExtensionAPI): void {
 		renderCall: renderAgentToolCallTitle("delegate_task"),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const manager = teamManager;
+			if (params.plan) {
+				if (!ctx.hasUI || ctx.mode !== "tui" || params.reuseWorkerId !== undefined || params.writeScopeOverride !== undefined
+					|| params.model !== undefined || (params.cwd !== undefined && params.cwd !== ctx.cwd)) {
+					throw new Error("Plans require interactive TUI approval, session cwd and fresh workers without overrides.");
+				}
+				const defaults = () => {
+					if (manager !== teamManager) throw new Error("Session changed. Reopen /team.");
+					return launchDefaults(ctx);
+				};
+				defaults();
+				signal?.throwIfAborted();
+				const { title, goal, profileName, contextHints, acceptanceCriteria, requiredChecks, skills, reviewerProfile } = params;
+				const brief = { title, goal, profileName, contextHints, acceptanceCriteria, requiredChecks, skills, reviewerProfile,
+					expectedOutput: params.expectedOutput ?? "",
+					pathScope: params.pathScopeRoots ? { roots: params.pathScopeRoots, allowWrite: params.pathScopeAllowWrite === true, allowReadOutsideRoots: false } : undefined };
+				let started = false;
+				await openTeamDashboardOverlay(ctx, manager, { launchDefaults: defaults, planDraft: {
+					seed: { parallelism: 1, steps: [{ id: "first", needs: [], brief }] }, signal, started: () => { started = true; },
+				} });
+				return { content: [{ type: "text", text: started ? "Plan started. Inspect /team [l] and agent_status for current workers." : "Plan not launched." }], details: { started } };
+			}
 			if (params.reviewerProfile !== undefined && (!ctx.hasUI || ctx.mode !== "tui"
 				|| !await ctx.ui.confirm("Independent review?", `Share scoped before/after text (including deletions) with a fresh read-only ${quoted(params.reviewerProfile)} after successful implementation, authorizing one scoped repair and fresh recheck if blocked?`)
 				|| manager !== teamManager)) throw new Error("Review requires interactive approval of the selected reviewer.");
@@ -1404,7 +1427,8 @@ export default function (pi: ExtensionAPI): void {
 		renderUi(ctx, teamState, spinnerFrame, activeProjectConfig.config, isTeamActive(activeProjectConfig), teamManager.routingMode, activeProjectConfig.displayCost);
 	});
 
-	pi.on("agent_settled", async (_event, ctx) => {
+	pi.on("agent_settled", async (event, ctx) => {
+		if (event.aborted) teamManager.stopPlan();
 		activeContext = ctx;
 		orchestratorWorking = false;
 		teamState = teamManager.snapshot();

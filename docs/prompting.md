@@ -78,6 +78,8 @@ When workers reach a terminal state, the extension shows transient toasts (`✓ 
 
 ## Dependency handoff
 
+`delegate_task.plan: true` requests interactive editing of one initial brief, not unattended execution. Only the operator supplies the rest of the graph locally. The tool returns a start flag, never the draft. Inspect actual workers rather than assuming a wait includes later launches.
+
 Ordinary plan workers must supply the requested output in one canonical final block, with one substantive `headline:` and exactly one `deliverable: ready` line only on success. This is self-report, not independent verification. Missing or contradictory readiness, an open relay or a different run blocks handoff. Require independent review for observed checks; review steps use the existing revision-bound contract instead.
 
 ## Worker contracts

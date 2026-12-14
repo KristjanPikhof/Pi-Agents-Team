@@ -1590,6 +1590,99 @@ test("long composer goals produce plain width-limited task titles", async () => 
 	assert.ok(visibleWidth(title) <= 60);
 });
 
+test("local plan preview and confirmed recovery preserve accepted and cancelled steps", async t => {
+	const transports: MockWorkerTransport[] = [];
+	const team = new TeamManager({ workerManager: new WorkerManager(() => {
+		const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+		transports.push(transport);
+		return new MockWorkerHandle(transport);
+	}) });
+	t.after(() => team.dispose());
+	const component = createTeamDashboardOverlayComponent({ terminal: { rows: 30, columns: 120 } }, team, team.snapshot(), () => {});
+	t.after(() => component.dispose());
+	const send = (keys: string) => { for (const key of keys) component.handleInput(key); };
+	const tick = () => new Promise(resolve => setImmediate(resolve));
+	const show = () => renderPlain(component, 110).join("\n");
+	const step = (id: string, ...needs: string[]) => ({ id, needs, brief: { title: id, goal: "private plan goal", profileName: "reviewer", expectedOutput: "private plan output" } });
+	const plan = { parallelism: 1, steps: [step("base"), step("child", "base"), step("cancelMe", "child"), step("end", "child")] };
+	const paste = () => component.handleInput(`\x1b[200~${JSON.stringify(plan)}\x1b[201~`);
+	send("l"); paste(); send("\r");
+	assert.match(show(), /Preview · parallelism 1[\s\S]*base · reviewer · ready[\s\S]*needs base/);
+	assert.ok(component.render(29).every(line => visibleWidth(line) <= 29));
+	assert.equal(transports.length, 0);
+	assert.doesNotMatch(JSON.stringify(team.snapshot()), /cancelMe/);
+	send("\x1b"); send("l"); paste(); send("\r"); show(); send("y"); await tick();
+	const finish = async (index: number, ready = true) => {
+		transports[index]!.completePrompt(`<final_answer>headline: Findings${ready ? "\ndeliverable: ready" : ""}</final_answer>`);
+		transports[index]!.writeEvent({ type: "agent_settled" });
+		await tick();
+	};
+	await finish(0); await finish(1, false);
+	send("l");
+	assert.match(show(), /0\/1 slots[\s\S]*base · w1 · accepted[\s\S]*child · w2 · missing or invalid deliverable/);
+	component.handleInput("\x1b[B"); component.handleInput("\x1b[B"); send("x");
+	assert.match(show(), /cancel cancelMe/); send("y"); await tick();
+	assert.match(show(), /cancelMe · - · cancelled/);
+	component.handleInput("\x1b[A"); send("r"); assert.match(show(), /retry child/);
+	send("yy"); await tick(); await finish(2);
+	assert.deepEqual(team.listWorkers().map(w => w.currentTask?.title), ["base", "child", "child", "end"]);
+	assert.doesNotMatch(JSON.stringify(team.snapshot()), /cancelMe|parallelism/);
+	const journal = new CompactPersistenceJournal().prepare(team.snapshot(), team.config);
+	assert.doesNotMatch(JSON.stringify(journal), /cancelMe|parallelism|private plan|"needs"/);
+});
+
+test("plan retry confirmation rechecks live owners and prerequisite run identity", async t => {
+	const transports: MockWorkerTransport[] = [];
+	const team = new TeamManager({ workerManager: new WorkerManager(() => {
+		const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+		transports.push(transport);
+		return new MockWorkerHandle(transport);
+	}) });
+	t.after(() => team.dispose());
+	const cwd = process.cwd();
+	const read = { title: "Read", goal: "Scan", profileName: "reviewer", expectedOutput: "Summary" };
+	const write = { ...read, profileName: "fixer", pathScope: { roots: ["src"], allowWrite: true, allowReadOutsideRoots: false } };
+	team.startPlan({ parallelism: 1, steps: [{ id: "base", needs: [], brief: read }, { id: "edit", needs: ["base"], brief: write }] }, { cwd });
+	const tick = () => new Promise(resolve => setImmediate(resolve));
+	await tick();
+	for (const answer of ["headline: summary\ndeliverable: ready", "headline: incomplete"]) {
+		const transport = transports.at(-1)!;
+		transport.completePrompt(`<final_answer>${answer}</final_answer>`);
+		transport.writeEvent({ type: "agent_settled" });
+		await tick();
+	}
+	const component = createTeamDashboardOverlayComponent({ terminal: { rows: 25, columns: 100 } }, team, team.snapshot(), () => {});
+	t.after(() => component.dispose());
+	component.handleInput("l"); component.handleInput("\x1b[B");
+	for (const change of ["write", "stale"]) {
+		component.handleInput("r");
+		assert.match(renderPlain(component, 100).join("\n"), /retry edit/);
+		if (change === "write") await team.delegateTask({ ...write, cwd });
+		else await team.messageWorker("w1", "Start a fresh run");
+		component.handleInput("y"); await tick();
+		assert.match(renderPlain(component, 100).join("\n"), /Retry blocked/);
+		assert.equal(transports.length, 3);
+		if (change === "write") await team.cancelWorker("w3");
+	}
+});
+
+test("plan confirmation detects a new write owner and solo before dispatch", async t => {
+	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(new MockWorkerTransport({ autoCompletePrompt: false }))) });
+	t.after(() => team.dispose());
+	const component = createTeamDashboardOverlayComponent({ terminal: { rows: 30, columns: 120 } }, team, team.snapshot(), () => {});
+	t.after(() => component.dispose());
+	const brief = { title: "Edit", goal: "Fix", profileName: "fixer", expectedOutput: "Changes", pathScope: { roots: ["src"], allowWrite: true, allowReadOutsideRoots: false } };
+	component.handleInput("l");
+	component.handleInput(`\x1b[200~${JSON.stringify({ parallelism: 1, steps: [{ id: "write", needs: [], brief }] })}\x1b[201~`);
+	component.handleInput("\r"); component.render(100);
+	await team.delegateTask({ ...brief, cwd: process.cwd() });
+	component.handleInput("y");
+	assert.match(renderPlain(component, 100).join("\n"), /write owner w1\/t1[\s\S]*Ownership changed/);
+	team.setRoutingMode("solo"); component.handleInput("y");
+	assert.match(renderPlain(component, 100).join("\n"), /routing unavailable/);
+	assert.equal(team.planView(), undefined);
+});
+
 test("compose fixer work with live owners, retain rejected input and require explicit override", async t => {
 	const transports: MockWorkerTransport[] = [];
 	const runtime = new WorkerManager(() => {
