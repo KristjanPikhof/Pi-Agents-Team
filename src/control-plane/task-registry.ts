@@ -23,13 +23,20 @@ export class TaskRegistry {
 	private readonly evidence = new Map<string, VerificationEvidence>();
 	private readonly checking = new Set<string>();
 
+	private matchesDeclaration(run: VerificationRun): boolean {
+		const task = this.state.taskRegistry[run.taskId];
+		if (!task) return false;
+		const required = task.requiredChecks ?? [];
+		return required.length === run.checks.length && required.every((label, i) => label === run.checks[i]?.required);
+	}
+
 	async verifyWorker(workerId: string, taskId: string, live: () => VerificationRun | undefined,
 		approve?: ApproveCheck, signal?: AbortSignal): Promise<VerificationEvidence | undefined> {
 		const run = live();
 		const worker = this.state.activeWorkers[workerId];
 		const task = worker?.currentTask;
 		if (signal?.aborted || !run || run.workerId !== workerId || run.taskId !== taskId || worker?.status !== "idle"
-			|| task?.taskId !== taskId || !this.state.taskRegistry[taskId] || this.checking.has(workerId)) return undefined;
+			|| task?.taskId !== taskId || !this.matchesDeclaration(run) || this.checking.has(workerId)) return undefined;
 		this.evidence.delete(workerId);
 		const fingerprint = fingerprintRevision(task);
 		if (!fingerprint) return undefined;
@@ -67,7 +74,8 @@ export class TaskRegistry {
 			|| entry.taskId !== ref.taskId || entry.runId !== ref.runId || entry.cwd !== ref.cwd
 			|| entry.fingerprint !== ref.fingerprint) return undefined;
 		const worker = this.state.activeWorkers[entry.workerId];
-		if (live?.runId !== entry.runId || worker?.status !== "idle" || worker.currentTask?.taskId !== entry.taskId
+		if (live?.runId !== entry.runId || !this.matchesDeclaration(entry) || !this.matchesDeclaration(live)
+			|| worker?.status !== "idle" || worker.currentTask?.taskId !== entry.taskId
 			|| fingerprintRevision(worker.currentTask) !== entry.fingerprint) {
 			this.evidence.delete(entry.workerId);
 			return undefined;
@@ -93,7 +101,7 @@ export class TaskRegistry {
 	}
 
 	registerTask(task: DelegatedTaskInput): void {
-		this.state.taskRegistry[task.taskId] = { ...task };
+		this.state.taskRegistry[task.taskId] = structuredClone(task);
 		this.touch();
 	}
 
@@ -155,7 +163,7 @@ export class TaskRegistry {
 
 	getTask(taskId: string): DelegatedTaskInput | undefined {
 		const task = this.state.taskRegistry[taskId];
-		return task ? { ...task } : undefined;
+		return task ? structuredClone(task) : undefined;
 	}
 
 	getPrunedWorkerUsageTotals(): WorkerUsageAggregate {

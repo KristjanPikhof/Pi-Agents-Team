@@ -420,7 +420,7 @@ function createInitialState(options: LaunchWorkerOptions): WorkerRuntimeState {
 		effectiveThinkingLevel: requestedThinkingLevel,
 		startedAt: Date.now(),
 		lastEventAt: Date.now(),
-		currentTask: options.task,
+		currentTask: structuredClone(options.task),
 		pendingRelayQuestions: [],
 		usage: emptyUsage(),
 	};
@@ -754,7 +754,7 @@ export class WorkerManager {
 		}
 		record.usageRevision++;
 		record.verification = undefined;
-		record.state.currentTask = task;
+		record.state.currentTask = structuredClone(task);
 		record.state.finalAnswer = undefined;
 		record.state.lastToolName = undefined;
 		record.state.pendingRelayQuestions = [];

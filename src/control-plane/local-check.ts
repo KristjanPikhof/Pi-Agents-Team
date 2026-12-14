@@ -18,10 +18,20 @@ export async function observeLocalCheck(
 	const [file, ...args] = approved;
 	if (!file || !isAbsolute(file) || !stillCurrent()) return { status: "not-run" };
 	return new Promise(resolve => {
-		const child = spawn(file, args, { cwd: request.cwd, shell: false, stdio: "ignore", windowsHide: true });
+		const group = process.platform !== "win32";
+		const child = spawn(file, args, { cwd: request.cwd, shell: false, stdio: "ignore", windowsHide: true, detached: group });
 		let stopped = false;
 		const stop = () => {
+			if (stopped) return;
 			stopped = true;
+			if (group && child.pid) {
+				try {
+					process.kill(-child.pid, "SIGKILL");
+					return;
+				} catch {
+					// The group may already be gone.
+				}
+			}
 			child.kill("SIGKILL");
 		};
 		const timeout = setTimeout(stop, 300_000);

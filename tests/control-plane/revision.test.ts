@@ -100,6 +100,30 @@ async function settled(t: TestContext) {
 
 const pass = async () => [process.execPath, "-e", "process.exit(0)"];
 
+test("returned tasks and registry reads cannot remove required checks on launch or reuse", async t => {
+	const { task } = fixture(t);
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+	t.after(() => team.dispose());
+	let reuseWorkerId: string | undefined;
+	for (const required of ["original", "new"]) {
+		const request = { ...task, requiredChecks: [required], reuseWorkerId };
+		const result = await team.delegateTask(request);
+		reuseWorkerId = result.worker.workerId;
+		transport.completePrompt("<final_answer>headline: done</final_answer>");
+		transport.writeEvent({ type: "agent_settled" });
+		await waitForMicrotasks();
+		request.requiredChecks.length = 0;
+		result.task!.requiredChecks!.length = 0;
+		result.worker.currentTask!.requiredChecks!.length = 0;
+		team.getWorkerResult(reuseWorkerId)!.task!.requiredChecks!.length = 0;
+		const evidence = await team.verifyWorker(reuseWorkerId, result.task!.taskId);
+		assert.deepEqual(evidence?.checks, [{ required, status: "not-run" }]);
+		assert.deepEqual(team.getWorkerResult(reuseWorkerId)?.task?.requiredChecks, [required]);
+		assert.equal(team.currentVerification(evidence!), undefined);
+	}
+});
+
 test("review, acceptance and handoff revalidate private evidence; a new prompt invalidates the run", async t => {
 	const { team, id, taskId, file, settle } = await settled(t);
 	assert.equal(await team.verifyWorker(id, "unrelated", pass), undefined);
