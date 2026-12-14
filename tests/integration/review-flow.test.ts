@@ -190,6 +190,43 @@ test("solo switch, cancellation, disposal and a late parent failure stop review 
 	}
 });
 
+test("reviewer error remains retryable after settlement usage updates and dashboard refresh", async t => {
+	const { team, request, transports, runtime, settle, verdict } = fixture(t);
+	await team.delegateTask(request);
+	await settle(0, ready);
+	transports[1]!.writeEvent({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "provider error" } });
+	transports[1]!.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	await runtime.refreshStats("w2");
+	await team.pingWorkers({ mode: "active" });
+	assert.equal(team.reviewReceipt("w1")?.state, "incomplete");
+	assert.match(team.reviewReceipt("w2")!.next, /--retry/);
+	team.retryReview("w1");
+	await waitForMicrotasks();
+	await runtime.refreshStats("w2");
+	await settle(2, verdict(2));
+	assert.equal(team.reviewReceipt("w1")?.state, "accepted");
+	assert.equal(transports.length, 3);
+});
+
+test("declined checks remain incomplete only while evidence matches the current revision", async t => {
+	const { team, request, file, settle, transports } = fixture(t, async () => undefined);
+	await team.delegateTask({ ...request, requiredChecks: ["unit"] });
+	await settle(0, ready);
+	const declined = team.reviewReceipt("w1")!;
+	assert.equal(declined.state, "incomplete");
+	assert.ok(declined.revision);
+	writeFileSync(file, "next revision");
+	const stale = team.reviewReceipt("w1")!;
+	assert.equal(stale.state, "stale");
+	assert.ok(stale.revision);
+	assert.notEqual(stale.revision, declined.revision);
+	assert.equal(stale.evidenceRevision, declined.revision);
+	assert.deepEqual(stale.observed, ["unit: not-run"]);
+	assert.equal(transports.length, 1);
+	assert.throws(() => team.retryReview("w1"), /eligible/);
+});
+
 test("retry only the failed recheck once, retaining successful work and the repair cap", async t => {
 	const { team, request, transports, settle, file, verdict } = fixture(t);
 	await team.delegateTask(request);

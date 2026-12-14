@@ -215,8 +215,9 @@ export class ReviewFlow {
 		const workers = ids.map(id => this.team.getWorkerStatus(id));
 		const evidence = this.implementation;
 		const checksPassed = evidence?.checks.every(check => check.status === "pass");
-		const stale = !this.pending && evidence && checksPassed && (!this.team.currentVerification(evidence)
-			|| (this.review && !this.team.currentVerification(this.review)));
+		const stale = !this.pending && evidence && (checksPassed
+			? !this.team.currentVerification(evidence) || (this.review && !this.team.currentVerification(this.review))
+			: !this.team.isEvidenceCurrent(evidence));
 		const task = evidence && workers.find(w => w?.workerId === evidence.workerId)?.currentTask;
 		const revision = stale && task ? fingerprintRevision(task) : evidence?.fingerprint;
 		const state = this.signal.aborted ? "stopped" : this.pending ? "pending" : stale ? "stale"

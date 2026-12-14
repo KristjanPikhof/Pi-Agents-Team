@@ -75,7 +75,7 @@ export class TaskRegistry {
 	}
 
 	/** Always compare the private original; caller-held reports are not credentials. */
-	currentVerification(ref: VerificationEvidence, live: VerificationRun | undefined): VerificationEvidence | undefined {
+	private currentEvidence(ref: VerificationEvidence, live: VerificationRun | undefined): VerificationEvidence | undefined {
 		const entry = this.evidence.get(ref.workerId);
 		if (!entry || this.checking.has(ref.workerId) || entry.evidenceId !== ref.evidenceId
 			|| entry.taskId !== ref.taskId || entry.runId !== ref.runId || entry.cwd !== ref.cwd
@@ -87,7 +87,16 @@ export class TaskRegistry {
 			this.evidence.delete(entry.workerId);
 			return undefined;
 		}
-		return entry.checks.every(check => check.status === "pass") ? structuredClone(entry) : undefined;
+		return entry;
+	}
+
+	isEvidenceCurrent(ref: VerificationEvidence, live: VerificationRun | undefined): boolean {
+		return this.currentEvidence(ref, live) !== undefined;
+	}
+
+	currentVerification(ref: VerificationEvidence, live: VerificationRun | undefined): VerificationEvidence | undefined {
+		const entry = this.currentEvidence(ref, live);
+		return entry?.checks.every(check => check.status === "pass") ? structuredClone(entry) : undefined;
 	}
 
 	writeConflicts<T extends WriteOwner>(roots: string[], owners: Iterable<T>): T[] {

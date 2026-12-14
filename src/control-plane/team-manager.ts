@@ -223,8 +223,11 @@ export class TeamManager {
 				// Stats refresh during reuse can still publish the previous idle task.
 				this.releaseWrite(owner);
 			}
+			// Usage snapshots repeat terminal status; only a new failure can stop a workflow.
+			const failure = UNREACHABLE_STATUSES.has(status) && worker.state.currentTask?.reviewStep
+				&& this.registry.getWorker(workerId)?.status !== status;
 			this.registry.upsertWorker(worker.state);
-			if (UNREACHABLE_STATUSES.has(status) && worker.state.currentTask?.reviewStep) {
+			if (failure) {
 				const flow = this.reviewFor(workerId);
 				if (status !== "error" || !flow?.allowReviewerFailure(workerId)) flow?.stop(workerId);
 			}
@@ -565,6 +568,11 @@ export class TeamManager {
 
 	verifyWorker(workerId: string, taskId: string, approve?: ApproveCheck, signal?: AbortSignal, validate?: (entry: VerificationEvidence) => boolean) {
 		return this.registry.verifyWorker(workerId, taskId, () => this.workerManager.getVerificationRun(workerId), approve, signal, validate);
+	}
+
+	/** Freshness alone is informational; this never authorizes a handoff. */
+	isEvidenceCurrent(ref: VerificationEvidence) {
+		return this.registry.isEvidenceCurrent(ref, this.workerManager.getVerificationRun(ref.workerId));
 	}
 
 	/** Call again immediately before review, acceptance and handoff. */
