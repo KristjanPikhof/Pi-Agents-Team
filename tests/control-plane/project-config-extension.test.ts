@@ -454,6 +454,23 @@ test("trusted project config loads when ctx.isProjectTrusted returns true", asyn
 	assert.match(getDelegateTaskProfileDescription(tools), /trusted-only/);
 });
 
+test("enabled task routing previews the winning rule before delegation and rereads the live host", async t => {
+	const root = mkdtempSync(join(tmpdir(), "pi-team-routing-"));
+	writeProjectConfig(root, buildConfig({}, { enabled: true, modelRouting: { enabled: true, rules: { inspect: "worker/chat" } } }));
+	const { tools, handlers, notifications } = createExtensionHarness();
+	const ctx = createSessionContext(root, notifications);
+	ctx.model = { provider: "host", id: "first" };
+	await handlers.get("session_start")!({ reason: "startup" }, ctx);
+	const delegate = tools.find(tool => tool.name === "delegate_task")!;
+	const launch = t.mock.method(TeamManager.prototype, "delegateTask", async () => { throw new Error(notifications.at(-1)?.message); });
+	const brief = { title: "inspect", goal: "inspect", profileName: "reviewer" };
+	await assert.rejects(delegate.execute("a", { ...brief, taskClass: "inspect" }, undefined, undefined, ctx), /worker\/chat.*rule: inspect/);
+	ctx.model.id = "second";
+	await assert.rejects(delegate.execute("b", brief, undefined, undefined, ctx), /host\/second.*live host/);
+	await assert.rejects(delegate.execute("c", { ...brief, taskClass: "missing" }, undefined, undefined, ctx), /Unknown task class route/);
+	assert.equal(launch.mock.callCount(), 2);
+});
+
 test("invalid project config warns on session start and blocks delegate_task", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-agent-team-extension-"));
 	const cwd = join(root, "app");

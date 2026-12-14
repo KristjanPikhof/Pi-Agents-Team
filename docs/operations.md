@@ -75,6 +75,10 @@ Tree navigation retries pending data on the origin branch before moving. Cancell
 
 Restore replays recognized records from the active branch only. Compact records are deduplicated by record ID; malformed and future-version entries are ignored. Legacy v1 snapshots remain readable, but only their compact allowlisted fields are recovered. Restored live or reusable workers are marked `exited` because no RPC process is attached; their compact summary and authoritative usage remain.
 
+## Preview a worker model
+
+Enable [task-class routing](profiles.md#task-class-model-routing) to see the model and reason before `delegate_task` launches. Request `taskClass: "inspect"` on the tool or in an individual plan brief. The task composer inherits the role or host. Plan previews include reviewer models; independent reviewers use their own role or the host, repairs repeat the writer's selection. Recheck a changed preview before confirming. A changed inherited model after approval blocks pending routed launches. Reopen the plan with the intended model rather than relying on fallback. No automatic provider retry or global setting change occurs.
+
 ## Run a dependency plan
 
 In `/team` press `l` (lowercase L), then `n` if an earlier plan is showing. Paste JSON locally; a bracketed paste replaces the whole draft (32,768 characters max). Replace the example roles with configured ones. When explicitly requested, `delegate_task` with `plan: true` and ordinary title, goal, profileName and expectedOutput opens this editor seeded with one step. Do not send the graph through chat or tool arguments: Pi records those independently.

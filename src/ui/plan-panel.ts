@@ -50,7 +50,8 @@ export class PlanPanel {
 			if (this.editing) {
 				if (matchesKey(data, "enter")) {
 					const input: WorkflowPlan = JSON.parse(this.input.getValue());
-					this.preview = this.team.previewPlan(input, this.context().cwd);
+					const context = this.context();
+					this.preview = this.team.previewPlan(input, context.cwd, context.orchestratorModel);
 					this.editing = false;
 					this.shown = false;
 					this.index = 0;
@@ -79,12 +80,12 @@ export class PlanPanel {
 				if (data === "e") { this.preview = undefined; this.editing = true; }
 				else if (data === "y" && this.shown) {
 					const context = this.context();
-					const current = this.team.previewPlan(this.preview.plan, context.cwd);
+					const current = this.team.previewPlan(this.preview.plan, context.cwd, context.orchestratorModel);
 					if (JSON.stringify(current.rows) !== JSON.stringify(this.preview.rows)) {
 						this.preview = current;
 						this.shown = false;
 						this.index = 0;
-						throw new Error("Ownership changed. Review again.");
+						throw new Error("Ownership changed or model switched. Review again.");
 					}
 					this.team.startPlan(current.plan, context, this.signal);
 					this.close(true);
@@ -120,7 +121,7 @@ export class PlanPanel {
 			if (plan.steps.some(s => s.brief.reviewerProfile)) lines.unshift("Review shares before/after text including deletions. Allow one scoped repair and a fresh recheck per reviewed step.");
 			plan.steps.forEach(({ id, brief }, i) => {
 				const row = details[i]!;
-				lines.push(`${id} · ${brief.profileName} · ${row.reason}`, JSON.stringify({ ...brief, pathScope: row.scope }));
+				lines.push(`${id} · ${brief.profileName} · ${row.reason} · ${row.models}`, JSON.stringify({ ...brief, pathScope: row.scope }));
 				if (row.roots.length) lines.push(`Write roots: ${JSON.stringify(row.roots)}`);
 			});
 			const wrapped = lines.flatMap(line => wrapTextWithAnsi(plain(line), Math.max(1, width)));

@@ -53,6 +53,7 @@ const DelegateTaskSchema = Type.Object({
 	pathScopeRoots: Type.Optional(Type.Array(Type.String(), { description: "Allowed path roots for scoped workers, especially write-capable profiles, when scoped." })),
 	pathScopeAllowWrite: Type.Optional(Type.Boolean({ description: "Whether the delegated path scope may be written to, when a path scope is set." })),
 	skills: Type.Optional(Type.Array(Type.String(), { description: "List of installed Pi skill names to enable on the worker, when a specialized skill is needed. When set, Pi's skill discovery runs for this worker (normally disabled for worker-minimal launches) and the worker is told to load and apply the requested skills by name." })),
+	taskClass: Type.Optional(Type.String({ description: "Exact configured modelRouting rule name. Only use when explicitly requested; omit to inherit." })),
 	model: Type.Optional(Type.String({ description: DELEGATE_TASK_MODEL_DESCRIPTION })),
 	reuseWorkerId: Type.Optional(Type.String({ description: "Reuse an existing idle (or waiting_followup) worker's RPC session for this task instead of spawning a fresh process, or omit to launch a new worker. Use reuse when the next task is in scope of the previous role and roughly the same path scope — saves spawn cost and keeps warm role context. The worker's prior summary, finalAnswer, and lastTool are reset; a new taskId is allocated. Rejected if the target is running/starting/completed/aborted/error/exited; cancel + delegate fresh in that case. Check agent_status for `reusable: true` to find candidates." })),
 }, { additionalProperties: false });
@@ -1015,6 +1016,7 @@ export default function (pi: ExtensionAPI): void {
 			if (sameSessionReload) detachTeamManagerListener();
 		}
 		teamManager = new TeamManager({ config, routingMode: deriveInitialRoutingMode(activeProjectConfig), displayCost: activeProjectConfig.displayCost,
+			liveModel: () => activeContext?.model ? `${activeContext.model.provider}/${activeContext.model.id}` : undefined,
 			approveCheck: async ({ cwd, required, workerId, taskId }) => {
 				const host = activeContext;
 				if (!host?.hasUI || host.mode !== "tui" || host.cwd !== cwd || !getProjectTrustDecisionForContext(host)) return;
@@ -1095,7 +1097,7 @@ export default function (pi: ExtensionAPI): void {
 				defaults();
 				signal?.throwIfAborted();
 				const { title, goal, profileName, contextHints, acceptanceCriteria, requiredChecks, skills, reviewerProfile } = params;
-				const brief = { title, goal, profileName, contextHints, acceptanceCriteria, requiredChecks, skills, reviewerProfile,
+				const brief = { title, goal, profileName, contextHints, acceptanceCriteria, requiredChecks, skills, reviewerProfile, taskClass: params.taskClass,
 					expectedOutput: params.expectedOutput ?? "",
 					pathScope: params.pathScopeRoots ? { roots: params.pathScopeRoots, allowWrite: params.pathScopeAllowWrite === true, allowReadOutsideRoots: false } : undefined };
 				let started = false;
@@ -1104,10 +1106,16 @@ export default function (pi: ExtensionAPI): void {
 				} });
 				return { content: [{ type: "text", text: started ? "Plan started. Inspect /team [l] and agent_status for current workers." : "Plan not launched." }], details: { started } };
 			}
+			const defaults = manager.config.modelRouting?.enabled ? launchDefaults(ctx) : undefined;
+			if (defaults) {
+				const text = `Worker model: ${quoted(manager.previewModels({ ...params, ...defaults }))}`;
+				if (ctx.hasUI) ctx.ui.notify(text, "info");
+				else _onUpdate?.({ content: [{ type: "text", text }], details: {} });
+			}
 			if (params.reviewerProfile !== undefined && (!ctx.hasUI || ctx.mode !== "tui"
 				|| !await ctx.ui.confirm("Independent review?", `Share scoped before/after text (including deletions) with a fresh read-only ${quoted(params.reviewerProfile)} after successful implementation, authorizing one scoped repair and fresh recheck if blocked?`)
 				|| manager !== teamManager)) throw new Error("Review requires interactive approval of the selected reviewer.");
-			const defaults = launchDefaults(ctx);
+			const current = launchDefaults(ctx);
 			const pathScope = params.pathScopeRoots?.length
 				? {
 					roots: params.pathScopeRoots,
@@ -1116,7 +1124,9 @@ export default function (pi: ExtensionAPI): void {
 				}
 				: undefined;
 			const result = await teamManager.delegateTask({
-				...defaults,
+				...current,
+				orchestratorModel: defaults ? defaults.orchestratorModel : current.orchestratorModel,
+				taskClass: params.taskClass,
 				reviewerProfile: params.reviewerProfile,
 				acceptanceCriteria: params.acceptanceCriteria ?? undefined,
 				requiredChecks: params.requiredChecks ?? undefined,

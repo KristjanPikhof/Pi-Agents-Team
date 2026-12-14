@@ -54,6 +54,7 @@ export interface LaunchWorkerOptions {
 	task: DelegatedTaskInput;
 	cwd: string;
 	model?: string;
+	verifyModel?: boolean;
 	thinkingLevel?: ThinkingLevel;
 	tools?: string[];
 	workerExtensions?: string[];
@@ -431,6 +432,15 @@ function isThinkingLevel(value: unknown): value is ThinkingLevel {
 	return typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value);
 }
 
+class WorkerModelMismatch extends Error {}
+
+function verifySelectedModel(state: RpcSessionState, expected?: string) {
+	const model = state.model as { provider?: unknown; id?: unknown } | null;
+	if (typeof model?.provider !== "string" || typeof model.id !== "string" || `${model.provider}/${model.id}` !== expected) {
+		throw new WorkerModelMismatch("Worker did not resolve the selected model. Check the provider and worker extensions.");
+	}
+}
+
 function deriveStatusFromSessionState(state: RpcSessionState): WorkerStatus {
 	return state.isStreaming ? "running" : "idle";
 }
@@ -684,6 +694,7 @@ export class WorkerManager {
 			]), initialSignal, () => launchAbortError(options.workerId));
 			throwIfLaunchAborted(options.workerId, initialSignal);
 			if (lostBeforeCommit) throw new Error("Worker transport lost before launch completed");
+			if (options.verifyModel) verifySelectedModel(state, options.model);
 			sessionId = state.sessionId;
 			launchCommitted = true;
 			const diagnostic = handle.stderrBuffer.trim();
@@ -698,7 +709,8 @@ export class WorkerManager {
 			// Pi persists thrown tool messages. Never include worker-controlled errors,
 			// command arguments, stderr, or nested causes in a public launch failure.
 			let reason = "Pi did not complete get_state. Check worker configuration and extensions.";
-			if (launchSignal.aborted) reason = "Launch aborted.";
+			if (error instanceof WorkerModelMismatch) reason = error.message;
+			else if (launchSignal.aborted) reason = "Launch aborted.";
 			else if (watchdog.signal.aborted) reason = dialogTimer
 				? "Startup stalled after cancelling an extension dialog. Disable interactive worker extensions."
 				: "Initial get_state timed out. Check worker configuration and extensions.";
@@ -998,6 +1010,11 @@ export class WorkerManager {
 		} finally {
 			clearTimeout(timeout);
 		}
+	}
+
+	async verifyReuseModel(workerId: string, signal?: AbortSignal) {
+		const expected = this.requireWorker(workerId).launchSnapshot.model;
+		verifySelectedModel(await this.refreshState(workerId, signal), expected);
 	}
 
 	async refreshState(workerId: string, signal?: AbortSignal): Promise<RpcSessionState> {

@@ -242,6 +242,12 @@ Inline text is the escape hatch when you don't want to maintain a separate markd
 }
 ```
 
+## Task-class model routing
+
+In the winning `agents-team.json`, add `"modelRouting": { "enabled": true, "rules": { "inspect": "custom/chat" } }` and reload. Replace `custom/chat` with an exact Pi provider/model. Use up to 64 case-sensitive class names starting with an ASCII letter followed by letters, digits, `_` or `-` (32 characters total). No built-in role or Pi setting changes. Absent or disabled routing preserves ordinary inheritance, including Pi's default if there is no host model.
+
+With routing enabled, an explicit `model` wins, then a pinned role, then the requested `taskClass` rule, otherwise the live host. Unmatched requested classes at the rule stage and missing inherited models block launch. The worker must report the exact selected model, even on reuse. A worker-only provider may resolve through the role's extensions. Use canonical IDs, not aliases. Thinking-level clamping remains independent.
+
 ## Common recipes
 
 ### Pin a custom provider model for one role

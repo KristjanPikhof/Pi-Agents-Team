@@ -17,6 +17,18 @@ function writeProjectConfig(root: string, config: Partial<TeamProjectConfigFile>
 	return path;
 }
 
+test("model routing requires explicit enablement and canonical rules in the winning layer", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "pi-team-routes-"));
+	const rules = { inspect: "worker/model" };
+	const load = () => loadActiveTeamConfig({ cwd, globalConfigPath: null });
+	writeProjectConfig(cwd, { schemaVersion: 4, modelRouting: { enabled: false, rules } });
+	assert.equal(load().config.modelRouting, undefined);
+	writeProjectConfig(cwd, { schemaVersion: 4, modelRouting: { enabled: true, rules } });
+	assert.deepEqual(load().config.modelRouting?.rules, rules);
+	writeProjectConfig(cwd, { schemaVersion: 4, modelRouting: { enabled: true, rules: { inspect: "default" } } });
+	assert.equal(load().status, "invalid");
+});
+
 test("nativeUsage requires an explicit boolean in the trusted winning layer", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-team-native-"));
 	const globalConfigPath = writeProjectConfig(mkdtempSync(join(tmpdir(), "pi-team-global-")), { schemaVersion: 4, nativeUsage: true });

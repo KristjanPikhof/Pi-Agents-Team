@@ -1076,7 +1076,7 @@ function colorForWorker(worker: WorkerRuntimeState): (text: string) => string {
 	return getWorkerAttentionColor(getWorkerAttentionPriority(worker), currentPalette);
 }
 
-interface OverlayTeamManager extends Partial<Pick<TeamManager, "planView" | "startPlan" | "previewPlan" | "planAction">> {
+interface OverlayTeamManager extends Partial<Pick<TeamManager, "previewModels" | "planView" | "startPlan" | "previewPlan" | "planAction">> {
 	snapshot(): PersistedTeamState;
 	pingWorkers(options?: { mode?: "passive" | "active" }): Promise<unknown>;
 	getWorkerTranscript(workerId: string): string | undefined;
@@ -1363,7 +1363,8 @@ export function createTeamDashboardOverlayComponent(
 			composer = undefined;
 			setStatus(`Created ${request.profileName} agent.`);
 			refreshSnapshot();
-		}, () => { composer = undefined; setStatus("(cancelled)"); });
+		}, () => { composer = undefined; setStatus("(cancelled)"); },
+			teamManager.previewModels ? request => teamManager.previewModels!({ ...request, ...options.launchDefaults?.() }) : undefined);
 	};
 
 	const submitModal = async () => {

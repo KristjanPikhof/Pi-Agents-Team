@@ -1192,6 +1192,41 @@ test("TeamManager lets explicit systemPromptPath override the active role prompt
 	assert.equal(captured[0]?.systemPromptPath, join(process.cwd(), "custom", "reviewer.md"));
 });
 
+test("opt-in task routes preview precedence, verify worker-only models and reject silent fallback", async () => {
+	const transport = new MockWorkerTransport();
+	transport.setState({ model: { provider: "custom", id: "chat" } });
+	const config = { ...DEFAULT_TEAM_CONFIG, modelRouting: { enabled: true, rules: { inspect: "custom/chat" } },
+		profiles: DEFAULT_TEAM_CONFIG.profiles.map(p => p.name === "oracle" ? { ...p, model: "role/chat" } : p) };
+	let host = "host/a";
+	const team = new TeamManager({ config, liveModel: () => host, workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+	const brief = { title: "inspect", goal: "inspect", expectedOutput: "notes", profileName: "reviewer", taskClass: "inspect" };
+	const req = { ...brief, cwd: process.cwd(), orchestratorModel: host };
+	assert.match(team.previewModels({ ...req, profileName: "oracle", model: "tool/chat" }), /tool\/chat.*explicit/);
+	assert.match(team.previewModels({ ...req, profileName: "oracle" }), /role\/chat.*role/);
+	assert.match(team.previewModels(req), /custom\/chat.*inspect/);
+	assert.throws(() => team.previewModels({ ...req, taskClass: "missing" }), /route/i);
+	const plan = { parallelism: 1, steps: [{ id: "a", needs: [], brief: { ...brief, taskClass: undefined } }] };
+	assert.match(team.previewPlan(plan, req.cwd, host).rows[0]!.models, /host\/a.*host/);
+	host = "host/b";
+	assert.match(team.previewPlan(plan, req.cwd, host).rows[0]!.models, /host\/b/);
+	await assert.rejects(team.delegateTask({ ...req, taskClass: undefined }), /model changed/i);
+	team.startPlan(plan, { cwd: req.cwd, orchestratorModel: host });
+	host = "host/c";
+	await waitForMicrotasks();
+	assert.match(team.planView()!.rows[0]!.reason, /model changed/i);
+	assert.equal(transport.commands.length, 0);
+	const { worker } = await team.delegateTask(req);
+	await settleTransport(transport);
+	await assert.rejects(team.delegateTask({ ...req, reuseWorkerId: worker.workerId, taskClass: undefined, orchestratorModel: host }), /model/);
+	await team.dispose();
+	const fallback = new MockWorkerTransport();
+	fallback.setState({ model: { provider: "other", id: "chat" } });
+	const wrong = new TeamManager({ config, workerManager: new WorkerManager(() => new MockWorkerHandle(fallback)) });
+	await assert.rejects(wrong.delegateTask(req), /model/i);
+	assert.ok(!fallback.commands.some(c => c.type === "prompt"));
+	await wrong.dispose();
+});
+
 test("TeamManager applies model precedence: tool param, role model, orchestrator model, then Pi default", async () => {
 	const captures: Array<{ model?: string }> = [];
 	const workerManager = new WorkerManager((options) => {

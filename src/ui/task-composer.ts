@@ -19,9 +19,11 @@ export class TaskComposer {
 	private notice = "";
 	private conflict?: WriteConflictError;
 	private paste?: string;
+	private models?: string;
 
 	constructor(private roles: Role[], selected: string | undefined, cwd: string,
-		private launch: (request: DelegateTaskRequest) => Promise<void>, private cancel: () => void) {
+		private launch: (request: DelegateTaskRequest) => Promise<void>, private cancel: () => void,
+		private preview?: (request: DelegateTaskRequest) => string) {
 		this.roleIndex = Math.max(0, roles.findIndex(role => role.name === selected));
 		if (clean(cwd) === cwd) this.fields.at(-1)!.input.setValue(cwd);
 		else this.notice = "Enter a plain working directory.";
@@ -54,7 +56,13 @@ export class TaskComposer {
 		this.notice = "";
 		this.offset = 0;
 		try {
-			await this.launch({ ...this.request(), writeScopeOverride });
+			const request = this.request();
+			const models = this.preview?.(request);
+			if (models !== this.models) {
+				this.models = models;
+				throw new Error("Model changed. Review again.");
+			}
+			await this.launch({ ...request, writeScopeOverride });
 		} catch (error) {
 			this.conflict = error instanceof WriteConflictError ? error : undefined;
 			this.mode = this.conflict ? "conflict" : "preview";
@@ -107,6 +115,7 @@ export class TaskComposer {
 		if (matchesKey(data, "enter") || data === "\n") {
 			try {
 				validateBrief(this.request());
+				this.models = this.preview?.(this.request());
 				this.mode = "preview";
 				this.offset = 0;
 			} catch (error) { this.notice = String(error); }
@@ -157,6 +166,7 @@ export class TaskComposer {
 			if (edit) hints.unshift(review);
 			else lines.unshift(...wrapTextWithAnsi(this.reviewerProfile ? `${review} · share scoped before/after text including deletions · allow one scoped repair + recheck` : review, width));
 		}
+		if (!edit && this.models) lines.unshift(...wrapTextWithAnsi(clean(`Model: ${this.models}`), width));
 		if (!edit) lines.unshift(...wrapTextWithAnsi(`Role: ${clean(this.role.name)}`, width));
 		for (const owner of owners) lines.push(...wrapTextWithAnsi(clean(`Owner ${owner.workerId}/${owner.taskId}: ${JSON.stringify(owner.roots)}`), width));
 		if (!edit && this.notice) lines.unshift(...wrapTextWithAnsi(clean(this.notice).substring(0, 32768), width).map(line => palette.warning(line)));

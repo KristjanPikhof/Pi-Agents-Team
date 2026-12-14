@@ -12,7 +12,7 @@ import { resolveWorkerMessageDelivery, type WorkerMessageDeliveryResolved } from
 import { buildPassivePing } from "../comms/ping.js";
 import { buildWorkerTaskPrompt } from "../prompts/contracts.js";
 import { WorkerManager, type AssistantChunk, type ManagedWorkerRecord, type WorkerActivityEvent, type WorkerConsoleEvent } from "../runtime/worker-manager.js";
-import { applyLaunchPolicy, resolvePathScope } from "../safety/launch-policy.js";
+import { applyLaunchPolicy, resolvePathScope, selectModel } from "../safety/launch-policy.js";
 import { isPathWithinProjectRoot, writeRoots } from "../safety/path-scope.js";
 import type { WorkerCharge } from "../runtime/event-normalizer.js";
 import { aggregateWorkerUsage } from "../usage.js";
@@ -88,6 +88,7 @@ export interface DelegateTaskRequest extends TaskBrief {
 
 export function validateBrief(brief: TaskBrief): void {
 	const { title, goal, profileName, cwd, pathScope, skills, expectedOutput, contextHints, acceptanceCriteria, requiredChecks } = brief;
+	if (brief.taskClass !== undefined && (typeof brief.taskClass !== "string" || !/^[a-zA-Z][\w-]{0,31}$/.test(brief.taskClass))) throw new Error("Invalid task class.");
 	const lists = [pathScope?.roots, skills, contextHints, acceptanceCriteria, requiredChecks];
 	if (lists.some(list => list && (!Array.isArray(list) || list.length > 128))) throw new Error("Use at most 128 entries per brief list.");
 	const fields = [title, goal, profileName, brief.reviewerProfile ?? "", cwd, expectedOutput ?? "", ...lists.flatMap(list => list ?? [])];
@@ -187,6 +188,7 @@ export class TeamManager {
 	private readonly reviews = new Map<string, ReviewFlow>();
 	private readonly plannedReviews = new WeakSet<ReviewFlow>();
 	private readonly approveCheck?: ApproveCheck;
+	private readonly liveModel?: () => string | undefined;
 	private readonly writers = new Map<string, WriteReservation>();
 	private readonly events = new EventEmitter();
 	private readonly registry: TaskRegistry;
@@ -209,8 +211,10 @@ export class TeamManager {
 		activePingTimeoutMs?: number;
 		broadcastTimeoutMs?: number;
 		approveCheck?: ApproveCheck;
+		liveModel?: () => string | undefined;
 	}) {
 		this.approveCheck = options?.approveCheck;
+		this.liveModel = options?.liveModel;
 		this.config = options?.config ?? DEFAULT_TEAM_CONFIG;
 		this.registry = options?.registry ?? new TaskRegistry();
 		this.workerManager = options?.workerManager ?? new WorkerManager();
@@ -464,12 +468,33 @@ export class TeamManager {
 		return resolvePathScope({ profile, cwd, pathScope: brief.pathScope }, this.config, profile.tools);
 	}
 
-	previewPlan(input: WorkflowPlan, cwd: string) {
+	previewModels(request: Pick<DelegateTaskRequest, "profileName" | "reviewerProfile" | "taskClass" | "model" | "orchestratorModel">) {
+		const describe = (name: string, review = false) => {
+			const profile = this.config.profiles.find(p => p.name === name);
+			if (!profile) throw new Error(`Unknown team profile: ${name}`);
+			const { model, reason } = selectModel({ profile, orchestratorModel: request.orchestratorModel,
+				model: review ? undefined : request.model, taskClass: review ? undefined : request.taskClass }, this.config);
+			if (this.config.modelRouting?.enabled && !model?.trim()) throw new Error("No resolved worker model. Select a host model or pin the role.");
+			return `${model ?? "default"} (${reason})`;
+		};
+		return describe(request.profileName) + (request.reviewerProfile ? `; review: ${describe(request.reviewerProfile, true)}` : "");
+	}
+
+	private validateLiveModel(request: DelegateTaskRequest) {
+		if (!this.config.modelRouting?.enabled) return;
+		const preview = this.previewModels(request);
+		if (this.liveModel && preview !== this.previewModels({ ...request, orchestratorModel: this.liveModel() })) {
+			throw new Error("Host model changed. Review the model selection again.");
+		}
+	}
+
+	previewPlan(input: WorkflowPlan, cwd: string, orchestratorModel?: string) {
 		const plan = this.validatePlan(input, cwd);
 		const rows = plan.steps.map(step => {
 			const scope = this.planScope(step, cwd);
 			const conflict = this.planConflict(step, cwd);
-			return { scope, roots: writeRoots(scope, cwd), reason: [step.needs.length ? `needs ${step.needs.join(", ")}` : "", conflict].filter(Boolean).join("; ") || "ready" };
+			const models = this.previewModels({ ...step.brief, orchestratorModel });
+			return { scope, models, roots: writeRoots(scope, cwd), reason: [step.needs.length ? `needs ${step.needs.join(", ")}` : "", conflict].filter(Boolean).join("; ") || "ready" };
 		});
 		return { plan, rows };
 	}
@@ -494,7 +519,7 @@ export class TeamManager {
 		signal?.throwIfAborted();
 		if (this.disposed || this.routingMode !== "team" || (this.plan && !this.plan.finished)) throw new Error("Team unavailable or plan still active.");
 		const { cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel } = context;
-		const { plan, rows } = this.previewPlan(input, cwd);
+		const { plan, rows } = this.previewPlan(input, cwd, orchestratorModel);
 		this.plan?.stop();
 		this.plan = new WorkflowRun(this, plan, cwd, async (step, abort, hooks) => {
 			if (!orderedArrayEqual(rows[plan.steps.indexOf(step)]!.roots, writeRoots(this.planScope(step, cwd), cwd))) {
@@ -561,6 +586,7 @@ export class TeamManager {
 			);
 		}
 
+		this.validateLiveModel(request);
 		if (request.reuseWorkerId) {
 			if (request.reviewerProfile !== undefined) throw new Error("Review requires a fresh scoped writer.");
 			return this.reuseWorkerForTask(request, signal);
@@ -569,6 +595,7 @@ export class TeamManager {
 			{
 				cwd: request.cwd,
 				profile,
+				taskClass: request.taskClass,
 				pathScope: request.pathScope,
 				model: request.model,
 				orchestratorModel: request.orchestratorModel,
@@ -607,6 +634,7 @@ export class TeamManager {
 				task,
 				cwd: launchPlan.cwd,
 				model: launchPlan.model,
+				verifyModel: this.config.modelRouting?.enabled,
 				thinkingLevel: launchPlan.thinkingLevel,
 				tools: launchPlan.tools,
 				workerExtensions: launchPlan.workerExtensions,
@@ -638,6 +666,7 @@ export class TeamManager {
 			signal?.throwIfAborted();
 			this.events.emit("before_prompt", this.snapshot());
 			signal?.throwIfAborted();
+			this.validateLiveModel(request);
 			hooks?.beforePrompt();
 			plan?.beforePrompt();
 			this.validateWrite(owner, task);
@@ -962,6 +991,7 @@ export class TeamManager {
 			{
 				cwd: request.cwd,
 				profile: this.config.profiles.find((item) => item.name === request.profileName)!,
+				taskClass: request.taskClass,
 				pathScope: request.pathScope,
 				model: request.model,
 				orchestratorModel: request.orchestratorModel,
@@ -1012,7 +1042,9 @@ export class TeamManager {
 		const owner = this.reserveWrite(resolvedId, task, "reuse", request.writeScopeOverride);
 		let preparedWorker: ManagedWorkerRecord;
 		try {
+			if (this.config.modelRouting?.enabled) await this.workerManager.verifyReuseModel(resolvedId, signal);
 			await this.workerManager.refreshStats(resolvedId, signal);
+			this.validateLiveModel(request);
 			const refreshedWorker = this.workerManager.getWorker(resolvedId);
 			if (!refreshedWorker) throw new Error(`Cannot reuse worker ${resolvedId}: runtime record missing after stats refresh. Delegate fresh.`);
 			rejectSaturatedReuse(refreshedWorker.state);
@@ -1029,6 +1061,7 @@ export class TeamManager {
 			signal?.throwIfAborted();
 			this.events.emit("before_prompt", this.snapshot());
 			signal?.throwIfAborted();
+			this.validateLiveModel(request);
 			this.validateWrite(owner, task);
 		} catch (error) {
 			this.releaseWrite(owner);

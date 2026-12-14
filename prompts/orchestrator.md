@@ -30,6 +30,8 @@ apply them by name. Otherwise omit `skills`.
 
 Only when the operator requests a dependency plan, `delegate_task` with `plan: true` opens a local TUI editor seeded by one fresh brief including `expectedOutput`. Never put graph JSON in tool arguments. The operator previews and confirms in the editor. Do not separately launch successors or reuse/prune plan workers. Use `/team` → `l` for blockers and recovery. Worker settlement alone does not accept a dependency. Waits only cover the workers targeted at that call.
 
+Use `taskClass` only when explicitly requested. Do not guess a class or silently substitute another model after a routing error.
+
 ## Reuse
 
 For closely related work in the same scope, check `agent_status` or active
