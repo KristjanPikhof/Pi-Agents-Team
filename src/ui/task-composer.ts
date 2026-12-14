@@ -40,7 +40,7 @@ export class TaskComposer {
 		if (!cwd?.trim()) throw new Error("Enter a working directory.");
 		if (allowWrite && !roots.length) throw new Error("Add an explicit writable root.");
 		return {
-			goal, title: truncateToWidth(goal, 60), profileName: this.role.name, cwd,
+			goal, title: clean(truncateToWidth(goal, 60)), profileName: this.role.name, cwd,
 			acceptanceCriteria: this.values("Criterion"), requiredChecks: this.values("Check"), contextHints: this.values("Context"),
 			pathScope: roots.length ? { roots, allowWrite, allowReadOutsideRoots: false } : undefined,
 		};
@@ -60,8 +60,7 @@ export class TaskComposer {
 		}
 	}
 
-	handleInput(data: string): void | Promise<void> {
-		if (this.mode === "sending") return;
+	handleInput(data: string): void | "dismiss" | Promise<void> {
 		const field = this.fields[this.focus]!;
 		// Consume a whole bracketed paste before interpreting any shortcuts.
 		if (this.paste !== undefined || data.startsWith("\x1b[200~")) {
@@ -77,6 +76,10 @@ export class TaskComposer {
 			}
 			field.input.handleInput(`\x1b[200~${value}\x1b[201~`);
 			this.notice = "";
+			return;
+		}
+		if (this.mode === "sending") {
+			if (data === "q" || matchesKey(data, "escape")) return "dismiss";
 			return;
 		}
 		if (this.mode !== "edit") {
@@ -129,7 +132,7 @@ export class TaskComposer {
 		const header = palette.accentBold(edit ? `New task (${clean(this.role.name)}): ${policy}` : `Fresh task · ${policy}`);
 		const hints = edit ? ["Tab field · ^R role · ^N add", "Enter preview · Esc cancel"]
 			: this.mode === "conflict" ? ["[n]arrow [d]efer [o]verride"]
-			: this.mode === "sending" ? ["Launching…"]
+			: this.mode === "sending" ? ["Launching… Esc/q close dashboard"]
 			: [this.mode === "override" ? "[y] Override overlap + launch" : "[y] Launch fresh", "[e] Edit · ↑↓ scroll"];
 		const lines = this.fields.flatMap(({ label, input }, index) => {
 			if (edit && index === this.focus) {

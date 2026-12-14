@@ -1602,6 +1602,7 @@ export function createTeamDashboardOverlayComponent(
 			if (disposed) return;
 			if (composer) {
 				const pending = composer.handleInput(data);
+				if (pending === "dismiss") return finish();
 				pending?.then(() => { if (!disposed) requestRender(); });
 				requestRender();
 				return;

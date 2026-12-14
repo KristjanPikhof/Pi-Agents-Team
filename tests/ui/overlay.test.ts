@@ -1539,6 +1539,57 @@ test("new task modal calls delegateTask fresh (never reuses the selected worker)
 	assert.equal(calls.delegates[0]!.reuseWorkerId, undefined, "expected fresh delegate, not silent reuse");
 });
 
+test("pending launches allow dashboard dismissal without resubmission or late renders", async () => {
+	for (const key of ["q", "\x1b"]) {
+		const state = makeState(0);
+		const manager = makeFakeManager({ state });
+		let launches = 0, closed = 0, renders = 0;
+		let settle!: () => void;
+		const pending = new Promise<void>(resolve => { settle = resolve; });
+		const delegate = manager.delegateTask.bind(manager);
+		manager.delegateTask = async request => {
+			launches++;
+			await pending;
+			if (key === "q") throw new Error("late rejection");
+			return delegate(request);
+		};
+		const tui = { terminal: { rows: 24, columns: 32 }, requestRender() { renders++; } };
+		const component = createTeamDashboardOverlayComponent(tui, manager, state, () => { closed++; });
+		for (const ch of "nRead\ryy") component.handleInput(ch);
+		component.handleInput("\x1b[200~");
+		component.handleInput(key);
+		component.handleInput("\x1b[201~");
+		assert.equal(closed, 0);
+		component.handleInput(key);
+		assert.equal(closed, 1);
+		const before = renders;
+		for (const ch of "ynRead\ryq") component.handleInput(ch);
+		settle();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(launches, 1);
+		assert.equal(closed, 1);
+		assert.equal(renders, before);
+	}
+});
+
+test("long composer goals produce plain width-limited task titles", async () => {
+	const { component, manager } = makeComponent({ state: makeState(0) });
+	const goal = "界".repeat(40);
+	let title = "", submittedGoal = "";
+	const delegate = manager.delegateTask.bind(manager);
+	manager.delegateTask = async request => {
+		title = request.title;
+		submittedGoal = request.goal;
+		return delegate(request);
+	};
+	for (const ch of `n${goal}\ry`) component.handleInput(ch);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(submittedGoal, goal);
+	assert.match(title, /^界+/);
+	assert.doesNotMatch(title, /\x1b/);
+	assert.ok(visibleWidth(title) <= 60);
+});
+
 test("compose fixer work with live owners, retain rejected input and require explicit override", async t => {
 	const transports: MockWorkerTransport[] = [];
 	const runtime = new WorkerManager(() => {
