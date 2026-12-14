@@ -1,5 +1,9 @@
 # Pi Agents Team architecture
 
+## Dependency graph preflight
+
+`TeamManager.validatePlan` checks the entire in-memory graph (1–16 logical steps, parallelism 1–4) before allocating any worker. IDs are unique, case-sensitive ASCII names; `needs` names direct predecessors. Removing ready waves in declaration order rejects missing dependencies and cycles independently of runtime IDs. Each fresh brief declares its own profile, expected output and permissions, never a reuse or conflict override. Preflight applies launch policy and checks review eligibility even for downstream nodes; it neither reserves paths nor authorizes future launches.
+
 ## TL;DR
 
 One visible Pi session stays the orchestrator. All bounded work moves into RPC-backed background workers spawned via `pi --mode rpc`. The orchestrator never mirrors worker transcripts into its own context: it reads compact runtime state plus a verbatim `<final_answer>` block per worker and synthesizes from that.

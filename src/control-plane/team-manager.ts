@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { DEFAULT_TEAM_CONFIG } from "../config.js";
 import { RpcOutcomeUnknownError } from "../runtime/rpc-client.js";
+import type { WorkflowPlan } from "../types.js";
+import { validateGraph } from "./workflow-plan.js";
 import { ReviewFlow, type ReviewLaunch } from "./review-flow.js";
 import type { ApproveCheck } from "./local-check.js";
 import { TaskRegistry, type VerificationEvidence, type WriteOwner } from "./task-registry.js";
@@ -430,6 +432,27 @@ export class TeamManager {
 		void flow.retry().then(() => this.events.emit("state_change", this.snapshot()));
 	}
 
+	validatePlan(input: WorkflowPlan, cwd: string) {
+		return validateGraph(input, ({ brief }) => {
+			const request = { ...brief, cwd };
+			validateBrief(request);
+			const profile = this.config.profiles.find(p => p.name === brief.profileName);
+			if (!profile) throw new Error(`Unknown team profile: ${brief.profileName}`);
+			const { pathScope } = applyLaunchPolicy({ profile, cwd, pathScope: brief.pathScope }, this.config);
+			writeRoots(pathScope, cwd);
+			if (brief.reviewerProfile !== undefined) {
+				const task = { ...request, taskId: "preview", requestedBy: "orchestrator" as const, pathScope,
+					contextHints: brief.contextHints ?? [], createdAt: Date.now() };
+				this.createReview(request, task).stopWithoutCascade();
+			}
+		});
+	}
+
+	private createReview(request: DelegateTaskRequest, task: DelegatedTaskInput) {
+		return new ReviewFlow(this, request, task,
+			(child, abort, step) => this.launchTask(child, abort, step), this.approveCheck);
+	}
+
 	async delegateTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {
 		return this.launchTask(request, signal);
 	}
@@ -470,8 +493,7 @@ export class TeamManager {
 		const task = this.createTask(request, launchPlan.pathScope, skills);
 		const { taskId } = task;
 
-		const flow = request.reviewerProfile === undefined ? undefined : new ReviewFlow(this, request, task,
-			(child, abort, step) => this.launchTask(child, abort, step), this.approveCheck);
+		const flow = request.reviewerProfile === undefined ? undefined : this.createReview(request, task);
 		if (hooks || flow) task.reviewStep = hooks?.step ?? "implementation";
 		const owner = this.reserveWrite(workerId, task, "launch", request.writeScopeOverride);
 		if (flow) {

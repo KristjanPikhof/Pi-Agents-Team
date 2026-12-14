@@ -299,6 +299,17 @@ export interface TaskBrief {
 	skills?: string[];
 }
 
+export interface WorkflowStep {
+	id: string;
+	needs: string[];
+	brief: Omit<TaskBrief, "cwd"> & { expectedOutput: string };
+}
+
+export interface WorkflowPlan {
+	parallelism: number;
+	steps: WorkflowStep[];
+}
+
 export interface DelegatedTaskInput extends TaskBrief {
 	reviewStep?: "implementation" | "review";
 	taskId: string;
