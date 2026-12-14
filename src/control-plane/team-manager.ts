@@ -385,9 +385,10 @@ export class TeamManager {
 		this.releaseWrite(owner);
 	}
 
-	private async promptTask(workerId: string, task: DelegatedTaskInput, owner?: WriteReservation): Promise<void> {
+	private async promptTask(workerId: string, task: DelegatedTaskInput, owner?: WriteReservation, signal?: AbortSignal): Promise<void> {
 		try {
-			await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task));
+			await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task), signal);
+			signal?.throwIfAborted();
 		} catch (error) {
 			this.releaseWrite(owner);
 			throw error;
@@ -466,13 +467,13 @@ export class TeamManager {
 		const task = this.createTask(request, launchPlan.pathScope, skills);
 		const { taskId } = task;
 
-		const flow = request.reviewerProfile === undefined ? undefined : new ReviewFlow(this, request, task.pathScope,
+		const flow = request.reviewerProfile === undefined ? undefined : new ReviewFlow(this, request, task,
 			(child, abort, step) => this.launchTask(child, abort, step), this.approveCheck);
 		if (hooks || flow) task.reviewStep = hooks?.step ?? "implementation";
 		const owner = this.reserveWrite(workerId, task, "launch", request.writeScopeOverride);
 		if (flow) {
-			signal = signal ? AbortSignal.any([signal, flow.signal]) : flow.signal;
-			flow.ids.add(workerId);
+			flow.bind(workerId, signal);
+			signal = flow.signal;
 			this.reviews.set(workerId, flow);
 		}
 		hooks?.allocated(workerId);
@@ -503,6 +504,7 @@ export class TeamManager {
 				signal,
 			});
 		} catch (error) {
+			flow?.stopWithoutCascade();
 			this.reviews.delete(workerId);
 			this.releaseWrite(owner);
 			this.registry.removeWorker(workerId);
@@ -519,6 +521,7 @@ export class TeamManager {
 			hooks?.beforePrompt();
 			this.validateWrite(owner, task);
 		} catch (error) {
+			flow?.stopWithoutCascade();
 			this.reviews.delete(workerId);
 			this.releaseWrite(owner);
 			try {
@@ -532,7 +535,7 @@ export class TeamManager {
 			this.events.emit("state_change", this.snapshot());
 			throw error;
 		}
-		await this.promptTask(workerId, task, owner);
+		await this.promptTask(workerId, task, owner, task.reviewStep ? signal : undefined);
 		const liveWorker = this.workerManager.getWorker(workerId);
 		if (liveWorker) {
 			this.registry.upsertWorker(liveWorker.state);
@@ -560,8 +563,8 @@ export class TeamManager {
 		};
 	}
 
-	verifyWorker(workerId: string, taskId: string, approve?: ApproveCheck, signal?: AbortSignal) {
-		return this.registry.verifyWorker(workerId, taskId, () => this.workerManager.getVerificationRun(workerId), approve, signal);
+	verifyWorker(workerId: string, taskId: string, approve?: ApproveCheck, signal?: AbortSignal, validate?: (entry: VerificationEvidence) => boolean) {
+		return this.registry.verifyWorker(workerId, taskId, () => this.workerManager.getVerificationRun(workerId), approve, signal, validate);
 	}
 
 	/** Call again immediately before review, acceptance and handoff. */

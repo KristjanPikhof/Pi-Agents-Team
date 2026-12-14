@@ -37,7 +37,7 @@ export class TaskRegistry {
 	}
 
 	async verifyWorker(workerId: string, taskId: string, live: () => VerificationRun | undefined,
-		approve?: ApproveCheck, signal?: AbortSignal): Promise<VerificationEvidence | undefined> {
+		approve?: ApproveCheck, signal?: AbortSignal, validate?: (entry: VerificationEvidence) => boolean): Promise<VerificationEvidence | undefined> {
 		const run = live();
 		const worker = this.state.activeWorkers[workerId];
 		const task = worker?.currentTask;
@@ -47,6 +47,7 @@ export class TaskRegistry {
 		const fingerprint = this.revision(workerId, task);
 		if (!fingerprint) return undefined;
 		const entry = { ...run, evidenceId: randomUUID(), cwd: task.cwd, fingerprint };
+		if (validate && !validate(structuredClone(entry))) return undefined;
 		this.evidence.set(workerId, entry);
 		this.checking.add(workerId);
 		const current = () => this.evidence.get(workerId) === entry && live()?.runId === run.runId

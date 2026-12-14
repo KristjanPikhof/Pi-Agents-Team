@@ -57,7 +57,8 @@ function verifyObjects(objects: Map<string, string>, data: Buffer): void {
 }
 
 /** No diff drivers, clean filters, index refresh, or reliance on Git's stat cache. */
-export function fingerprintRevision(task: DelegatedTaskInput, workspace = launchWorkspace(task.cwd)): string | undefined {
+export function fingerprintRevision(task: DelegatedTaskInput, workspace = launchWorkspace(task.cwd),
+	onFile?: (path: string, digest: string) => void): string | undefined {
 	try {
 		const roots = task.pathScope?.roots;
 		requireValid(roots?.length && isAbsolute(task.cwd));
@@ -100,7 +101,9 @@ export function fingerprintRevision(task: DelegatedTaskInput, workspace = launch
 			inside(physical);
 			add(path, physical, stat.mode);
 			if (stat.isSymbolicLink()) {
-				add(readlinkSync(path, { encoding: "buffer" }).toString("base64"));
+				const target = readlinkSync(path, { encoding: "buffer" }).toString("base64");
+				add(target);
+				onFile?.(path, `link:${target}`);
 				visit(physical, depth + 1);
 			} else if (stat.isDirectory()) {
 				const dir = opendirSync(path);
@@ -132,7 +135,9 @@ export function fingerprintRevision(task: DelegatedTaskInput, workspace = launch
 						content.update(chunk.subarray(0, n));
 					}
 					requireValid(size === stat.size && fstatSync(fd).ctimeMs === stat.ctimeMs);
-					add(content.digest("hex"));
+					const digest = content.digest("hex");
+					add(digest);
+					onFile?.(physical, `${stat.mode}:${digest}`);
 				} finally {
 					closeSync(fd);
 				}

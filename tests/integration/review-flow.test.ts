@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -34,6 +34,7 @@ function fixture(t: TestContext, approveCheck?: NonNullable<ConstructorParameter
 	const request = { title: "Edit", goal: "Change a", profileName: "fixer", reviewerProfile: "auditor", cwd,
 		pathScope: { roots: ["a"], allowWrite: true, allowReadOutsideRoots: false } };
 	async function settle(index: number, answer: string, aborted = false) {
+		if (team.getWorkerStatus(`w${index + 1}`)?.currentTask?.reviewStep === "implementation" && !index) writeFileSync(file, "implementation");
 		const transport = transports[index]!;
 		transport.completePrompt(`<final_answer>${answer}</final_answer>`);
 		transport.writeEvent({ type: "agent_settled", aborted });
@@ -49,7 +50,7 @@ test("review waits for settlement, launches a fresh restricted configured role w
 	const { team, request, transports, file, runtime, prompt } = fixture(t);
 	await team.delegateTask(request);
 	writeFileSync(file, "current");
-	transports[0]!.completePrompt(`private transcript<final_answer>${ready}</final_answer>`);
+	transports[0]!.completePrompt(`<final_answer>${ready}</final_answer>`);
 	await waitForMicrotasks();
 	assert.equal(transports.length, 1);
 	transports[0]!.writeEvent({ type: "agent_settled" });
@@ -60,6 +61,49 @@ test("review waits for settlement, launches a fresh restricted configured role w
 	assert.equal(team.getWorkerStatus("w2")?.currentTask?.pathScope?.allowWrite, false);
 	assert.match(prompt(1), /Change a[\s\S]*[a-f0-9]{64}[\s\S]*lint reported[\s\S]*migration/);
 	assert.doesNotMatch(prompt(1), /private (transcript|detail)/);
+});
+
+test("caller abort during prompt dispatch and after ACK prevents all subsequent workflow launches", async t => {
+	for (const beforeAck of [true, false]) {
+		const { team, request, transports, file } = fixture(t);
+		const abort = new AbortController();
+		team.onBeforePrompt(() => {
+			if (beforeAck) transports[0]!.stdin.prependOnceListener("data", () => abort.abort());
+		});
+		const launch = team.delegateTask(request, abort.signal);
+		if (beforeAck) await assert.rejects(launch, /abort/i);
+		else { await launch; abort.abort(); }
+		writeFileSync(file, "changed");
+		await waitForMicrotasks();
+		assert.equal(team.reviewReceipt("w1")?.state, "stopped");
+		assert.equal(transports.length, 1);
+		assert.equal(team.listWriteOwners().length, 0);
+	}
+});
+
+test("single canonical implementation, scoped coverage and fixed physical roots precede check consent", async t => {
+	for (const invalid of ["duplicate", "noncanonical", "outside", "omitted", "retarget", "missing risks", "unchanged"]) {
+		let asked = 0;
+		const { team, request, transports } = fixture(t, async () => { asked++; return undefined; });
+		const src = join(request.cwd, "src");
+		const other = join(request.cwd, "other");
+		const alias = join(request.cwd, "alias");
+		mkdirSync(src); mkdirSync(other);
+		symlinkSync(src, alias, "junction");
+		await team.delegateTask({ ...request, pathScope: { ...request.pathScope, roots: ["alias"] }, requiredChecks: ["test"] });
+		if (invalid === "retarget") { rmSync(alias); symlinkSync(other, alias, "junction"); }
+		if (invalid !== "unchanged") writeFileSync(join(alias, "a"), "implementation");
+		if (invalid === "omitted") writeFileSync(join(alias, "b"), "unreported");
+		const body = ready.replace("- a", invalid === "outside" ? "- ../outside" : "- alias/a");
+		const answer = `<final_answer>${body}</final_answer>`;
+		transports[0]!.completePrompt(invalid === "duplicate" ? `${answer}<final_answer>implementation: failed</final_answer>`
+			: invalid === "noncanonical" ? answer.replaceAll("final_answer", "final-answer")
+			: invalid === "missing risks" ? answer.replace("risks: migration", "") : answer);
+		transports[0]!.writeEvent({ type: "agent_settled" });
+		await waitForMicrotasks();
+		assert.equal(asked, 0, invalid);
+		assert.equal(transports.length, 1, invalid);
+	}
 });
 
 test("one authorized repair, new content and one fresh recheck; repeated blockers and duplicate events stop", async t => {
@@ -89,6 +133,7 @@ test("approval, incomplete or stale verdicts, prose and replayed tags never star
 	for (const variant of ["happy", "incomplete", "wrong", "prose", "duplicate", "stale"]) {
 		const start = transports.length;
 		await team.delegateTask(request);
+		writeFileSync(file, variant);
 		await settle(start, ready);
 		const index = start + 1;
 		const block = verdict(index, "block");
