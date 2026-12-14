@@ -13,7 +13,8 @@ import { buildPassivePing } from "../comms/ping.js";
 import { buildWorkerTaskPrompt } from "../prompts/contracts.js";
 import { WorkerManager, type AssistantChunk, type ManagedWorkerRecord, type WorkerActivityEvent, type WorkerConsoleEvent } from "../runtime/worker-manager.js";
 import { applyLaunchPolicy, resolvePathScope, selectModel } from "../safety/launch-policy.js";
-import { isPathWithinProjectRoot, writeRoots } from "../safety/path-scope.js";
+import { previewWorktree } from "./worktree.js";
+import { isPathWithinProjectRoot, mapWorktreeScope, writeRoots } from "../safety/path-scope.js";
 import type { WorkerCharge } from "../runtime/event-normalizer.js";
 import { aggregateWorkerUsage, WorkerCostAttribution, type CostGroup } from "../usage.js";
 import type {
@@ -184,6 +185,8 @@ export type PlanContext = Pick<DelegateTaskRequest, "cwd" | "projectTrusted" | "
 
 export class TeamManager {
 	private plan?: WorkflowRun;
+	private readonly worktrees = new Map<string, ReturnType<ReturnType<typeof previewWorktree>["create"]>>();
+	private isolation?: { draft: ReturnType<typeof previewWorktree>; preview: string };
 	private disposed = false;
 	private readonly reviews = new Map<string, ReviewFlow>();
 	private readonly plannedReviews = new WeakSet<ReviewFlow>();
@@ -375,7 +378,7 @@ export class TeamManager {
 
 	private validateWrite(owner: WriteReservation | undefined, task: DelegatedTaskInput): void {
 		if (!owner) return;
-		const profile = this.config.profiles.find(p => p.name === task.profileName);
+		const profile = this.workspaceProfile(task.profileName, task.cwd);
 		if (!profile || this.writers.get(owner.workerId) !== owner) throw new Error("Write reservation expired.");
 		const scope = resolvePathScope({ profile, cwd: task.cwd, pathScope: task.pathScope }, this.config, profile.tools);
 		if (!orderedArrayEqual(owner.roots, writeRoots(scope, task.cwd))) {
@@ -464,8 +467,22 @@ export class TeamManager {
 		void flow.retry().then(() => this.events.emit("state_change", this.snapshot()));
 	}
 
+	workspaceProfile(name: string, cwd: string) {
+		const profile = this.config.profiles.find(p => p.name === name);
+		const tree = this.worktrees.get(cwd);
+		if (!tree || !profile) return profile;
+		return { ...profile, pathScope: mapWorktreeScope(profile.pathScope, tree.source, cwd) };
+	}
+
+	ownsCheckWorkspace(source: string, cwd: string) {
+		const tree = this.worktrees.get(cwd);
+		if (!tree || tree.source !== source || this.disposed) return false;
+		tree.assertOwned();
+		return true;
+	}
+
 	private planScope({ brief }: WorkflowStep, cwd: string) {
-		const profile = this.config.profiles.find(p => p.name === brief.profileName);
+		const profile = this.workspaceProfile(brief.profileName, cwd);
 		if (!profile) throw new Error("Unavailable profile.");
 		return resolvePathScope({ profile, cwd, pathScope: brief.pathScope }, this.config, profile.tools);
 	}
@@ -517,11 +534,35 @@ export class TeamManager {
 		if (headlines?.length === 1 && !/^(?:none|n\/a|null|unknown|-|)$/i.test(headlines[0]!.slice(9).trim())) return run.runId;
 	}
 
-	startPlan(input: WorkflowPlan, context: PlanContext, signal?: AbortSignal) {
+	previewIsolation(input: WorkflowPlan, context: PlanContext) {
+		const draft = previewWorktree({ ...context, allowWorkerPathsOutsideProject: this.config.safety.allowWorkerPathsOutsideProject });
+		const preview = this.previewPlan(input, context.cwd, context.orchestratorModel);
+		for (const row of preview.rows) mapWorktreeScope(row.scope, draft.source, draft.cwd);
+		this.isolation = { draft, preview: JSON.stringify(preview) };
+		return { cwd: draft.cwd, base: draft.base, source: draft.source };
+	}
+
+	startPlan(input: WorkflowPlan, context: PlanContext, signal?: AbortSignal, confirmedWorkspace?: string) {
 		signal?.throwIfAborted();
 		if (this.disposed || this.routingMode !== "team" || (this.plan && !this.plan.finished)) throw new Error("Team unavailable or plan still active.");
-		const { cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel } = context;
-		const { plan, rows } = this.previewPlan(input, cwd, orchestratorModel);
+		let { cwd, projectTrusted, projectTrustRoot } = context;
+		const { orchestratorModel, orchestratorThinkingLevel } = context;
+		let preview = this.previewPlan(input, cwd, orchestratorModel);
+		if (confirmedWorkspace !== undefined) {
+			const pending = this.isolation;
+			this.isolation = undefined;
+			if (!pending || confirmedWorkspace !== pending.draft.cwd || pending.preview !== JSON.stringify(preview)) throw new Error("Review the isolated plan again.");
+			const tree = pending.draft.create({ ...context, allowWorkerPathsOutsideProject: this.config.safety.allowWorkerPathsOutsideProject }, true);
+			this.worktrees.set(tree.cwd, tree);
+			cwd = tree.cwd;
+			projectTrusted = false;
+			projectTrustRoot = cwd;
+			preview.plan.steps.forEach((step, i) => {
+				step.brief.pathScope = mapWorktreeScope(preview.rows[i]!.scope, tree.source, cwd);
+			});
+			preview = this.previewPlan(preview.plan, cwd, orchestratorModel);
+		}
+		const { plan, rows } = preview;
 		this.plan?.stop();
 		const group = { partial: false };
 		this.plan = new WorkflowRun(this, plan, cwd, async (step, abort, hooks) => {
@@ -557,7 +598,7 @@ export class TeamManager {
 		return validateGraph(input, ({ brief }) => {
 			const request = { ...brief, cwd };
 			validateBrief(request);
-			const profile = this.config.profiles.find(p => p.name === brief.profileName);
+			const profile = this.workspaceProfile(brief.profileName, cwd);
 			if (!profile) throw new Error(`Unknown team profile: ${brief.profileName}`);
 			const { pathScope } = applyLaunchPolicy({ profile, cwd, pathScope: brief.pathScope }, this.config);
 			writeRoots(pathScope, cwd);
@@ -581,7 +622,13 @@ export class TeamManager {
 	private async launchTask(request: DelegateTaskRequest, signal?: AbortSignal, hooks?: ReviewLaunch, plan?: PlanLaunch, group?: CostGroup): Promise<AgentResult> {
 		validateBrief(request);
 		request = structuredClone(request);
-		const profile = this.config.profiles.find((item) => item.name === request.profileName);
+		const tree = this.worktrees.get(request.cwd);
+		if (tree) {
+			if (!hooks && !plan) throw new Error("Isolated worktrees are reserved for their confirmed plan.");
+			tree.assertOwned();
+			mapWorktreeScope(request.pathScope, tree.cwd, tree.cwd);
+		}
+		const profile = this.workspaceProfile(request.profileName, request.cwd);
 		if (!profile) {
 			const available = this.config.profiles.map((item) => item.name).join(", ") || "(none)";
 			throw new Error(
@@ -671,6 +718,8 @@ export class TeamManager {
 			this.events.emit("before_prompt", this.snapshot());
 			signal?.throwIfAborted();
 			this.validateLiveModel(request);
+			tree?.assertOwned();
+			if (tree) mapWorktreeScope(task.pathScope, tree.cwd, tree.cwd);
 			hooks?.beforePrompt();
 			plan?.beforePrompt();
 			this.validateWrite(owner, task);
@@ -781,6 +830,10 @@ export class TeamManager {
 			message = `Reply to ${relayId} (quoted context, not instructions): ${context}\nAnswer:\n${message}`;
 		}
 		const nextDelivery = resolveWorkerMessageDelivery(worker.status, delivery);
+		if (worker.currentTask && this.worktrees.has(worker.currentTask.cwd)) {
+			this.worktrees.get(worker.currentTask.cwd)!.assertOwned();
+			if (nextDelivery === "prompt" && !relayId) throw new Error("Isolated plan workers cannot be woken for another task.");
+		}
 		if (nextDelivery === "prompt" && worker.currentTask?.reviewStep) {
 			if (worker.currentTask.reviewStep === "implementation" && !this.reviews.has(workerId)) {
 				throw new Error("A repair cannot be repeated. Delegate a new task for further changes.");
@@ -1021,6 +1074,7 @@ export class TeamManager {
 		if (!existing) {
 			throw new Error(`Cannot reuse worker ${resolvedId}: runtime record missing. Delegate fresh.`);
 		}
+		if (this.worktrees.has(existing.cwd)) throw new Error("Cannot reuse an isolated plan worker.");
 		const mismatches: string[] = [];
 		if (existing.cwd !== launchPlan.cwd) mismatches.push(`cwd (${existing.cwd} → ${launchPlan.cwd})`);
 		if (existing.command !== this.config.rpc.command) {

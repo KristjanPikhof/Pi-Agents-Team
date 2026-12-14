@@ -54,7 +54,7 @@ export class ReviewFlow {
 	constructor(private team: TeamManager, request: DelegateTaskRequest, task: DelegatedTaskInput,
 		private launch: Launch, private approve?: ApproveCheck) {
 		const scope = task.pathScope;
-		const role = team.config.profiles.find(p => p.name === request.reviewerProfile);
+		const role = team.workspaceProfile(request.reviewerProfile ?? "", request.cwd);
 		if (team.routingMode !== "team" || !scope?.allowWrite || request.reuseWorkerId || !role || role.name === request.profileName
 			|| role.writePolicy !== "read-only" || role.extensions?.length || !role.tools.includes("read")) {
 			throw new Error("Review requires a fresh scoped writer and a distinct configured read-only role with read and no extensions.");

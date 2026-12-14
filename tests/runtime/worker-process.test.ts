@@ -29,6 +29,12 @@ test("buildWorkerProcessArgs maps untrusted project decision to --no-approve", (
 	assert.ok(!args.includes("--approve"));
 });
 
+test("no-approve fails closed with conflicting launch flags", () => {
+	for (const flag of ["--approve", "-a", "--"]) {
+		assert.throws(() => buildWorkerProcessArgs({ cwd: process.cwd(), baseArgs: [flag], projectTrust: "no-approve" }), /conflict/);
+	}
+});
+
 test("buildWorkerProcessArgs omits project trust flags when decision is unknown", () => {
 	const args = buildWorkerProcessArgs({ cwd: process.cwd() });
 	assert.ok(!args.includes("--approve"));

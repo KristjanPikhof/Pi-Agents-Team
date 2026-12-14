@@ -287,7 +287,12 @@ export function buildWorkerProcessArgs(options: WorkerProcessOptions): string[] 
 	const args = [...(options.baseArgs ?? ["--mode", "rpc", "--no-session"])];
 
 	if (options.projectTrust === "approve") args.push("--approve");
-	if (options.projectTrust === "no-approve") args.push("--no-approve");
+	if (options.projectTrust === "no-approve") {
+		if ([...args, ...options.extraArgs ?? []].some(arg => arg === "--" || arg === "-a" || arg === "--approve")) {
+			throw new Error("Configured worker arguments conflict with --no-approve.");
+		}
+		args.push("--no-approve");
+	}
 	if (options.model) args.push("--model", options.model);
 	if (options.thinkingLevel) args.push("--thinking", options.thinkingLevel);
 	if (options.tools) {

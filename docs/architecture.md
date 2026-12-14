@@ -74,6 +74,8 @@ Package entrypoint (dist/extensions/index.js for npm; extensions/index.ts for lo
 
 `control-plane/worktree.ts` separates read-only preview from explicit creation. Ownership is a live capability tied to directory identities, the linked Git administrative directory and the original common repository. A path or Git listing alone never supplies ownership. No capability is serialized.
 
+`TeamManager` matches the confirmation to a fresh plan preview, maps normalized request and profile roots into one linked checkout, and reruns launch policy there. The scheduler has one cwd for the entire graph, including review children. Thus no credential crosses workspaces. Before prompts, recheck ownership and physical scope. RPC uses `--no-approve`; a local check still requires separate operator confirmation for that owned cwd.
+
 ## Delegation flow
 
 ```text

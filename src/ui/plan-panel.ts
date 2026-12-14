@@ -3,7 +3,7 @@ import type { PlanContext, TeamManager } from "../control-plane/team-manager.js"
 import type { WorkflowPlan } from "../types.js";
 import { sanitizeTerminalText, type ThemedPalette } from "./theme.js";
 
-type Manager = Pick<TeamManager, "planView" | "previewPlan" | "startPlan" | "planAction">;
+type Manager = Pick<TeamManager, "planView" | "previewPlan" | "previewIsolation" | "startPlan" | "planAction">;
 const plain = (value: string) => sanitizeTerminalText(value).replace(/[\n\u2028-\u202e\u2066-\u2069]/g, " ");
 const limit = 32768;
 
@@ -11,6 +11,7 @@ const limit = 32768;
 export class PlanPanel {
 	private input = new Input();
 	private preview?: ReturnType<Manager["previewPlan"]>;
+	private isolation?: ReturnType<Manager["previewIsolation"]>;
 	private editing: boolean;
 	private paste?: string;
 	private index = 0;
@@ -77,17 +78,22 @@ export class PlanPanel {
 			if (matchesKey(data, "up")) this.index = Math.max(0, this.index - 1);
 			else if (matchesKey(data, "down")) this.index++;
 			else if (this.preview) {
-				if (data === "e") { this.preview = undefined; this.editing = true; }
-				else if (data === "y" && this.shown) {
+				if (data === "e") { this.isolation = undefined; this.preview = undefined; this.editing = true; }
+				else if (data === "i" && this.shown) {
+					this.isolation = this.team.previewIsolation(this.preview.plan, this.context());
+					this.index = 0;
+					this.shown = false;
+				} else if (data === (this.isolation ? "I" : "y") && this.shown) {
 					const context = this.context();
 					const current = this.team.previewPlan(this.preview.plan, context.cwd, context.orchestratorModel);
 					if (JSON.stringify(current.rows) !== JSON.stringify(this.preview.rows)) {
 						this.preview = current;
+						this.isolation = undefined;
 						this.shown = false;
 						this.index = 0;
 						throw new Error("Ownership changed or model switched. Review again.");
 					}
-					this.team.startPlan(current.plan, context, this.signal);
+					this.team.startPlan(current.plan, context, this.signal, this.isolation?.cwd);
 					this.close(true);
 				}
 			} else if (data === "n") { this.context(); this.editing = true; }
@@ -116,7 +122,7 @@ export class PlanPanel {
 		} else if (this.preview) {
 			const { plan, rows: details } = this.preview;
 			title = `Preview · parallelism ${plan.parallelism}`;
-			hints = "[y] launch · [e] edit · ↑↓ scroll · Esc back";
+			hints = "[y] launch · [i] isolate · [e] edit · ↑↓ scroll · Esc back";
 			const lines = ["Ordinary steps use worker self-report."];
 			if (plan.steps.some(s => s.brief.reviewerProfile)) lines.unshift("Review shares before/after text including deletions. Allow one scoped repair and a fresh recheck per reviewed step.");
 			plan.steps.forEach(({ id, brief }, i) => {
@@ -124,6 +130,12 @@ export class PlanPanel {
 				lines.push(`${id} · ${brief.profileName} · ${row.reason} · ${row.models}`, JSON.stringify({ ...brief, pathScope: row.scope }));
 				if (row.roots.length) lines.push(`Write roots: ${JSON.stringify(row.roots)}`);
 			});
+			if (this.isolation) {
+				title = "Isolated plan · all steps share one worktree";
+				hints = "[I] create and launch · [e] edit · ↑↓ scroll · Esc back";
+				lines.unshift(`Detached at ${this.isolation.base}`, `Map roots from ${this.isolation.source} into ${this.isolation.cwd}`,
+					"No inherited project trust. Review and integrate manually. No automatic cleanup.");
+			}
 			const wrapped = lines.flatMap(line => wrapTextWithAnsi(plain(line), Math.max(1, width)));
 			this.index = Math.min(this.index, Math.max(0, wrapped.length - room));
 			body = wrapped.slice(this.index, this.index + room);

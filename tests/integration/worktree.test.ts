@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { DEFAULT_TEAM_CONFIG } from "../../src/config.js";
+import { TeamManager } from "../../src/control-plane/team-manager.js";
+import { WorkerManager } from "../../src/runtime/worker-manager.js";
+import { PlanPanel } from "../../src/ui/plan-panel.js";
+import { themedPalette } from "../../src/ui/theme.js";
+import { fixture } from "../control-plane/worktree-fixture.js";
+import { MockWorkerHandle, MockWorkerTransport, waitForMicrotasks } from "../runtime/test-helpers.js";
+
+function setup(t: TestContext) {
+	const { cwd, context, git } = fixture(t);
+	const transports: MockWorkerTransport[] = [];
+	const runtime = new WorkerManager(() => {
+		const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+		transports.push(transport);
+		return new MockWorkerHandle(transport);
+	});
+	const config = structuredClone(DEFAULT_TEAM_CONFIG);
+	const pathScope = { roots: [join(cwd, "a")], allowWrite: true, allowReadOutsideRoots: false };
+	config.profiles.find(p => p.name === "fixer")!.pathScope = pathScope;
+	const team = new TeamManager({ workerManager: runtime, config });
+	t.after(() => team.dispose());
+	const read = { title: "Inspect", goal: "Read a", profileName: "reviewer", expectedOutput: "Summary" };
+	const brief = { ...read, profileName: "fixer", reviewerProfile: "reviewer", pathScope };
+	const plan = { parallelism: 1, steps: [{ id: "write", needs: [], brief }, { id: "after", needs: ["write"], brief: read }] };
+	const settle = async (index: number, answer: string) => {
+		transports[index]!.completePrompt(`<final_answer>${answer}</final_answer>`);
+		transports[index]!.writeEvent({ type: "agent_settled" });
+		await waitForMicrotasks();
+	};
+	return { team, runtime, transports, plan, context, git, settle };
+}
+
+test("isolated plan confirmation is bound to the preview and refuses failures before spawn", async t => {
+	const { team, plan, context, transports } = setup(t);
+	const draft = team.previewIsolation(plan, context);
+	assert.throws(() => team.startPlan(plan, context, undefined, "different"), /again/);
+	assert.equal(existsSync(draft.cwd), false);
+	const next = team.previewIsolation(plan, context);
+	writeFileSync(join(context.cwd, "a"), "preserve");
+	assert.throws(() => team.startPlan(plan, context, undefined, next.cwd), /clean/);
+	assert.equal(existsSync(next.cwd), false);
+	await waitForMicrotasks();
+	assert.equal(transports.length, 0);
+});
+
+test("panel confirms one detached workspace for review, repair, recheck and gated successor", async t => {
+	const { team, plan, runtime, context, git, settle, transports } = setup(t);
+	let started = false;
+	const panel = new PlanPanel(team, () => context, value => { started = value; }, plan);
+	const render = () => panel.render(140, 30, themedPalette()).join("\n");
+	await panel.handleInput("\r");
+	assert.match(render(), /isolate/);
+	await panel.handleInput("i");
+	await panel.handleInput("I");
+	assert.equal(started, false);
+	assert.match(render(), /Detached at/);
+	await panel.handleInput("y");
+	assert.equal(started, false);
+	await panel.handleInput("I");
+	await waitForMicrotasks();
+	assert.equal(started, true, render());
+	const cwd = runtime.getLaunchSnapshot("w1")!.cwd;
+	assert.notEqual(cwd, context.cwd);
+	t.after(() => rmSync(dirname(cwd), { recursive: true, force: true }));
+	assert.ok(team.ownsCheckWorkspace(context.cwd, cwd));
+	assert.deepEqual(team.getWorkerStatus("w1")?.currentTask?.pathScope?.roots, [join(cwd, "a")]);
+	const ready = "implementation: ready\nchanged_files:\n- a\nverification: lint\nrisks: low\nheadline: changed";
+	for (const index of [0, 2]) {
+		const content = `isolated-${index}`;
+		writeFileSync(join(cwd, "a"), content);
+		await settle(index, ready);
+		assert.equal(transports.length, index + 2);
+		assert.equal(team.planView()!.rows[1]?.reason, "needs write");
+		const proof = String(transports[index + 1]!.commands.find(c => c.type === "prompt")?.message);
+		assert.ok(proof.includes(content));
+		await settle(index + 1, JSON.stringify(["review-v1", proof.match(/[a-f0-9]{64}/)?.[0], index ? "approve" : "block", ["a"], "checked", index ? [] : ["repair"]]));
+	}
+	assert.equal(team.planView()!.rows[0]?.reason, "accepted");
+	assert.equal(transports.length, 5);
+	for (let i = 1; i <= 5; i++) {
+		const launch = runtime.getLaunchSnapshot(`w${i}`)!;
+		assert.equal(launch.cwd, cwd);
+		assert.equal(launch.projectTrust, "no-approve");
+	}
+	await assert.rejects(team.delegateTask({ ...plan.steps[1]!.brief, cwd: context.cwd, reuseWorkerId: "w2" }), /isolated/);
+	assert.equal(readFileSync(join(context.cwd, "a"), "utf8"), "base\n");
+	assert.equal(git(context.cwd, "status", "--porcelain"), "");
+});
