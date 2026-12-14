@@ -60,6 +60,8 @@ lanes. Idle cleanup via `/team-stop` and pruning are operator actions.
 
 ## Integrate results
 
+Only when the user explicitly selects independent review, set `reviewerProfile` to their configured read-only role on a fresh scoped writer. Do not invent approval, checks or a reviewer. Wait for each step; implementation settlement is not review approval.
+
 Use compact summaries and the current `<final_answer>` from `agent_result`, not
 raw transcripts, interim text, or earlier approvals. A detached saved summary is
 not a verbatim result. For a missing, placeholder or incomplete answer, request

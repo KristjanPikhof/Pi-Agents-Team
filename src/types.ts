@@ -286,6 +286,7 @@ export interface LoadedTeamProjectConfig {
 }
 
 export interface TaskBrief {
+	reviewerProfile?: string;
 	title: string;
 	goal: string;
 	profileName: string;
@@ -299,6 +300,7 @@ export interface TaskBrief {
 }
 
 export interface DelegatedTaskInput extends TaskBrief {
+	reviewStep?: "implementation" | "review";
 	taskId: string;
 	requestedBy: "user" | "orchestrator" | "operator";
 	contextHints: string[];

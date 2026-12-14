@@ -13,6 +13,7 @@ export class TaskComposer {
 	private fields = labels.map(label => ({ label, input: new Input() }));
 	private focus = 0;
 	private roleIndex: number;
+	private reviewerProfile?: string;
 	private mode: "edit" | "preview" | "conflict" | "override" | "sending" = "edit";
 	private offset = 0;
 	private notice = "";
@@ -40,6 +41,7 @@ export class TaskComposer {
 		if (!cwd?.trim()) throw new Error("Enter a working directory.");
 		if (allowWrite && !roots.length) throw new Error("Add an explicit writable root.");
 		return {
+			reviewerProfile: this.reviewerProfile,
 			goal, title: clean(truncateToWidth(goal, 60)), profileName: this.role.name, cwd,
 			acceptanceCriteria: this.values("Criterion"), requiredChecks: this.values("Check"), contextHints: this.values("Context"),
 			pathScope: roots.length ? { roots, allowWrite, allowReadOutsideRoots: false } : undefined,
@@ -108,7 +110,14 @@ export class TaskComposer {
 				this.mode = "preview";
 				this.offset = 0;
 			} catch (error) { this.notice = String(error); }
-		} else if (matchesKey(data, "ctrl+r")) this.roleIndex = (this.roleIndex + 1) % this.roles.length;
+		} else if (matchesKey(data, "ctrl+r")) {
+			this.roleIndex = (this.roleIndex + 1) % this.roles.length;
+			this.reviewerProfile = undefined;
+		} else if (matchesKey(data, "ctrl+v")) {
+			const names = this.roles.filter(role => role.writePolicy === "read-only").map(role => role.name);
+			if (this.role.writePolicy !== "scoped-write" || !names.length) this.notice = "Select a writer with a read-only reviewer available.";
+			else this.reviewerProfile = names[names.indexOf(this.reviewerProfile ?? "") + 1];
+		}
 		else if (matchesKey(data, "tab") || matchesKey(data, "down")) this.focus = (this.focus + 1) % this.fields.length;
 		else if (matchesKey(data, "shift+tab") || matchesKey(data, "up")) this.focus = (this.focus + this.fields.length - 1) % this.fields.length;
 		else if (matchesKey(data, "ctrl+n")) {
@@ -143,6 +152,11 @@ export class TaskComposer {
 			const value = `${label}: ${text && !edit && (label === "Root" || label === "Cwd") ? JSON.stringify(text) : text || "-"}`;
 			return edit ? [value] : wrapTextWithAnsi(value, width);
 		});
+		if (policy === "write") {
+			const review = `^V review: ${clean(this.reviewerProfile ?? "off")}`;
+			if (edit) hints.unshift(review);
+			else lines.unshift(...wrapTextWithAnsi(review, width));
+		}
 		if (!edit) lines.unshift(...wrapTextWithAnsi(`Role: ${clean(this.role.name)}`, width));
 		for (const owner of owners) lines.push(...wrapTextWithAnsi(clean(`Owner ${owner.workerId}/${owner.taskId}: ${JSON.stringify(owner.roots)}`), width));
 		if (!edit && this.notice) lines.unshift(...wrapTextWithAnsi(clean(this.notice).substring(0, 32768), width).map(line => palette.warning(line)));

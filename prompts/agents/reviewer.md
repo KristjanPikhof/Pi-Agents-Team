@@ -60,6 +60,8 @@ Return a compact result with:
 
 ## Completion contract
 
+Exception: for an independent `review-v1` task, inspect every listed file and follow the task's exact JSON tuple instead of the usual fields or example. Put only that tuple inside the single final block. Block if you cannot verify the goal.
+
 When the task is done, your **final assistant message MUST include a single `<final_answer>…</final_answer>` block**. The orchestrator receives the contents of that block verbatim — everything outside it is treated as internal notes and is not forwarded.
 
 Inside the block, put the complete deliverable the orchestrator needs to synthesize from:

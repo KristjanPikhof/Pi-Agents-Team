@@ -106,6 +106,8 @@ Group each one-line `relay_question:` with its own `assumption:`, optional `urge
 
 Workers must **omit** `relay_question` entirely when they have nothing to ask. `extractRelayQuestions` treats values like `none`, `no`, `n/a`, `not needed`, `-`, `—`, `null`, `undefined` (case-insensitive, trailing punctuation stripped) as "no relay" and drops them. Writing `relay_question: none` is not a way to signal "no question"; it just gets ignored. The extension's relay toast also refuses to fire for empty/whitespace-only questions as a second line of defense.
 
+Only on an opted-in implementation, include `implementation: ready` on its own line after success, `changed_files` with plain scoped path bullets, `verification` and `risks`. The independent reviewer receives the goal, criteria, scoped revision and files, checks and risks, not the transcript. Its entire final block must be a JSON array `["review-v1", fingerprint, "approve" or "block", orderedFiles, reason, blockers]`. Use a nonempty reason, no blockers for approval, and specific strings for blocking findings. Prose cannot approve.
+
 Verification reports use the existing optional `verification`, `confirmed_findings` (or `findings`) and `next_recommendation` sections. A list of passing commands remains a worker claim. Neither a required check label nor a report authorizes execution. Ordinary results require no new fields.
 
 ## The `<final_answer>` contract

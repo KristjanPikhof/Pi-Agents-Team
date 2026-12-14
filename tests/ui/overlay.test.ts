@@ -146,7 +146,7 @@ interface FakeManagerCalls {
 	closes: string[];
 	cancels: string[];
 	prunes: number;
-	delegates: Array<{ profileName: string; goal: string; reuseWorkerId?: string }>;
+	delegates: Array<{ profileName: string; goal: string; reuseWorkerId?: string; reviewerProfile?: string }>;
 }
 
 function makeFakeManager(options: FakeManagerOptions): TeamManager {
@@ -194,7 +194,7 @@ function makeFakeManager(options: FakeManagerOptions): TeamManager {
 			return [];
 		},
 		delegateTask: async (request: { profileName: string; goal: string; reuseWorkerId?: string }) => {
-			calls.delegates.push({ profileName: request.profileName, goal: request.goal, reuseWorkerId: request.reuseWorkerId });
+			calls.delegates.push(request);
 			return { worker: options.state.activeWorkers[Object.keys(options.state.activeWorkers)[0]]! };
 		},
 		routingMode: options.routingMode ?? "team",
@@ -1643,6 +1643,16 @@ test("compose fixer work with live owners, retain rejected input and require exp
 	assert.deepEqual(worker.currentTask?.contextHints, ["Keep API"]);
 	assert.equal(runtime.getLaunchSnapshot(worker.workerId)?.projectTrust, "no-approve");
 	assert.equal(runtime.getLaunchSnapshot(worker.workerId)?.model, "demo/model");
+});
+
+test("composer requires explicit choice of a configured review role", async () => {
+	const { component, manager, calls } = makeComponent({ state: makeState(0) });
+	Object.assign(manager, { config: { profiles: [{ name: "builder", writePolicy: "scoped-write" }, { name: "audit", writePolicy: "read-only" }] } });
+	for (const key of "nEdit\tsrc\x16\r") component.handleInput(key);
+	assert.match(renderPlain(component, 100).join("\n"), /review: audit/);
+	component.handleInput("y");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(calls.delegates[0]!.reviewerProfile, "audit");
 });
 
 test("composer cycles configured roles, rejects hostile paste and respects solo, cancel and disposal", async () => {

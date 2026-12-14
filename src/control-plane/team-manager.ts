@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { DEFAULT_TEAM_CONFIG } from "../config.js";
 import { RpcOutcomeUnknownError } from "../runtime/rpc-client.js";
+import { ReviewFlow, type ReviewLaunch } from "./review-flow.js";
 import type { ApproveCheck } from "./local-check.js";
 import { TaskRegistry, type VerificationEvidence, type WriteOwner } from "./task-registry.js";
 import { resolveWorkerMessageDelivery, type WorkerMessageDeliveryResolved } from "../comms/agent-messaging.js";
@@ -86,7 +87,7 @@ export function validateBrief(brief: TaskBrief): void {
 	const { title, goal, profileName, cwd, pathScope, skills, expectedOutput, contextHints, acceptanceCriteria, requiredChecks } = brief;
 	const lists = [pathScope?.roots, skills, contextHints, acceptanceCriteria, requiredChecks];
 	if (lists.some(list => list && (!Array.isArray(list) || list.length > 128))) throw new Error("Use at most 128 entries per brief list.");
-	const fields = [title, goal, profileName, cwd, expectedOutput ?? "", ...lists.flatMap(list => list ?? [])];
+	const fields = [title, goal, profileName, brief.reviewerProfile ?? "", cwd, expectedOutput ?? "", ...lists.flatMap(list => list ?? [])];
 	if (fields.some(value => typeof value !== "string") || fields.reduce((size, value) => size + value.length, 0) > 32768) {
 		throw new Error("Task brief must contain at most 32768 characters of text.");
 	}
@@ -176,6 +177,8 @@ interface WriteReservation extends WriteOwner {
 }
 
 export class TeamManager {
+	private readonly reviews = new Map<string, ReviewFlow>();
+	private readonly approveCheck?: ApproveCheck;
 	private readonly writers = new Map<string, WriteReservation>();
 	private readonly events = new EventEmitter();
 	private readonly registry: TaskRegistry;
@@ -197,7 +200,9 @@ export class TeamManager {
 		displayCost?: boolean;
 		activePingTimeoutMs?: number;
 		broadcastTimeoutMs?: number;
+		approveCheck?: ApproveCheck;
 	}) {
+		this.approveCheck = options?.approveCheck;
 		this.config = options?.config ?? DEFAULT_TEAM_CONFIG;
 		this.registry = options?.registry ?? new TaskRegistry();
 		this.workerManager = options?.workerManager ?? new WorkerManager();
@@ -229,6 +234,7 @@ export class TeamManager {
 
 	setRoutingMode(mode: RoutingMode): void {
 		if (this._routingMode === mode) return;
+		if (mode === "solo") this.stopReviews();
 		this._routingMode = mode;
 		this.events.emit("state_change", this.snapshot());
 	}
@@ -278,6 +284,8 @@ export class TeamManager {
 	}
 
 	restore(state: PersistedTeamState): void {
+		this.stopReviews();
+		this.reviews.clear();
 		const restored = structuredClone(state);
 		for (const worker of Object.values(restored.activeWorkers)) {
 			if (!this.workerManager.hasWorker(worker.workerId)) worker.detached = true;
@@ -392,7 +400,19 @@ export class TeamManager {
 		};
 	}
 
+	private stopReviews() {
+		for (const flow of this.reviews.values()) flow.stop();
+	}
+
+	private stopReview(id: string) {
+		for (const flow of this.reviews.values()) if (flow.ids.has(id)) flow.stop();
+	}
+
 	async delegateTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {
+		return this.launchTask(request, signal);
+	}
+
+	private async launchTask(request: DelegateTaskRequest, signal?: AbortSignal, hooks?: ReviewLaunch): Promise<AgentResult> {
 		validateBrief(request);
 		request = structuredClone(request);
 		const profile = this.config.profiles.find((item) => item.name === request.profileName);
@@ -404,6 +424,7 @@ export class TeamManager {
 		}
 
 		if (request.reuseWorkerId) {
+			if (request.reviewerProfile !== undefined) throw new Error("Review requires a fresh scoped writer.");
 			return this.reuseWorkerForTask(request, signal);
 		}
 		const launchPlan = applyLaunchPolicy(
@@ -427,7 +448,15 @@ export class TeamManager {
 		const task = this.createTask(request, launchPlan.pathScope, skills);
 		const { taskId } = task;
 
+		const flow = request.reviewerProfile === undefined ? undefined : new ReviewFlow(this, request, task.pathScope,
+			(child, abort, step) => this.launchTask(child, abort, step), this.approveCheck);
+		if (hooks || flow) task.reviewStep = hooks?.step ?? "implementation";
 		const owner = this.reserveWrite(workerId, task, "launch", request.writeScopeOverride);
+		if (flow) {
+			flow.ids.add(workerId);
+			this.reviews.set(workerId, flow);
+		}
+		hooks?.allocated(workerId);
 		this.registry.registerTask(task, workerId);
 
 		let worker: ManagedWorkerRecord;
@@ -455,6 +484,7 @@ export class TeamManager {
 				signal,
 			});
 		} catch (error) {
+			this.reviews.delete(workerId);
 			this.releaseWrite(owner);
 			this.registry.removeWorker(workerId);
 			this.registry.unregisterTask(taskId);
@@ -467,8 +497,10 @@ export class TeamManager {
 			signal?.throwIfAborted();
 			this.events.emit("before_prompt", this.snapshot());
 			signal?.throwIfAborted();
+			hooks?.beforePrompt();
 			this.validateWrite(owner, task);
 		} catch (error) {
+			this.reviews.delete(workerId);
 			this.releaseWrite(owner);
 			try {
 				await this.workerManager.shutdownWorker(workerId);
@@ -487,7 +519,9 @@ export class TeamManager {
 			this.registry.upsertWorker(liveWorker.state);
 		}
 		this.events.emit("state_change", this.snapshot());
-		return { worker: liveWorker?.state ?? worker.state, task };
+		const result = { worker: liveWorker?.state ?? worker.state, task };
+		if (flow) void flow.run(structuredClone(result)).catch(() => flow.stop());
+		return result;
 	}
 
 	listWorkers(): WorkerRuntimeState[] {
@@ -823,6 +857,8 @@ export class TeamManager {
 			const refreshedWorker = this.workerManager.getWorker(resolvedId);
 			if (!refreshedWorker) throw new Error(`Cannot reuse worker ${resolvedId}: runtime record missing after stats refresh. Delegate fresh.`);
 			rejectSaturatedReuse(refreshedWorker.state);
+			this.stopReview(resolvedId);
+			this.reviews.delete(resolvedId);
 			preparedWorker = this.workerManager.prepareWorkerReuse(resolvedId, task);
 		} catch (error) {
 			this.releaseWrite(owner);
@@ -864,6 +900,7 @@ export class TeamManager {
 				`Cannot close worker ${workerId}: status is ${worker.status}. Only idle/waiting_followup workers can be closed; running workers need /team-stop.`,
 			);
 		}
+		this.stopReview(workerId);
 		await this.workerManager.closeWorker(workerId, reason);
 		const updated = this.registry.markWorkerExited(workerId, reason);
 		if (!updated) {
@@ -892,6 +929,7 @@ export class TeamManager {
 	}
 
 	async cancelWorker(workerId: string): Promise<AgentResult> {
+		this.stopReview(workerId);
 		const owner = this.writers.get(workerId);
 		if (owner) {
 			// abortWorker premarks aborted before clear_queue; late events during
@@ -915,6 +953,8 @@ export class TeamManager {
 	}
 
 	async dispose(): Promise<void> {
+		this.stopReviews();
+		this.reviews.clear();
 		this.activeRefreshes.clear();
 		await this.workerManager.dispose();
 		this.writers.clear();
@@ -926,6 +966,8 @@ export class TeamManager {
 		// Reserve all attached targets before yielding. Slow stats reads share
 		// the cleanup window instead of multiplying the deadline by team size.
 		await Promise.allSettled(terminal.map(({ workerId }) => {
+			this.stopReview(workerId);
+			this.reviews.delete(workerId);
 			this.activeRefreshes.delete(workerId);
 			return this.workerManager.removeWorker(workerId);
 		}));
