@@ -273,6 +273,34 @@ test("declined checks remain incomplete only while evidence matches the current 
 	assert.throws(() => team.retryReview("w1"), /eligible/);
 });
 
+test("invalid repair keeps the last reviewed evidence labelled separately from current unverified work", async t => {
+	const { team, request, transports, file, settle, verdict } = fixture(t, async () => [process.execPath, "-e", "process.exit(0)"]);
+	await team.delegateTask({ ...request, requiredChecks: ["unit"] });
+	await settle(0, ready);
+	for (let i = 0; i < 100 && transports.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 20));
+	const previous = team.reviewReceipt("w1")!.revision!;
+	await settle(1, verdict(1, "block"));
+	writeFileSync(file, "unverified change");
+	await settle(2, "implementation: failed\nverification: unverifiable");
+	const receipt = team.reviewReceipt("w3")!;
+	assert.equal(receipt.state, "incomplete");
+	assert.equal(receipt.verdict, undefined);
+	assert.ok(receipt.revision);
+	assert.equal(receipt.implementation, "w3");
+	assert.notEqual(receipt.revision, previous);
+	assert.equal(receipt.lastReviewed?.revision, previous);
+	const worker = team.getWorkerStatus("w3")!;
+	for (const text of [formatWorkerCompact(worker, receipt), formatWorkerDetail(worker, { receipt })]) {
+		assert.match(text, /Observed checks: "unit: not-run"/);
+		assert.match(text, /Last reviewed evidence \(before repair; not current\)/);
+		assert.ok(text.includes(previous));
+		assert.match(text, /Prior files: "a"[\s\S]*Prior observed checks: "unit: pass"[\s\S]*Prior reported checks: "lint reported"/);
+		assert.match(text, /Prior verdict \(w2\): block · "checked a"[\s\S]*Prior blockers: "missing case"/);
+		assert.ok(text.endsWith(worker.finalAnswer!));
+	}
+	assert.doesNotMatch(JSON.stringify(new CompactPersistenceJournal().prepare(team.snapshot(), team.config)), /missing case|checked a|lint reported/);
+});
+
 test("retry only the failed recheck once, retaining successful work and the repair cap", async t => {
 	const { team, request, transports, settle, file, verdict } = fixture(t);
 	await team.delegateTask(request);
@@ -282,12 +310,14 @@ test("retry only the failed recheck once, retaining successful work and the repa
 	await settle(2, ready);
 	await settle(3, "verification: approve");
 	assert.match(team.reviewReceipt("w1")!.next, /--retry/);
+	assert.equal(team.reviewReceipt("w1")!.lastReviewed?.decision, "block");
 	team.retryReview("w1");
 	assert.throws(() => team.retryReview("w1"), /eligible/);
 	await waitForMicrotasks();
 	await settle(4, verdict(4, "block"));
 	assert.equal(transports.length, 5);
 	assert.equal(team.reviewReceipt("w1")?.repairs, 1);
+	assert.equal(team.reviewReceipt("w1")?.lastReviewed, undefined);
 	assert.equal(team.reviewReceipt("w1")?.state, "blocked");
 	assert.throws(() => team.retryReview("w1"), /eligible/);
 });

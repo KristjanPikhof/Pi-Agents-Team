@@ -45,6 +45,15 @@ export class ReviewScope {
 		if (this.roots.some(root => physicalPath(root.lexical) !== root.physical)) throw new Error("Review root changed target.");
 	}
 
+	currentRevision(task: DelegatedTaskInput) {
+		try {
+			this.assertPinned();
+			return fingerprintRevision(task, this.workspace);
+		} catch {
+			return undefined;
+		}
+	}
+
 	private snapshot(task: DelegatedTaskInput, expected?: string) {
 		this.assertPinned();
 		let remaining = SNAPSHOT_BYTES;

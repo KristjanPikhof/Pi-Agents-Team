@@ -95,6 +95,7 @@ type Receipt = ReturnType<TeamManager["reviewReceipt"]>;
 
 export function formatReviewReceipt(receipt: Receipt): string[] {
 	if (!receipt) return [];
+	const prior = receipt.lastReviewed;
 	const list = (items: string[]) => items.length ? items.map(item => JSON.stringify(item)).join(", ") : "none";
 	return [
 		`Verification: ${receipt.state} · ${receipt.ids.join(" → ")} · repairs ${receipt.repairs}/1`,
@@ -105,7 +106,16 @@ export function formatReviewReceipt(receipt: Receipt): string[] {
 		`Observed checks: ${list(receipt.observed)}`,
 		`Reported checks: ${list(receipt.reported)}`,
 		`Reviewer ${JSON.stringify(receipt.reviewer)}: ${receipt.verdict ?? "no valid verdict"}${receipt.reason ? ` · ${JSON.stringify(receipt.reason)}` : ""}`,
-		`Blockers: ${list(receipt.blockers)}`,
+		`Blockers: ${receipt.verdict || receipt.blockers.length ? list(receipt.blockers) : "unassessed"}`,
+		...(prior ? [
+			"Last reviewed evidence (before repair; not current)",
+			`Prior revision (${prior.implementation}): ${prior.revision}`,
+			`Prior files: ${list(prior.files)}`,
+			`Prior observed checks: ${list(prior.observed)}`,
+			`Prior reported checks: ${list(prior.reported)}`,
+			`Prior verdict (${prior.reviewer}): ${prior.decision} · ${JSON.stringify(prior.reason)}`,
+			`Prior blockers: ${list(prior.blockers)}`,
+		] : []),
 		`Cost coverage: ${receipt.cost === undefined ? "hidden" : `workers only · ${receipt.partial ? "partial" : "RPC reported"} · $${receipt.cost.toFixed(4)}`}`,
 	].map(line => sanitizeTerminalText(line).replace(/[\u2028-\u202e\u2066-\u2069]/g, " "));
 }
