@@ -120,6 +120,7 @@ export function buildCopyPayload(
 	transcript: string | undefined,
 	consoleEvents: WorkerConsoleEvent[] | undefined,
 	activityEvents?: WorkerActivityEvent[],
+	displayCost = true,
 ): string {
 	const lines = [
 		`# Worker ${worker.workerId} · ${worker.profileName} · ${worker.status}`,
@@ -177,7 +178,7 @@ export function buildCopyPayload(
 			`cache_read=${worker.usage.cacheReadTokens}`,
 			`cache_write=${worker.usage.cacheWriteTokens}`,
 		] : []),
-		`cost_usd=${worker.usage.costUsd.toFixed(4)}`,
+		...(displayCost ? [`cost_usd=${worker.usage.costUsd.toFixed(4)}`] : []),
 	];
 	lines.push(
 		"",

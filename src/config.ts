@@ -113,6 +113,7 @@ const ModelRoutingSchema = Type.Object({
 }, { additionalProperties: false });
 
 export const TeamProjectConfigSchema = Type.Object({
+	workerBudgetUsd: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: Number.MAX_VALUE })),
 	modelRouting: Type.Optional(ModelRoutingSchema),
 	schemaVersion: Type.Optional(Type.Number()),
 	version: Type.Optional(Type.Number()),
@@ -235,6 +236,7 @@ export const TeamUiStateSchema = Type.Object({
 });
 
 export const TeamConfigSchema = Type.Object({
+	workerBudgetUsd: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: Number.MAX_VALUE })),
 	modelRouting: Type.Optional(ModelRoutingSchema),
 	version: Type.Literal(TEAM_STATE_VERSION),
 	sessionMode: enumSchema(TEAM_SESSION_MODES),

@@ -428,7 +428,11 @@ Key invariants:
 
 ## Notifications
 
-Three kinds of toasts fire from extension listeners:
+Task attribution tracks only the first task ID per live worker and a shared in-memory group for plan or review members. Reuse and wake invalidate exclusive attribution. Pruning marks a group partial and drops the owner; restore clears all owners. The budget listener reads the same active-plus-retained aggregate as the widget, never sums successive snapshots, and never includes native host charges.
+
+Extension listeners issue these notifications:
+
+- **Worker budget.** An optional positive USD threshold latches once per session on a state change, including late usage. Replay seeds the latch silently. Hidden costs disable the listener's warning path.
 
 - **Terminal transitions.** When one or more workers flip to a terminal status, the listener batches them through a 400 ms debounce and emits one toast (`✓ N workers finished: w1, w2…`). The batch is filtered against current status at flush time to avoid spurious "finished" messages from transient state.
 - **New relay questions.** The listener emits a warning toast with a truncated preview for each newly observed relay reference with a non-empty question. Placeholder and whitespace-only questions are suppressed.

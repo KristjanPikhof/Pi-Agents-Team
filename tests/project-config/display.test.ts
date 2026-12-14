@@ -17,6 +17,18 @@ function writeProjectConfig(root: string, config: Partial<TeamProjectConfigFile>
 	return path;
 }
 
+test("workerBudgetUsd is optional and accepts only positive finite amounts", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "pi-team-budget-"));
+	const load = () => loadActiveTeamConfig({ cwd, globalConfigPath: null });
+	assert.equal(load().config.workerBudgetUsd, undefined);
+	writeProjectConfig(cwd, { schemaVersion: 4, workerBudgetUsd: 0.000123 });
+	assert.equal(load().config.workerBudgetUsd, 0.000123);
+	for (const value of ["0", "-1", "1e999", "null", '"1"']) {
+		writeFileSync(projectConfigPath(cwd), `{"schemaVersion":4,"workerBudgetUsd":${value}}`);
+		assert.equal(load().status, "invalid", value);
+	}
+});
+
 test("model routing requires explicit enablement and canonical rules in the winning layer", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-team-routes-"));
 	const rules = { inspect: "worker/model" };

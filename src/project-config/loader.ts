@@ -1017,6 +1017,7 @@ export function loadActiveTeamConfig(options: LoadActiveTeamConfigOptions = { cw
 		config: {
 			...baseConfig,
 			modelRouting: routing?.enabled ? routing : undefined,
+			workerBudgetUsd: winningLayer.parsed.workerBudgetUsd,
 			safety: {
 				...baseConfig.safety,
 				allowWorkerPathsOutsideProject,

@@ -116,7 +116,7 @@ export function formatReviewReceipt(receipt: Receipt): string[] {
 			`Prior verdict (${prior.reviewer}): ${prior.decision} · ${JSON.stringify(prior.reason)}`,
 			`Prior blockers: ${list(prior.blockers)}`,
 		] : []),
-		`Cost coverage: ${receipt.cost === undefined ? "hidden" : `workers only · ${receipt.partial ? "partial" : "RPC reported"} · $${receipt.cost.toFixed(4)}`}`,
+		`Cost coverage: ${receipt.cost === undefined ? "hidden" : receipt.partial && !receipt.cost ? "unavailable" : `workers only · ${receipt.partial ? "partial (shared/unavailable excluded)" : "RPC reported"} · $${receipt.cost.toFixed(4)}`}`,
 	].map(line => sanitizeTerminalText(line).replace(/[\u2028-\u202e\u2066-\u2069]/g, " "));
 }
 

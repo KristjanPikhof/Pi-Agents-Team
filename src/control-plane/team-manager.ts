@@ -15,7 +15,7 @@ import { WorkerManager, type AssistantChunk, type ManagedWorkerRecord, type Work
 import { applyLaunchPolicy, resolvePathScope, selectModel } from "../safety/launch-policy.js";
 import { isPathWithinProjectRoot, writeRoots } from "../safety/path-scope.js";
 import type { WorkerCharge } from "../runtime/event-normalizer.js";
-import { aggregateWorkerUsage } from "../usage.js";
+import { aggregateWorkerUsage, WorkerCostAttribution, type CostGroup } from "../usage.js";
 import type {
 	DelegatedTaskInput,
 	TaskBrief,
@@ -201,6 +201,7 @@ export class TeamManager {
 	private readonly pendingReplies = new Set<string>();
 	private readonly activeRefreshes = new Map<string, Promise<ActiveRefreshOutcome>>();
 	readonly displayCost: boolean;
+	private readonly costs = new WorkerCostAttribution();
 
 	constructor(options?: {
 		config?: TeamConfig;
@@ -317,6 +318,7 @@ export class TeamManager {
 		for (const worker of Object.values(restored.activeWorkers)) {
 			if (!this.workerManager.hasWorker(worker.workerId)) worker.detached = true;
 		}
+		this.costs.clear();
 		this.registry.restore(restored);
 		for (const worker of this.registry.listWorkers()) {
 			const match = /^w(\d+)$/.exec(worker.workerId);
@@ -521,11 +523,12 @@ export class TeamManager {
 		const { cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel } = context;
 		const { plan, rows } = this.previewPlan(input, cwd, orchestratorModel);
 		this.plan?.stop();
+		const group = { partial: false };
 		this.plan = new WorkflowRun(this, plan, cwd, async (step, abort, hooks) => {
 			if (!orderedArrayEqual(rows[plan.steps.indexOf(step)]!.roots, writeRoots(this.planScope(step, cwd), cwd))) {
 				throw new Error("Write roots changed since confirmation.");
 			}
-			return this.launchTask({ ...step.brief, cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel }, abort, undefined, hooks);
+			return this.launchTask({ ...step.brief, cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel }, abort, undefined, hooks, group);
 		}, () => this.events.emit("state_change", this.snapshot()));
 		this.plan.start(signal);
 		return this.plan.view();
@@ -566,16 +569,16 @@ export class TeamManager {
 		});
 	}
 
-	private createReview(request: DelegateTaskRequest, task: DelegatedTaskInput) {
+	private createReview(request: DelegateTaskRequest, task: DelegatedTaskInput, group?: CostGroup) {
 		return new ReviewFlow(this, request, task,
-			(child, abort, step) => this.launchTask(child, abort, step), this.approveCheck);
+			(child, abort, step) => this.launchTask(child, abort, step, undefined, group), this.approveCheck);
 	}
 
 	async delegateTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {
 		return this.launchTask(request, signal);
 	}
 
-	private async launchTask(request: DelegateTaskRequest, signal?: AbortSignal, hooks?: ReviewLaunch, plan?: PlanLaunch): Promise<AgentResult> {
+	private async launchTask(request: DelegateTaskRequest, signal?: AbortSignal, hooks?: ReviewLaunch, plan?: PlanLaunch, group?: CostGroup): Promise<AgentResult> {
 		validateBrief(request);
 		request = structuredClone(request);
 		const profile = this.config.profiles.find((item) => item.name === request.profileName);
@@ -613,7 +616,8 @@ export class TeamManager {
 		const task = this.createTask(request, launchPlan.pathScope, skills);
 		const { taskId } = task;
 
-		const flow = request.reviewerProfile === undefined ? undefined : this.createReview(request, task);
+		if (request.reviewerProfile !== undefined) group ??= { partial: false };
+		const flow = request.reviewerProfile === undefined ? undefined : this.createReview(request, task, group);
 		if (hooks || flow) task.reviewStep = hooks?.step ?? "implementation";
 		const owner = this.reserveWrite(workerId, task, "launch", request.writeScopeOverride);
 		if (flow) {
@@ -685,6 +689,7 @@ export class TeamManager {
 			this.events.emit("state_change", this.snapshot());
 			throw error;
 		}
+		if (this.displayCost) this.costs.track(workerId, taskId, group);
 		await this.promptTask(workerId, task, owner, task.reviewStep || plan ? signal : undefined, hooks?.reviewProof, !!plan && !flow);
 		const liveWorker = this.workerManager.getWorker(workerId);
 		if (liveWorker) {
@@ -795,6 +800,7 @@ export class TeamManager {
 				const owner = task && this.reserveWrite(workerId, task, "wake", writeScopeOverride);
 				try {
 					if (task) this.validateWrite(owner, task);
+					this.costs.markShared(workerId);
 					await this.workerManager.promptWorker(workerId, message, signal);
 				} catch (error) {
 					// A broadcast deadline can expire while Pi is still executing the prompt.
@@ -1153,6 +1159,7 @@ export class TeamManager {
 		this.activeRefreshes.clear();
 		await this.workerManager.dispose();
 		this.writers.clear();
+		this.costs.clear();
 	}
 
 	async pruneTerminalWorkers(): Promise<WorkerRuntimeState[]> {
@@ -1170,6 +1177,7 @@ export class TeamManager {
 		for (const worker of terminal) {
 			// The runtime may have published a newer total during disposal.
 			this.writers.delete(worker.workerId);
+			this.costs.remove(worker.workerId);
 			const result = this.registry.removeWorker(worker.workerId);
 			if (result) removed.push(result);
 		}
@@ -1178,6 +1186,14 @@ export class TeamManager {
 			this.events.emit("state_change", this.snapshot());
 		}
 		return removed;
+	}
+
+	costAttribution(id: string, workers = this.snapshot().activeWorkers) {
+		if (this.displayCost) return this.costs.selection(id, workers);
+	}
+
+	taskCost(worker?: WorkerRuntimeState) {
+		return this.displayCost ? this.costs.task(worker) : undefined;
 	}
 
 	aggregateUsage(): WorkerUsageAggregate {

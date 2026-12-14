@@ -836,6 +836,29 @@ test("pruneTerminalWorkers removes only terminal workers and leaves live ones al
 	assert.equal(remaining[0]?.workerId, live.worker.workerId);
 });
 
+test("cost attribution separates fresh plan charges from shared reuse and unavailable restored history", async () => {
+	const { workerManager, transports } = createMockWorkerManager({ sessionStats: { cost: 0.125 } });
+	const team = new TeamManager({ workerManager });
+	const brief = { title: "inspect", goal: "inspect", expectedOutput: "notes", profileName: "reviewer" };
+	team.startPlan({ parallelism: 2, steps: ["a", "b"].map(id => ({ id, needs: [], brief })) }, { cwd: process.cwd() });
+	await waitForMicrotasks();
+	for (const transport of transports) await settleTransport(transport);
+	await workerManager.refreshStats("w1");
+	await workerManager.refreshStats("w2");
+	assert.deepEqual(team.costAttribution("w1"), { task: 0.125, workflow: 0.25, partial: false });
+	await team.delegateTask({ ...brief, cwd: process.cwd(), reuseWorkerId: "w1" });
+	await settleTransport(transports[0]);
+	await workerManager.refreshStats("w1");
+	assert.equal(team.costAttribution("w1")?.task, "shared");
+	assert.deepEqual(team.costAttribution("w2"), { task: 0.125, workflow: 0.125, partial: true });
+	const restored = new TeamManager();
+	restored.restore(team.snapshot());
+	assert.equal(restored.costAttribution("w2")?.task, "unavailable");
+	assert.equal(team.aggregateUsage().costUsd, 0.25);
+	await team.dispose();
+	await restored.dispose();
+});
+
 test("pruneTerminalWorkers retains terminal worker usage exactly once", async () => {
 	const teamManager = new TeamManager();
 	const state = createDefaultTeamState();

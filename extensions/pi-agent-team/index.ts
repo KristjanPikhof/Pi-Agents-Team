@@ -13,6 +13,7 @@ import {
 } from "../../src/control-plane/persistence.js";
 import { buildOrchestratorPromptBundle } from "../../src/prompts/contracts.js";
 import { TeamManager, isTerminalWorkerStatus, type AgentResult } from "../../src/control-plane/team-manager.js";
+import { aggregateWorkerUsage } from "../../src/usage.js";
 import { loadActiveTeamConfig } from "../../src/project-config/loader.js";
 import { registerCopyCommand } from "../../src/commands/copy.js";
 import { registerTeamCommand } from "../../src/commands/team.js";
@@ -84,12 +85,13 @@ const WorkerIdSchema = Type.Object({
 
 // Pi records toolResult.details independently of the compact team journal.
 // Keep identifiers for correlation, never the live brief (including dashboard drafts).
-function workerDetails({ currentTask, ...worker }: WorkerRuntimeState) {
-	return currentTask ? { ...worker, taskId: currentTask.taskId } : worker;
+function workerDetails({ currentTask, usage, ...worker }: WorkerRuntimeState, displayCost: boolean) {
+	const { costUsd, ...tokens } = usage;
+	return { ...worker, usage: displayCost ? usage : tokens, ...(currentTask && { taskId: currentTask.taskId }) };
 }
 
-function resultDetails<T extends AgentResult>({ worker, task, ...metadata }: T) {
-	return { ...metadata, worker: workerDetails(worker), ...(task && { task: { taskId: task.taskId } }) };
+function resultDetails<T extends AgentResult>({ worker, task, ...metadata }: T, displayCost: boolean) {
+	return { ...metadata, worker: workerDetails(worker, displayCost), ...(task && { task: { taskId: task.taskId } }) };
 }
 
 type AgentResultDetails =
@@ -915,6 +917,7 @@ export default function (pi: ExtensionAPI): void {
 		return () => { active = false; unsubscribe(); };
 	}
 
+	let warnedSession: string | object | undefined;
 	function attachTeamManagerListener(manager: TeamManager): void {
 		detachTeamManagerListener();
 		resetUiTracking();
@@ -927,8 +930,22 @@ export default function (pi: ExtensionAPI): void {
 				throw new Error("Worker prompt was not sent because its durable persistence checkpoint could not be appended.");
 			}
 		});
+		const budget = manager.displayCost && isTeamActive(activeProjectConfig) ? manager.config.workerBudgetUsd : undefined;
+		const session = budget && activeContext ? activeContext.sessionManager.getSessionId?.() ?? activeContext.sessionManager : undefined;
 		const detachStateListener = manager.onStateChange((state) => {
 			teamState = state;
+			const ctx = activeContext;
+			if (budget && session && warnedSession !== session && ctx?.hasUI && manager === teamManager && activeProjectConfig.displayCost) {
+				const total = aggregateWorkerUsage(Object.values(state.activeWorkers), state.prunedWorkerUsageTotals);
+				if (total.costUsd >= budget) {
+					// Seed the latch silently from restored totals before accepting new events.
+					warnedSession = session;
+					if (!reloading) {
+						try { ctx.ui.notify(`Worker budget reached ($${budget} USD). Advisory only; workers continue. See /team → Cost.`, "warning"); }
+						catch { /* Advisory UI failure must not interrupt worker settlement. */ }
+					}
+				}
+			}
 			// Persistence is best-effort at this callback boundary. Pi invokes state
 			// listeners inside successful RPC lifecycle transitions, so append I/O
 			// must never escape and relabel a settled worker as worker_error.
@@ -1151,7 +1168,7 @@ export default function (pi: ExtensionAPI): void {
 						text: formatDelegateTaskResult({ ...result, reuseWorkerId: params.reuseWorkerId ?? undefined }),
 					},
 				],
-				details: resultDetails(result),
+				details: resultDetails(result, teamManager.displayCost),
 			};
 		},
 	});
@@ -1169,7 +1186,7 @@ export default function (pi: ExtensionAPI): void {
 				? [teamManager.getWorkerStatus(resolvedId)].filter((worker): worker is WorkerRuntimeState => Boolean(worker))
 				: teamManager.listWorkers();
 			const decorated = workers.map((worker) => ({
-				...workerDetails(worker),
+				...workerDetails(worker, teamManager.displayCost),
 				reusable: worker.status === "idle" || worker.status === "waiting_followup",
 			}));
 			return {
@@ -1205,7 +1222,7 @@ export default function (pi: ExtensionAPI): void {
 			const compactResult = formatWorkerCompact(result.worker, teamManager.reviewReceipt(workerId));
 			return {
 				content: [{ type: "text", text: compactResult }],
-				details: resultDetails(result),
+				details: resultDetails(result, teamManager.displayCost),
 			};
 		},
 	});
@@ -1225,7 +1242,7 @@ export default function (pi: ExtensionAPI): void {
 			const result = await teamManager.messageWorker(workerId, params.message, delivery, params.relayId, undefined, params.writeScopeOverride);
 			return {
 				content: [{ type: "text", text: formatAgentMessageResult(result) }],
-				details: resultDetails(result),
+				details: resultDetails(result, teamManager.displayCost),
 			};
 		},
 	});
@@ -1243,7 +1260,7 @@ export default function (pi: ExtensionAPI): void {
 			const results = await teamManager.pingWorkers({ workerIds: resolvedIds, mode });
 			return {
 				content: [{ type: "text", text: formatWorkers(results.map((result) => result.worker)) }],
-				details: { mode, results: results.map(resultDetails) },
+				details: { mode, results: results.map(result => resultDetails(result, teamManager.displayCost)) },
 			};
 		},
 	});
@@ -1260,21 +1277,16 @@ export default function (pi: ExtensionAPI): void {
 			const targetIds = params.workerIds?.length
 				? params.workerIds.map((id) => teamManager.resolveWorkerId(id) ?? id)
 				: teamManager.listWorkers().map((worker) => worker.workerId);
-			if (targetIds.length === 0) {
-				const details: WaitForAgentsFormatInput = { reason: "no_workers", workers: [] };
-				return {
-					content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
-					details,
-				};
-			}
-			const details = await teamManager.waitForTerminal(targetIds, {
-				timeoutMs: params.timeoutMs ?? 300_000,
-				signal,
-				wakeOnRelay: params.wakeOnRelay !== false,
-			});
+			const details: WaitForAgentsFormatInput = targetIds.length === 0
+				? { reason: "no_workers", workers: [] }
+				: await teamManager.waitForTerminal(targetIds, {
+					timeoutMs: params.timeoutMs ?? 300_000,
+					signal,
+					wakeOnRelay: params.wakeOnRelay !== false,
+				});
 			return {
 				content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
-				details: { ...details, workers: details.workers.map(workerDetails) },
+				details: { ...details, workers: details.workers.map(worker => workerDetails(worker, teamManager.displayCost)) },
 			};
 		},
 	});
@@ -1292,7 +1304,7 @@ export default function (pi: ExtensionAPI): void {
 			const result = await teamManager.cancelWorker(workerId);
 			return {
 				content: [{ type: "text", text: `Cancelled ${formatWorkerLabel(result.worker)}.` }],
-				details: resultDetails(result),
+				details: resultDetails(result, teamManager.displayCost),
 			};
 		},
 	});

@@ -91,6 +91,7 @@ The scaffold contains all seven built-in roles in the current shape. `/team-init
 | `enabled` | no | `false` puts the extension in dormant mode (tools refuse, UI clears). Default `true`. |
 | `routingMode` | no | `"team"` or `"solo"`. Sticky default for orchestrator routing. `/team-init` seeds it as `"team"`; `/team-enable on\|off --local` or `--global` rewrites it explicitly, and you can hand-edit it. No-flag `/team-enable on\|off` is session-only. Default `"team"` when `enabled: true` and the field is missing. See [`operations.md`](operations.md#toggle-routing-without-reload). |
 | `workerAccess` | no | Global access policy for delegated workers. Omit to keep the defaults. |
+| `workerBudgetUsd` | no | Positive finite USD amount. Omit to disable. Warn once when the session worker total reaches the threshold. `display.cost: false` suppresses the warning. No spending cap or cancellation. |
 | `nativeUsage` | no | Boolean, default `false`. With `true` and cost display enabled, send attributable new worker usage to Pi’s session accounting if `appendUsage` is available. The winning config alone controls this. See [cost reporting](operations.md#see-aggregate-token-usage-and-cost). |
 | `display` | no | UI display options. Omit to keep the defaults. See "Display options" below. |
 | `roles.<name>` | no | Free-form map. Name whatever you want. If `roles` is missing or empty, all built-in roles load. If `roles` contains entries, only those declared roles load. |

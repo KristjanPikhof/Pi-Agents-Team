@@ -454,6 +454,36 @@ test("trusted project config loads when ctx.isProjectTrusted returns true", asyn
 	assert.match(getDelegateTaskProfileDescription(tools), /trusted-only/);
 });
 
+test("budget warns once on a late fractional crossing, never on restore, hidden costs or repeated snapshots", async t => {
+	const subscribe = t.mock.method(TeamManager.prototype, "onStateChange");
+	for (const mode of ["late", "restored", "hidden", "off"]) {
+		const root = mkdtempSync(join(tmpdir(), "pi-team-budget-"));
+		writeProjectConfig(root, buildConfig({}, { enabled: true, display: { cost: mode !== "hidden" }, workerBudgetUsd: mode === "off" ? undefined : 0.125 }));
+		const { handlers, notifications, tools } = createExtensionHarness();
+		const ctx = createSessionContext(root, notifications);
+		const state = makeWorkerState();
+		state.prunedWorkerUsageTotals.costUsd = mode === "restored" ? 0.125 : 0.001;
+		ctx.sessionManager.getBranch = () => [{ type: "custom", customType: DEFAULT_TEAM_CONFIG.persistence.stateCustomType, data: state }];
+		await handlers.get("session_start")!({ reason: "reload" }, ctx);
+		const alerts = () => notifications.filter(n => n.level === "warning" && /worker budget/i.test(n.message));
+		assert.equal(alerts().length, 0);
+		const emit = subscribe.mock.calls.at(-1)!.arguments[0];
+		emit(state);
+		assert.equal(alerts().length, 0);
+		state.activeWorkers.w1!.usage.costUsd = 0.124;
+		emit(state);
+		emit(state);
+		if (mode === "hidden") {
+			const status = await tools.find(tool => tool.name === "agent_status")!.execute("s", {});
+			assert.doesNotMatch(JSON.stringify(status), /costUsd|0\.1234/);
+		}
+		delete state.activeWorkers.w1;
+		state.prunedWorkerUsageTotals.costUsd = 0.125;
+		emit(state);
+		assert.equal(alerts().length, mode === "late" ? 1 : 0, mode);
+	}
+});
+
 test("enabled task routing previews the winning rule before delegation and rereads the live host", async t => {
 	const root = mkdtempSync(join(tmpdir(), "pi-team-routing-"));
 	writeProjectConfig(root, buildConfig({}, { enabled: true, modelRouting: { enabled: true, rules: { inspect: "worker/chat" } } }));

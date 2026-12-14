@@ -79,6 +79,8 @@ Open `/team`, press `l` (lowercase L), paste a [JSON plan](docs/operations.md#ru
 
 Optional [model routing](docs/profiles.md#task-class-model-routing) previews explicit, role, task-class or live host selection before dispatch. It never switches providers to rescue an unavailable route.
 
+Set `"workerBudgetUsd": 2.5` in `agents-team.json` for a one-time advisory warning at $2.50 of worker spending. It never stops work. `/team` → **Cost** separates attributable task and workflow costs from shared sessions. [Cost reporting](docs/operations.md#see-aggregate-token-usage-and-cost)
+
 ## Session persistence and recovery
 
 Pi Agents Team writes compact worker transitions to Pi's append-only JSONL session. It persists bounded worker/profile identity, terminal status and timestamps, compact summaries, and Pi-reported usage. Task metadata, prompts, paths, relays, final answers, transcripts, stream deltas, activity/tool output, process IDs, raw runtime errors, and lifecycle guards stay out of the persisted payload.
