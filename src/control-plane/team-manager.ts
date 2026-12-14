@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { DEFAULT_TEAM_CONFIG } from "../config.js";
 import { RpcOutcomeUnknownError } from "../runtime/rpc-client.js";
-import { TaskRegistry, type WriteOwner } from "./task-registry.js";
+import type { ApproveCheck } from "./local-check.js";
+import { TaskRegistry, type VerificationEvidence, type WriteOwner } from "./task-registry.js";
 import { resolveWorkerMessageDelivery, type WorkerMessageDeliveryResolved } from "../comms/agent-messaging.js";
 import { buildPassivePing } from "../comms/ping.js";
 import { buildWorkerTaskPrompt } from "../prompts/contracts.js";
@@ -504,6 +505,15 @@ export class TeamManager {
 			worker,
 			task: worker.currentTask ? this.registry.getTask(worker.currentTask.taskId) : undefined,
 		};
+	}
+
+	verifyWorker(workerId: string, taskId: string, approve?: ApproveCheck, signal?: AbortSignal) {
+		return this.registry.verifyWorker(workerId, taskId, () => this.workerManager.getVerificationRun(workerId), approve, signal);
+	}
+
+	/** Call again immediately before review, acceptance and handoff. */
+	currentVerification(ref: VerificationEvidence) {
+		return this.registry.currentVerification(ref, this.workerManager.getVerificationRun(ref.workerId));
 	}
 
 	getWorkerTranscript(workerId: string): string | undefined {

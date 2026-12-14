@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { buildDashboardEntries, createDefaultTeamState, normalizePersistedTeamState } from "../config.js";
 import { collectPendingRelayQuestions } from "../comms/relay-queue.js";
-import { compareWorkerIds, type DelegatedTaskInput, type PersistedTeamState, type WorkerRuntimeState, type WorkerUsageAggregate } from "../types.js";
+import { compareWorkerIds, type DelegatedTaskInput, type PersistedTeamState, type VerificationRun, type WorkerRuntimeState, type WorkerUsageAggregate } from "../types.js";
 import { addWorkerUsageToAggregate } from "../usage.js";
+import { fingerprintRevision } from "./revision.js";
+import { observeLocalCheck, type ApproveCheck } from "./local-check.js";
 import { writeRootsOverlap } from "../safety/path-scope.js";
 
 export interface WriteOwner {
@@ -10,7 +13,68 @@ export interface WriteOwner {
 	roots: string[];
 }
 
+export interface VerificationEvidence extends VerificationRun {
+	evidenceId: string;
+	cwd: string;
+	fingerprint: string;
+}
+
 export class TaskRegistry {
+	private readonly evidence = new Map<string, VerificationEvidence>();
+	private readonly checking = new Set<string>();
+
+	async verifyWorker(workerId: string, taskId: string, live: () => VerificationRun | undefined,
+		approve?: ApproveCheck, signal?: AbortSignal): Promise<VerificationEvidence | undefined> {
+		const run = live();
+		const worker = this.state.activeWorkers[workerId];
+		const task = worker?.currentTask;
+		if (signal?.aborted || !run || run.workerId !== workerId || run.taskId !== taskId || worker?.status !== "idle"
+			|| task?.taskId !== taskId || !this.state.taskRegistry[taskId] || this.checking.has(workerId)) return undefined;
+		this.evidence.delete(workerId);
+		const fingerprint = fingerprintRevision(task);
+		if (!fingerprint) return undefined;
+		const entry = { ...run, evidenceId: randomUUID(), cwd: task.cwd, fingerprint };
+		this.evidence.set(workerId, entry);
+		this.checking.add(workerId);
+		const current = () => this.evidence.get(workerId) === entry && live()?.runId === run.runId
+			&& fingerprintRevision(task) === fingerprint;
+		try {
+			if (approve) {
+				for (const check of entry.checks) {
+					const request = { workerId, taskId, runId: run.runId, cwd: task.cwd, required: check.required };
+					const result = await observeLocalCheck(request, approve, current, signal);
+					if (!current()) {
+						this.evidence.delete(workerId);
+						return undefined;
+					}
+					Object.assign(check, signal?.aborted ? { status: "cancelled" } : result);
+					if (signal?.aborted) break;
+				}
+			}
+			return structuredClone(entry);
+		} catch (error) {
+			this.evidence.delete(workerId);
+			throw error;
+		} finally {
+			this.checking.delete(workerId);
+		}
+	}
+
+	/** Always compare the private original; caller-held reports are not credentials. */
+	currentVerification(ref: VerificationEvidence, live: VerificationRun | undefined): VerificationEvidence | undefined {
+		const entry = this.evidence.get(ref.workerId);
+		if (!entry || this.checking.has(ref.workerId) || entry.evidenceId !== ref.evidenceId
+			|| entry.taskId !== ref.taskId || entry.runId !== ref.runId || entry.cwd !== ref.cwd
+			|| entry.fingerprint !== ref.fingerprint) return undefined;
+		const worker = this.state.activeWorkers[entry.workerId];
+		if (live?.runId !== entry.runId || worker?.status !== "idle" || worker.currentTask?.taskId !== entry.taskId
+			|| fingerprintRevision(worker.currentTask) !== entry.fingerprint) {
+			this.evidence.delete(entry.workerId);
+			return undefined;
+		}
+		return entry.checks.every(check => check.status === "pass") ? structuredClone(entry) : undefined;
+	}
+
 	writeConflicts<T extends WriteOwner>(roots: string[], owners: Iterable<T>): T[] {
 		return Array.from(owners).filter(owner => writeRootsOverlap(roots, owner.roots));
 	}
@@ -23,6 +87,7 @@ export class TaskRegistry {
 	}
 
 	restore(nextState: PersistedTeamState): void {
+		this.evidence.clear();
 		this.state = normalizePersistedTeamState(nextState);
 		this.refreshDerivedState();
 	}
@@ -33,11 +98,17 @@ export class TaskRegistry {
 	}
 
 	unregisterTask(taskId: string): void {
+		for (const entry of this.evidence.values()) {
+			if (entry.taskId === taskId) this.evidence.delete(entry.workerId);
+		}
 		delete this.state.taskRegistry[taskId];
 		this.touch();
 	}
 
 	upsertWorker(worker: WorkerRuntimeState): void {
+		if (worker.status !== "idle" || worker.currentTask?.taskId !== this.evidence.get(worker.workerId)?.taskId) {
+			this.evidence.delete(worker.workerId);
+		}
 		this.state.activeWorkers[worker.workerId] = structuredClone(worker);
 		this.touch();
 	}
@@ -45,6 +116,7 @@ export class TaskRegistry {
 	markWorkerExited(workerId: string, reason: string): WorkerRuntimeState | undefined {
 		const worker = this.state.activeWorkers[workerId];
 		if (!worker) return undefined;
+		this.evidence.delete(workerId);
 		worker.status = "exited";
 		worker.error = reason;
 		worker.lastEventAt = Date.now();
@@ -61,6 +133,7 @@ export class TaskRegistry {
 		const worker = this.state.activeWorkers[workerId];
 		if (!worker) return undefined;
 		this.state.prunedWorkerUsageTotals = addWorkerUsageToAggregate(this.state.prunedWorkerUsageTotals, worker.usage);
+		this.evidence.delete(workerId);
 		delete this.state.activeWorkers[workerId];
 		if (worker.currentTask?.taskId) {
 			delete this.state.taskRegistry[worker.currentTask.taskId];
