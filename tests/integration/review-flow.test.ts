@@ -33,12 +33,14 @@ function fixture(t: TestContext, approveCheck?: NonNullable<ConstructorParameter
 		pathScope: { roots: ["a"], allowWrite: true, allowReadOutsideRoots: false } };
 	async function settle(index: number, answer: string, aborted = false) {
 		const transport = transports[index]!;
-		transport.completePrompt(`private transcript<final_answer>${answer}</final_answer>`);
+		transport.completePrompt(`<final_answer>${answer}</final_answer>`);
 		transport.writeEvent({ type: "agent_settled", aborted });
 		await waitForMicrotasks();
 	}
 	const prompt = (index: number) => String(transports[index]?.commands.find(c => c.type === "prompt")?.message);
-	return { team, request, runtime, file, transports, settle, prompt };
+	const verdict = (index: number, decision = "approve", revision = prompt(index).match(/[a-f0-9]{64}/)?.[0]) =>
+		JSON.stringify(["review-v1", revision, decision, ["a"], "checked a", decision === "approve" ? [] : ["missing case"]]);
+	return { team, request, runtime, file, transports, settle, prompt, verdict };
 }
 
 test("review waits for settlement, launches a fresh restricted configured role with scoped evidence only", async t => {
@@ -56,6 +58,56 @@ test("review waits for settlement, launches a fresh restricted configured role w
 	assert.equal(team.getWorkerStatus("w2")?.currentTask?.pathScope?.allowWrite, false);
 	assert.match(prompt(1), /Change a[\s\S]*[a-f0-9]{64}[\s\S]*lint reported[\s\S]*migration/);
 	assert.doesNotMatch(prompt(1), /private (transcript|detail)/);
+});
+
+test("one authorized repair, new content and one fresh recheck; repeated blockers and duplicate events stop", async t => {
+	const { team, request, transports, settle, prompt, file, verdict } = fixture(t);
+	await team.delegateTask({ ...request, tools: ["read", "edit"] });
+	await settle(0, ready);
+	await settle(1, verdict(1, "block"));
+	assert.equal(transports.length, 3);
+	assert.match(prompt(2), /missing case/);
+	assert.deepEqual(team.getWorkerStatus("w3")?.currentTask?.pathScope, team.getWorkerStatus("w1")?.currentTask?.pathScope);
+	writeFileSync(file, "repaired");
+	await settle(2, ready);
+	assert.equal(transports.length, 4);
+	assert.notEqual(verdict(1), verdict(3));
+	await settle(3, verdict(3, "block"));
+	for (const transport of transports) transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	await assert.rejects(team.messageWorker("w3", "again"), /cannot be repeated/);
+	assert.equal(transports.length, 4);
+});
+
+test("approval, incomplete or stale verdicts, prose and replayed tags never start repairs", async t => {
+	const { team, request, settle, transports, verdict, file } = fixture(t);
+	for (const variant of ["happy", "incomplete", "wrong", "prose", "duplicate", "stale"]) {
+		const start = transports.length;
+		await team.delegateTask(request);
+		await settle(start, ready);
+		const index = start + 1;
+		const block = verdict(index, "block");
+		if (variant === "stale") writeFileSync(file, "changed");
+		await settle(index, variant === "happy" ? verdict(index) : variant === "incomplete" ? block.replace('["missing case"]', '[]')
+			: variant === "wrong" ? verdict(index, "block", "old") : variant === "prose" ? `verification: ${block}`
+			: variant === "duplicate" ? `old</final_answer><final_answer>${block}` : block);
+		assert.equal(transports.length, start + 2, variant);
+	}
+});
+
+test("solo switch, cancellation, disposal and a late parent failure stop review progression", async t => {
+	for (const action of ["solo", "cancel", "dispose", "failure"]) {
+		const { team, request, settle, transports, verdict } = fixture(t);
+		await team.delegateTask(request);
+		await settle(0, ready);
+		if (action === "solo") { team.setRoutingMode("solo"); team.setRoutingMode("team"); }
+		if (action === "cancel") await team.cancelWorker("w1");
+		if (action === "dispose") await team.dispose();
+		if (action === "failure") transports[0]!.emit("exit", 1, null);
+		await waitForMicrotasks();
+		if (team.getWorkerStatus("w2")?.status === "running") await settle(1, verdict(1, "block"));
+		assert.equal(transports.length, 2, action);
+	}
 });
 
 test("missing, same or write-enabled reviewer fails before launch; ordinary work stays single-step", async t => {

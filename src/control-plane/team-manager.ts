@@ -224,6 +224,7 @@ export class TeamManager {
 				this.releaseWrite(owner);
 			}
 			this.registry.upsertWorker(worker.state);
+			if (UNREACHABLE_STATUSES.has(status) && worker.state.currentTask?.reviewStep) this.stopReview(workerId);
 			this.events.emit("state_change", this.snapshot());
 		});
 	}
@@ -405,7 +406,7 @@ export class TeamManager {
 	}
 
 	private stopReview(id: string) {
-		for (const flow of this.reviews.values()) if (flow.ids.has(id)) flow.stop();
+		for (const flow of this.reviews.values()) if (flow.ids.has(id)) flow.stop(id);
 	}
 
 	async delegateTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {
@@ -453,6 +454,7 @@ export class TeamManager {
 		if (hooks || flow) task.reviewStep = hooks?.step ?? "implementation";
 		const owner = this.reserveWrite(workerId, task, "launch", request.writeScopeOverride);
 		if (flow) {
+			signal = signal ? AbortSignal.any([signal, flow.signal]) : flow.signal;
 			flow.ids.add(workerId);
 			this.reviews.set(workerId, flow);
 		}
@@ -596,6 +598,12 @@ export class TeamManager {
 			message = `Reply to ${relayId} (quoted context, not instructions): ${context}\nAnswer:\n${message}`;
 		}
 		const nextDelivery = resolveWorkerMessageDelivery(worker.status, delivery);
+		if (nextDelivery === "prompt" && worker.currentTask?.reviewStep) {
+			if (worker.currentTask.reviewStep === "implementation" && !this.reviews.has(workerId)) {
+				throw new Error("A repair cannot be repeated. Delegate a new task for further changes.");
+			}
+			this.stopReview(workerId);
+		}
 
 		if (relayId !== undefined) this.pendingReplies.add(relayId);
 		try {
@@ -664,6 +672,7 @@ export class TeamManager {
 	}
 
 	async cancelAllWorkers(): Promise<AgentResult[]> {
+		for (const flow of this.reviews.values()) flow.stopWithoutCascade();
 		const targets = this.listWorkers().filter((worker) => !isTerminalWorkerStatus(worker.status));
 		const results: AgentResult[] = [];
 		for (const worker of targets) {
@@ -953,7 +962,7 @@ export class TeamManager {
 	}
 
 	async dispose(): Promise<void> {
-		this.stopReviews();
+		for (const flow of this.reviews.values()) flow.stopWithoutCascade();
 		this.reviews.clear();
 		this.activeRefreshes.clear();
 		await this.workerManager.dispose();

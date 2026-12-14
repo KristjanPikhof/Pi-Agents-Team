@@ -155,7 +155,7 @@ export class TaskComposer {
 		if (policy === "write") {
 			const review = `^V review: ${clean(this.reviewerProfile ?? "off")}`;
 			if (edit) hints.unshift(review);
-			else lines.unshift(...wrapTextWithAnsi(review, width));
+			else lines.unshift(...wrapTextWithAnsi(this.reviewerProfile ? `${review} · allow one scoped repair + recheck` : review, width));
 		}
 		if (!edit) lines.unshift(...wrapTextWithAnsi(`Role: ${clean(this.role.name)}`, width));
 		for (const owner of owners) lines.push(...wrapTextWithAnsi(clean(`Owner ${owner.workerId}/${owner.taskId}: ${JSON.stringify(owner.roots)}`), width));

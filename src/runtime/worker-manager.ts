@@ -1422,7 +1422,9 @@ export class WorkerManager {
 				const assistantText = extractAssistantText(event.message);
 				if (assistantText) {
 					const finalAnswer = extractFinalAnswer(assistantText);
-					if (record.awaitingSettlement && finalAnswer && finalAnswer.length <= 65536 && !record.assistantFailure && reason !== "toolUse") {
+					const singleReview = record.state.currentTask?.reviewStep !== "review" || (assistantText.trim().startsWith("<final_answer>")
+						&& assistantText.trim().endsWith("</final_answer>") && assistantText.match(/<\/?final[_\s-]?answer>/gi)?.length === 2);
+					if (record.awaitingSettlement && singleReview && finalAnswer && finalAnswer.length <= 65536 && !record.assistantFailure && reason !== "toolUse") {
 						record.verification = { id: randomUUID(), answer: finalAnswer };
 					}
 					setTranscriptText(record, finalAnswer ?? assistantText);
