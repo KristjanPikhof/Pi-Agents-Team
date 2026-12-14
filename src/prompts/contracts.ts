@@ -157,7 +157,7 @@ export function buildOrchestratorPromptBundle(
 	].join("\n\n");
 }
 
-export function buildWorkerTaskPrompt(task: DelegatedTaskInput, reviewProof?: string): string {
+export function buildWorkerTaskPrompt(task: DelegatedTaskInput, reviewProof?: string, requireDeliverable = false): string {
 	if (task.reviewStep === "review" && !reviewProof) throw new Error("Review requires scoped change evidence.");
 	const skills = task.skills?.map((name) => name.trim()).filter((name) => name.length > 0) ?? [];
 	const quote = (text: string) => JSON.stringify(text).replace(/[<>`\x7f-\x9f\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -178,6 +178,7 @@ export function buildWorkerTaskPrompt(task: DelegatedTaskInput, reviewProof?: st
 		skills.length > 0
 			? `Requested Pi skills for this task:\n- ${skills.map(name => /^[\w.-]+$/.test(name) ? name : quote(name)).join("\n- ")}\n\nPi has loaded available skill metadata into your system prompt context. Use read to load each relevant requested skill, or bash when read is unavailable. Apply the skill before producing your \`<final_answer>\`. Do not output skill commands as the deliverable. If a requested skill is not available in this Pi session, note it in the final answer and proceed without it.`
 			: undefined,
+		requireDeliverable ? "Dependency step: only if you met all criteria and supplied the expected output, include exactly one line 'deliverable: ready' and one nonblank headline: line describing the result. Use one canonical <final_answer> block with no surrounding text. Never claim readiness when blocked or asking a question." : undefined,
 		task.reviewStep === "implementation" ? "For independent review output only one canonical <final_answer> block, no surrounding text. Include implementation: ready on its own line only on success, changed_files (every changed file exactly once, one plain scoped path per bullet), verification and risks (state none if empty)." : undefined,
 		task.reviewStep === "review" ? "For this independent review only, replace the usual result fields with the exact verdict tuple in Expected output, inside one <final_answer> block. No prose or markdown." :
 		`Your final assistant message **must** wrap the complete deliverable in a single \`<final_answer>…</final_answer>\` block. Include \`headline:\`, \`read_files:\`, \`changed_files:\`, \`risks:\`, and \`next_recommendation:\` inside the block. Contents outside the block are treated as internal notes and are not sent to the orchestrator.`,

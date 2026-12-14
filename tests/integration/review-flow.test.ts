@@ -46,6 +46,29 @@ function fixture(t: TestContext, approveCheck?: NonNullable<ConstructorParameter
 	return { team, request, runtime, file, transports, settle, prompt, verdict };
 }
 
+test("plans reserve one review slot through acceptance and revalidate at handoff", async t => {
+	for (const stale of [false, true]) {
+		const { team, request, transports, file, settle, verdict } = fixture(t);
+		const { cwd, ...brief } = request;
+		const read = { title: "Inspect", goal: "Inspect", profileName: "auditor", expectedOutput: "Summary" };
+		team.startPlan({ parallelism: 1, steps: [
+			{ id: "write", needs: [], brief: { ...brief, expectedOutput: "Edit" } },
+			{ id: "other", needs: [], brief: read },
+			{ id: "join", needs: ["write", "other"], brief: read },
+		] }, { cwd });
+		await waitForMicrotasks();
+		await settle(0, ready);
+		assert.equal(transports.length, 2);
+		assert.equal(team.getWorkerStatus("w2")?.currentTask?.reviewStep, "review");
+		await settle(1, verdict(1));
+		assert.equal(team.planView()!.rows[0]!.reason, "accepted");
+		if (stale) writeFileSync(file, "modified");
+		await settle(2, "headline: ok\ndeliverable: ready");
+		assert.equal(transports.length, stale ? 3 : 4);
+		if (stale) assert.match(team.planView()!.rows[0]!.reason, /stale/);
+	}
+});
+
 test("review waits for settlement, launches a fresh restricted configured role with scoped evidence only", async t => {
 	const { team, request, transports, file, runtime, prompt } = fixture(t);
 	await team.delegateTask(request);

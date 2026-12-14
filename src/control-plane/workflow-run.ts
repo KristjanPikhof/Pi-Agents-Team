@@ -1,0 +1,171 @@
+import { randomUUID } from "node:crypto";
+import type { WorkflowPlan, WorkflowStep } from "../types.js";
+import type { AgentResult, TeamManager } from "./team-manager.js";
+import { readySteps } from "./workflow-plan.js";
+
+export interface PlanLaunch {
+	allocated(workerId: string, taskId: string): void;
+	beforePrompt(): void;
+}
+
+interface Slot {
+	step: WorkflowStep;
+	controller?: AbortController;
+	launching?: boolean;
+	owner?: string;
+	taskId?: string;
+	credential?: string;
+	failure?: string;
+	retried?: boolean;
+	cancelled?: boolean;
+}
+
+export class WorkflowRun {
+	readonly id = randomUUID();
+	private readonly slots = new Map<string, Slot>();
+	private readonly lifetime = new AbortController();
+	private queued = false;
+
+	constructor(private team: TeamManager, private plan: WorkflowPlan, private cwd: string,
+		private launch: (step: WorkflowStep, signal: AbortSignal, hooks: PlanLaunch) => Promise<AgentResult>,
+		private changed: () => void) {
+		for (const step of plan.steps) this.slots.set(step.id, { step });
+	}
+
+	start(signal?: AbortSignal) {
+		signal?.throwIfAborted();
+		signal?.addEventListener("abort", () => this.stop(), { once: true, signal: this.lifetime.signal });
+		this.schedule();
+	}
+
+	stop() {
+		if (this.lifetime.signal.aborted) return;
+		this.lifetime.abort();
+		for (const slot of this.slots.values()) if (!slot.credential) slot.controller?.abort();
+	}
+
+	private active(slot: Slot) {
+		return slot.launching || (!!slot.controller && !slot.credential && !slot.failure);
+	}
+
+	private get busy() { return [...this.slots.values()].filter(slot => this.active(slot)).length; }
+	get finished() {
+		return this.lifetime.signal.aborted || (!this.busy && [...this.slots.values()].every(s => s.credential || s.failure || s.cancelled));
+	}
+
+	/** Pin the exact run, not the reusable worker ID or the first idle snapshot. */
+	private inspect(slot: Slot) {
+		if (!slot.owner || slot.launching || slot.failure || slot.cancelled) return;
+		const worker = this.team.getWorkerStatus(slot.owner);
+		let credential: string | undefined;
+		let reason = "missing or invalid deliverable";
+		if (!worker || worker.currentTask?.taskId !== slot.taskId) reason = "worker removed or reused";
+		else if (slot.step.brief.reviewerProfile) {
+			const receipt = this.team.reviewReceipt(slot.owner);
+			if (receipt?.state === "pending" && !slot.credential) return;
+			if (receipt?.state === "accepted") credential = `${receipt.ids.at(-1)}:${receipt.revision}`;
+			else reason = `review ${receipt?.state ?? "unavailable"}`;
+		} else if (worker.status === "idle") {
+			if (worker.pendingRelayQuestions.length) reason = "unanswered relay";
+			else credential = this.team.planDeliverable(slot.owner, slot.taskId!);
+		} else if (["starting", "running", "waiting_followup"].includes(worker.status) && !slot.credential) return;
+		else reason = `worker ${worker.status}`;
+		if (!credential || (slot.credential && credential !== slot.credential)) {
+			slot.failure = slot.credential ? "stale acceptance" : reason;
+			slot.credential = undefined;
+		} else slot.credential = credential;
+	}
+
+	private accepted() {
+		const accepted = new Set<string>();
+		for (const slot of this.slots.values()) this.inspect(slot);
+		// Check the entire ancestry even when a direct predecessor is still current.
+		for (;;) {
+			const wave = readySteps(this.plan.steps, accepted).filter(s => this.slots.get(s.id)!.credential);
+			if (!wave.length) return accepted;
+			for (const step of wave) accepted.add(step.id);
+		}
+	}
+
+	private conflict(step: WorkflowStep) {
+		try { return this.team.planConflict(step, this.cwd); }
+		catch { return "scope unavailable"; }
+	}
+
+	schedule() {
+		if (this.queued || this.lifetime.signal.aborted) return;
+		this.queued = true;
+		queueMicrotask(() => {
+			this.queued = false;
+			if (this.lifetime.signal.aborted || this.team.routingMode !== "team") return;
+			const accepted = this.accepted();
+			for (const step of readySteps(this.plan.steps, accepted)) {
+				if (this.lifetime.signal.aborted || this.busy >= this.plan.parallelism) break;
+				const slot = this.slots.get(step.id)!;
+				if (slot.controller || slot.cancelled || this.conflict(step)) continue;
+				const current = step.needs.length ? this.accepted() : accepted;
+				if (step.needs.some(id => !current.has(id))) continue;
+				this.dispatch(slot);
+			}
+			this.changed();
+		});
+	}
+
+	private dispatch(slot: Slot) {
+		const controller = slot.controller = new AbortController();
+		slot.launching = true;
+		const guard = () => {
+			controller.signal.throwIfAborted();
+			const accepted = this.accepted();
+			if (this.team.routingMode !== "team" || slot.step.needs.some(id => !accepted.has(id))) throw new Error("Stale prerequisites.");
+		};
+		void this.launch(slot.step, controller.signal, {
+			allocated: (owner, taskId) => { slot.owner = owner; slot.taskId = taskId; }, beforePrompt: guard,
+		}).catch(error => {
+			slot.failure = error instanceof Error ? error.message.slice(0, 256) : "launch failed";
+		}).finally(() => { slot.launching = false; this.schedule(); });
+	}
+
+	private retryable(slot: Slot) {
+		const worker = slot.owner && this.team.getWorkerStatus(slot.owner);
+		return !slot.retried && !slot.cancelled && slot.failure === "missing or invalid deliverable"
+			&& !!worker && worker.status === "idle" && !worker.pendingRelayQuestions.length && worker.currentTask?.taskId === slot.taskId;
+	}
+
+	async act(id: string, action: "cancel" | "retry") {
+		const slot = this.slots.get(id);
+		const accepted = this.accepted();
+		if (!slot || this.lifetime.signal.aborted || slot.cancelled || slot.credential) throw new Error("Step no longer actionable.");
+		if (action === "retry") {
+			if (!this.retryable(slot) || this.busy >= this.plan.parallelism || this.conflict(slot.step)
+				|| slot.step.needs.some(key => !accepted.has(key))) throw new Error("Retry blocked; check prerequisites, capacity and owners.");
+			const retry = { step: slot.step, retried: true };
+			this.slots.set(id, retry);
+			this.dispatch(retry);
+		} else {
+			slot.cancelled = true;
+			slot.controller?.abort();
+			const worker = slot.owner && this.team.getWorkerStatus(slot.owner);
+			if (!slot.step.brief.reviewerProfile && worker && worker.currentTask?.taskId === slot.taskId && ["running", "waiting_followup"].includes(worker.status)) {
+				await this.team.cancelWorker(worker.workerId);
+			}
+			slot.failure = "cancelled";
+		}
+		this.schedule();
+	}
+
+	view() {
+		const accepted = this.accepted();
+		const stopped = this.lifetime.signal.aborted;
+		const busy = this.busy;
+		const rows = [...this.slots.values()].map(slot => {
+			const { step, owner } = slot;
+			const missing = step.needs.filter(id => !accepted.has(id));
+			const reason = slot.cancelled ? "cancelled" : slot.failure ?? (accepted.has(step.id) ? "accepted" : stopped ? "stopped"
+				: this.active(slot) ? "in progress" : missing.length ? `needs ${missing.join(", ")}`
+				: this.conflict(step) ?? (busy >= this.plan.parallelism ? "waiting for capacity" : "ready"));
+			return { id: step.id, owner, reason, retry: !stopped && this.retryable(slot), cancel: !stopped && !slot.credential && !slot.cancelled };
+		});
+		return { id: this.id, parallelism: this.plan.parallelism, busy, stopped, rows };
+	}
+}

@@ -76,6 +76,10 @@ Avoid looping `ping_agents`, sleeping in bash, spawning workers to check on othe
 
 When workers reach a terminal state, the extension shows transient toasts (`✓ N workers finished: w1, w2…`). These are not part of the orchestrator's conversation. The orchestrator must not reply to them or re-call `agent_result` after it already has the summary.
 
+## Dependency handoff
+
+Ordinary plan workers must supply the requested output in one canonical final block, with one substantive `headline:` and exactly one `deliverable: ready` line only on success. This is self-report, not independent verification. Missing or contradictory readiness, an open relay or a different run blocks handoff. Require independent review for observed checks; review steps use the existing revision-bound contract instead.
+
 ## Worker contracts
 
 Every worker prompt (see `prompts/agents/*.md`) assumes:
