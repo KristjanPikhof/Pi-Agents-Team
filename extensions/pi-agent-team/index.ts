@@ -1318,11 +1318,14 @@ export default function (pi: ExtensionAPI): void {
 		piVersionMismatchNotifier.reset();
 		reloading = true;
 		try {
+			const trusted = getProjectTrustDecisionForContext(ctx);
 			activeProjectConfig = loadActiveTeamConfig({
 				cwd: ctx.cwd,
 				baseConfig: DEFAULT_TEAM_CONFIG,
-				projectConfigTrusted: isProjectConfigTrustedForContext(ctx),
+				projectConfigTrusted: trusted ?? true,
 			});
+			// Legacy hosts can load roles, but templates require positive trust at load and use.
+			if (trusted !== true) delete activeProjectConfig.config.templates;
 			updateDelegateTaskProfileDescription(activeProjectConfig.config);
 			updateDelegateTaskModelDescription((ctx as unknown as { scopedModels?: unknown }).scopedModels);
 			await replaceTeamManager(activeProjectConfig.config, event.reason === "reload");

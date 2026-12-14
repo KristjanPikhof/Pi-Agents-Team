@@ -50,13 +50,27 @@ test("isolated plan confirmation is bound to the preview and refuses failures be
 	assert.equal(transports.length, 0);
 });
 
-test("panel confirms one detached workspace for review, repair, recheck and gated successor", async t => {
+for (const source of ["plan", "template"]) test(`${source} panel confirms one detached workspace for review, repair, recheck and gated successor`, async t => {
 	const { team, plan, runtime, context, git, settle, transports } = setup(t);
 	let started = false;
-	const panel = new PlanPanel(team, () => context, value => { started = value; }, plan);
+	if (source === "template") {
+		const relative = structuredClone(plan);
+		relative.steps[0]!.brief.pathScope!.roots = ["a"];
+		team.config.templates = [{ name: "review", inputs: {}, workspace: "worktree", plan: relative }];
+	}
+	const panel = new PlanPanel(team, () => context, value => { started = value; }, source === "plan" ? plan : undefined, undefined, team.config.templates);
 	const render = () => panel.render(140, 30, themedPalette()).join("\n");
+	if (source === "template") await panel.handleInput("\x14");
 	await panel.handleInput("\r");
-	assert.match(render(), /isolate/);
+	if (source === "template") {
+		assert.match(render(), /allow review/);
+		await panel.handleInput("v");
+		assert.match(render(), /required isolation/);
+		await panel.handleInput("y");
+		assert.equal(started, false);
+		render(); await panel.handleInput("v");
+	}
+	assert.match(render(), /isolat/);
 	await panel.handleInput("i");
 	await panel.handleInput("I");
 	assert.equal(started, false);

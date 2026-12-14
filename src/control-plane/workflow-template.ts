@@ -11,7 +11,7 @@ function literal(value: string) {
 }
 
 /** Only the values come from the editor. The definition is from the winning config. */
-export function expandTemplate(template: WorkflowTemplate, values: unknown, profiles: TeamProfileSpec[], cwd: string) {
+export function expandTemplate(template: WorkflowTemplate, values: unknown, profiles: TeamProfileSpec[], cwd: string, goals?: unknown) {
 	const names = Object.keys(template.inputs);
 	if (!values || typeof values !== "object" || Array.isArray(values) || Object.keys(values).length !== names.length) {
 		throw new Error("Provide exactly the declared template inputs.");
@@ -35,11 +35,16 @@ export function expandTemplate(template: WorkflowTemplate, values: unknown, prof
 			return value;
 		}));
 	}
-	const plan = validateGraph(template.plan, ({ brief }) => {
+	if (goals !== undefined && (!goals || typeof goals !== "object" || Array.isArray(goals)
+		|| Object.keys(goals).length !== template.plan.steps.length || template.plan.steps.some(step => !Object.hasOwn(goals, step.id)))) {
+		throw new Error("Provide one goal per step ID.");
+	}
+	const plan = validateGraph(template.plan, ({ id, brief }) => {
 		const role = profiles.find(p => p.name === literal(brief.profileName));
 		if (!role) throw new Error("Unknown template role.");
 		brief.title = expand(brief.title);
 		brief.goal = expand(brief.goal);
+		if (goals) brief.goal = literal((goals as Record<string, string>)[id]!);
 		brief.expectedOutput = expand(brief.expectedOutput);
 		for (const list of [brief.contextHints, brief.acceptanceCriteria]) list?.forEach((text, i) => { list[i] = expand(text); });
 		brief.requiredChecks?.forEach(literal);

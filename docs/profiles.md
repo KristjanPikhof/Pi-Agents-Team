@@ -251,6 +251,28 @@ Use `{{name}}` in title, goal, expected output, criteria, context or relative ro
 
 Use literal configured roles, task classes and check labels. Set `reviewerProfile` for independent verification and `requiredChecks` only with review. Writers and roles with default scopes need explicit matching or narrower `pathScope` with `allowReadOutsideRoots: false`. No skills, tool, model, cwd or trust overrides. Scope remains a delegation check, not a sandbox.
 
+### Example: reviewed parser change
+
+This complete `agents-team.json` uses the packaged roles (no replacement `roles` map). Adapt names to your active roles and replace the example module with a directory in your clean Git checkout. The two initial inspections run concurrently. Steps share files, not transcripts. The writer must independently check the requirements; the last three steps inspect the approved result. Review and repair are part of the writer step. [Preview and confirm](operations.md#run-a-dependency-plan) before dispatch.
+
+```json
+{
+  "schemaVersion": 4,
+  "templates": [{
+    "name": "parser-fix", "workspace": "worktree", "inputs": {"module":"parser"},
+    "plan": {"parallelism":2,"steps":[
+      {"id":"inspect","needs":[],"brief":{"profileName":"explorer","title":"Locate parser","goal":"Trace empty input in src/{{module}}","expectedOutput":"Entry points"}},
+      {"id":"tests","needs":[],"brief":{"profileName":"reviewer","title":"Check coverage","goal":"Find empty-input tests for {{module}}","expectedOutput":"Coverage gaps"}},
+      {"id":"contract","needs":["inspect","tests"],"brief":{"profileName":"reviewer","title":"Check API","goal":"Check whether {{module}} must reject empty input","expectedOutput":"Contract and risks"}},
+      {"id":"fix","needs":["contract"],"brief":{"profileName":"fixer","title":"Handle empty input","goal":"In src/{{module}}, confirm empty input is invalid, reject it and add a colocated regression test. Stop if the contract differs.","expectedOutput":"Scoped patch and test evidence","acceptanceCriteria":["Valid inputs unchanged"],"reviewerProfile":"reviewer","requiredChecks":["parser tests"],"pathScope":{"roots":["src/{{module}}"],"allowWrite":true,"allowReadOutsideRoots":false}}},
+      {"id":"audit","needs":["fix"],"brief":{"profileName":"reviewer","title":"Audit callers","goal":"Check {{module}} callers for regressions","expectedOutput":"Findings"}},
+      {"id":"docs","needs":["fix"],"brief":{"profileName":"explorer","title":"Inspect docs","goal":"Compare {{module}} documentation with behavior","expectedOutput":"Documentation gaps"}},
+      {"id":"handoff","needs":["audit","docs"],"brief":{"profileName":"reviewer","title":"Prepare handoff","goal":"Summarize the {{module}} diff and integration risks","expectedOutput":"Integration notes"}}
+    ]}
+  }]
+}
+```
+
 ## Task-class model routing
 
 In the winning `agents-team.json`, add `"modelRouting": { "enabled": true, "rules": { "inspect": "custom/chat" } }` and reload. Replace `custom/chat` with an exact Pi provider/model. Use up to 64 case-sensitive class names starting with an ASCII letter followed by letters, digits, `_` or `-` (32 characters total). No built-in role or Pi setting changes. Absent or disabled routing preserves ordinary inheritance, including Pi's default if there is no host model.

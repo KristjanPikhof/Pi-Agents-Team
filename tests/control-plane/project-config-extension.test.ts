@@ -423,7 +423,8 @@ test("untrusted project config is ignored and cannot disable or inject roles", a
 	assert.match(profileDescription, /reviewer/);
 });
 
-test("trusted project config loads when ctx.isProjectTrusted returns true", async () => {
+test("trusted project config loads when ctx.isProjectTrusted returns true", async t => {
+	const subscribe = t.mock.method(TeamManager.prototype, "onStateChange");
 	const root = mkdtempSync(join(tmpdir(), "pi-agent-team-extension-trusted-"));
 	const cwd = join(root, "app");
 	mkdirSync(cwd, { recursive: true });
@@ -456,6 +457,12 @@ test("trusted project config loads when ctx.isProjectTrusted returns true", asyn
 	assert.match(beforeStart.systemPrompt, /trusted-only/);
 	assert.doesNotMatch(beforeStart.systemPrompt, /privateDraft|Private template goal/);
 	assert.match(getDelegateTaskProfileDescription(tools), /trusted-only/);
+	const templates = () => (subscribe.mock.calls.at(-1)!.this as TeamManager).config.templates;
+	assert.equal(templates()?.[0]?.name, "privateDraft");
+	for (const isProjectTrusted of [undefined, () => false]) {
+		await handlers.get("session_start")?.({ reason: "reload" }, { ...ctx, isProjectTrusted });
+		assert.equal(templates(), undefined);
+	}
 });
 
 test("budget warns once on a late fractional crossing, never on restore, hidden costs or repeated snapshots", async t => {

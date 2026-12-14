@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { DEFAULT_TEAM_CONFIG } from "../config.js";
 import { RpcOutcomeUnknownError } from "../runtime/rpc-client.js";
+import { expandTemplate } from "./workflow-template.js";
 import { WorkflowRun, type PlanLaunch } from "./workflow-run.js";
 import type { WorkflowPlan, WorkflowStep } from "../types.js";
 import { validateGraph } from "./workflow-plan.js";
@@ -541,6 +542,15 @@ export class TeamManager {
 		if (this.liveModel && preview !== this.previewModels({ ...request, orchestratorModel: this.liveModel() })) {
 			throw new Error("Host model changed. Review the model selection again.");
 		}
+	}
+
+	previewTemplate(name: string, inputs: unknown, context: PlanContext, goals?: unknown) {
+		const template = this.config.templates?.find(item => item.name === name);
+		if (!template || this.disposed || this.routingMode !== "team" || context.projectTrusted !== true) {
+			throw new Error("Templates require an active trusted team session.");
+		}
+		const plan = expandTemplate(template, inputs, this.config.profiles, context.cwd, goals);
+		return this.previewPlan(plan, context.cwd, context.orchestratorModel);
 	}
 
 	previewPlan(input: WorkflowPlan, cwd: string, orchestratorModel?: string) {
