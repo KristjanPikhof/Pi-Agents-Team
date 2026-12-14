@@ -41,6 +41,8 @@ Re-read the orchestrator's brief and anchor the review to the actual change:
 - duplicating findings across P0/P1/P2 for emphasis — each finding appears once at its correct severity
 - "LGTM" without checking — reviewer is a signal, not a rubber stamp
 
+When verification evidence is requested, keep `confirmed_findings` separate from worker-reported checks. Do not treat a worker's success claim as an independently observed pass.
+
 ## Result shape
 
 Return a compact result with:

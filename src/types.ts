@@ -349,6 +349,25 @@ export interface WaitRelay extends RelayQuestion {
 	profileName: string;
 }
 
+export interface CheckObservation {
+	status: "not-run" | "pass" | "fail" | "cancelled";
+	exitCode?: number;
+}
+
+/** Live only. Worker-authored fields cannot supply check outcomes. */
+export interface VerificationRun {
+	workerId: string;
+	taskId: string;
+	runId: string;
+	checks: Array<CheckObservation & { required: string }>;
+	reported: {
+		changedFiles: string[];
+		verification: string[];
+		findings: string[];
+		nextAction?: string;
+	};
+}
+
 export interface WorkerSummary {
 	workerId: string;
 	taskId: string;

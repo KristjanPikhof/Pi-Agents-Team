@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_TEAM_CONFIG } from "../config.js";
-import type { RelayQuestion, WorkerRuntimeState, WorkerSummary } from "../types.js";
+import type { RelayQuestion, VerificationRun, WorkerRuntimeState, WorkerSummary } from "../types.js";
 
 function trimLine(line: string): string {
 	return line.replace(/^[-*]\s*/, "").trim();
@@ -52,6 +52,29 @@ function findAnyList(text: string, labels: string[]): string[] {
 		if (values.length > 0) return values;
 	}
 	return [];
+}
+
+export function buildVerificationRun(worker: WorkerRuntimeState, runId: string): VerificationRun | undefined {
+	const { currentTask, finalAnswer } = worker;
+	if (!currentTask || !finalAnswer?.trim() || finalAnswer.length > 65536 || worker.status !== "idle") return undefined;
+	const required = currentTask.requiredChecks ?? [];
+	if (required.length > 128 || new Set(required).size !== required.length
+		|| required.some(check => !check.trim() || check.length > 1024)) return undefined;
+	const section = (...labels: string[]) => {
+		const list = findAnyList(finalAnswer, labels);
+		const scalar = labels.map(label => findScalar(finalAnswer, label)).find(Boolean);
+		return list.length ? list : scalar ? [scalar] : [];
+	};
+	return {
+		workerId: worker.workerId, taskId: currentTask.taskId, runId,
+		checks: required.map(check => ({ required: check, status: "not-run" })),
+		reported: {
+			changedFiles: section("changed_files", "files_changed"),
+			verification: section("verification"),
+			findings: section("confirmed_findings", "findings"),
+			nextAction: findScalar(finalAnswer, "next_recommendation") ?? findScalar(finalAnswer, "next"),
+		},
+	};
 }
 
 function fallbackHeadline(text: string, worker: WorkerRuntimeState): string {

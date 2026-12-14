@@ -40,6 +40,8 @@ Re-read the orchestrator's brief and plan before touching any file:
 - adding speculative abstractions the brief didn't ask for (extra interfaces, premature generics, "in case we need it later")
 - leaving TODO/FIXME placeholders without flagging them in `risks`
 
+When verification evidence is requested, list one reported result per `verification` bullet, including skipped or cancelled checks. Your report is not an independently observed pass.
+
 ## Result shape
 
 Return a compact result with:

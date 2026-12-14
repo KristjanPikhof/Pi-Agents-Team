@@ -52,6 +52,37 @@ async function launchRuntimeTestWorker(workerId: string, transport: MockWorkerTr
 	return manager;
 }
 
+test("verification requires settled canonical output and ignores tool and prose success claims", async () => {
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+	const manager = new WorkerManager(() => new MockWorkerHandle(transport));
+	const task = { ...taskInput("t", "verify"), requiredChecks: ["test", "lint"] };
+	await manager.launchWorker({ workerId: "w", profileName: "reviewer", task, cwd: task.cwd, tools: ["read"], extensionMode: "worker-minimal" });
+	const evidence = () => manager.getVerificationRun("w");
+	try {
+		await manager.promptWorker("w", "go");
+		transport.writeEvent({ type: "tool_execution_end", toolName: "bash", isError: false, result: { structuredContent: { exit_code: 0 } } });
+		transport.completePrompt("<final_answer>files_changed:\n- a\nverification:\n- test passed\nconfirmed_findings:\n- P1\nnext: retry</final_answer>");
+		await waitForMicrotasks();
+		assert.equal(evidence(), undefined);
+		transport.writeEvent({ type: "agent_settled" });
+		await waitForMicrotasks();
+		const run = evidence()!;
+		assert.deepEqual(run.reported, { changedFiles: ["a"], verification: ["test passed"], findings: ["P1"], nextAction: "retry" });
+		assert.deepEqual(run.checks, task.requiredChecks.map(required => ({ required, status: "not-run" })));
+		assert.equal(evidence()?.runId, run.runId);
+		assert.ok(!JSON.stringify(manager.getWorker("w")).includes(run.runId));
+		for (const answer of ["no block", `<final_answer>${"x".repeat(65537)}</final_answer>`]) {
+			await manager.promptWorker("w", "retry");
+			transport.completePrompt(answer);
+			transport.writeEvent({ type: "agent_settled" });
+			await waitForMicrotasks();
+			assert.equal(evidence(), undefined);
+		}
+	} finally {
+		await manager.dispose();
+	}
+});
+
 test("cancelled settlement beats successful output and does not emit idle", async () => {
 	for (const withOutput of [false, true]) {
 		const transport = new MockWorkerTransport({ autoCompletePrompt: false });
@@ -65,6 +96,7 @@ test("cancelled settlement beats successful output and does not emit idle", asyn
 			transport.writeEvent({ type: "agent_settled", aborted: false });
 			await waitForMicrotasks();
 			assert.equal(manager.getWorker("cancelled")?.state.status, "aborted");
+			assert.equal(manager.getVerificationRun("cancelled"), undefined);
 			assert.match(manager.getWorker("cancelled")?.state.error ?? "", /aborted/);
 			assert.ok(!statuses.includes("idle"));
 			assert.throws(() => manager.prepareWorkerReuse("cancelled", taskInput("retry", "Retry")), /cannot be reused/);
