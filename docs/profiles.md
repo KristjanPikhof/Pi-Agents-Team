@@ -91,6 +91,8 @@ The scaffold contains all seven built-in roles in the current shape. `/team-init
 | `enabled` | no | `false` puts the extension in dormant mode (tools refuse, UI clears). Default `true`. |
 | `routingMode` | no | `"team"` or `"solo"`. Sticky default for orchestrator routing. `/team-init` seeds it as `"team"`; `/team-enable on\|off --local` or `--global` rewrites it explicitly, and you can hand-edit it. No-flag `/team-enable on\|off` is session-only. Default `"team"` when `enabled: true` and the field is missing. See [`operations.md`](operations.md#toggle-routing-without-reload). |
 | `workerAccess` | no | Global access policy for delegated workers. Omit to keep the defaults. |
+| `modelRouting` | no | Off unless enabled. Configure [task-class rules](#task-class-model-routing); explicit and role models take precedence. |
+| `templates` | no | No templates by default. [Workflow templates](#workflow-templates) require a trusted interactive preview and explicit launch. |
 | `workerBudgetUsd` | no | Positive finite USD amount. Omit to disable. Warn once when the session worker total reaches the threshold. `display.cost: false` suppresses the warning. No spending cap or cancellation. |
 | `nativeUsage` | no | Boolean, default `false`. With `true` and cost display enabled, send attributable new worker usage to Pi’s session accounting if `appendUsage` is available. The winning config alone controls this. See [cost reporting](operations.md#see-aggregate-token-usage-and-cost). |
 | `display` | no | UI display options. Omit to keep the defaults. See "Display options" below. |
@@ -279,6 +281,8 @@ In the winning `agents-team.json`, add `"modelRouting": { "enabled": true, "rule
 
 With routing enabled, an explicit `model` wins, then a pinned role, then the requested `taskClass` rule, otherwise the live host. Unmatched requested classes at the rule stage and missing inherited models block launch. The worker must report the exact selected model, even on reuse. A worker-only provider may resolve through the role's extensions. Use canonical IDs, not aliases. Thinking-level clamping remains independent.
 
+`display.cost` controls visibility, not billing. `nativeUsage` does not replace the worker ledger and may omit unattributable charges. `workerBudgetUsd` is advisory, not a provider limit. None of these settings changes Pi’s global `cacheWarming`; close unused idle workers to stop further warming.
+
 ## Common recipes
 
 ### Pin a custom provider model for one role
@@ -411,7 +415,7 @@ Launch-time overrides (tools, path scope, extension mode) may only narrow the ro
 | Command | What it does |
 |---|---|
 | `/team-enable on [--local\|--global]` | Flip routing to `team` for the live session. With no flag, the change resets on `/reload` or restart. Pass `--local` or `--global` to persist `routingMode: "team"` to that scope. Errors when `enabled: false`. |
-| `/team-enable off [--local\|--global]` | Flip routing to `solo` for the live session. With no flag, the change resets on `/reload` or restart. Pass `--local` or `--global` to persist `routingMode: "solo"`; live workers stay reachable and only `delegate_task` is gated off. |
+| `/team-enable off [--local\|--global]` | Flip routing to `solo` for the live session. With no flag, the change resets on `/reload` or restart. Pass `--local` or `--global` to persist `routingMode: "solo"`; live workers stay reachable, but fresh delegation and automatic workflow progression stop. Switching back does not restart a stopped plan. |
 
 Both forms are non-destructive:
 

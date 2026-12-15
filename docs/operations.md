@@ -70,6 +70,15 @@ Tree navigation retries pending data on the origin branch before moving. Cancell
 
 Restore replays recognized records from the active branch only. Compact records are deduplicated by record ID; malformed and future-version entries are ignored. Legacy v1 snapshots remain readable, but only their compact allowlisted fields are recovered. Restored live or reusable workers are marked `exited` because no RPC process is attached; their compact summary and authoritative usage remain.
 
+## Complete a scoped task
+
+For an offline rehearsal without provider credentials, run `npx tsx --test tests/integration/dashboard-task.test.ts` from a prepared source checkout. It drives the real overlay and manager at 56 and 112 columns with simulated RPC and an actual disposable Git edit. To follow the same steps interactively, use an authorized session: confirming launch sends a model request.
+
+1. In a disposable checkout with a tracked text file `a`, open `/team`, press `n` and use Ctrl+R to select `fixer` or your configured scoped writer. Enter `Fix a` as the goal, then Tab through Root `a`, Criterion `a contains fixed` and Check `read a`. Confirm the working directory.
+2. Leave review off for an ordinary task. Press Enter, inspect the scope and owners, then `y` once. If rejected, narrow or defer. Ordinary checks are worker reports, not locally observed exit codes.
+3. Use `1` for Workers, `2` for Inspect, `3` for Console (`r` switches Activity/Raw), `4` for Cost if enabled. A loop ending is not completion. Wait for settled idle, check unresolved questions, read `/team-result <id>` and independently inspect `git diff -- a` and `git status --short`. Stop on missing output, unexpected paths or incorrect content. Close with `c` when finished; read any receipts before pruning with `p`.
+4. For independent acceptance instead, choose a reviewer **before** preview and follow [the review procedure](#dashboard-keys). If an observed check fails, review stops even if the worker claimed success. Correct the problem and start a fresh reviewed task; `--retry` cannot bypass the check.
+
 ## Preview a worker model
 
 Enable [task-class routing](profiles.md#task-class-model-routing) to see the model and reason before `delegate_task` launches. Request `taskClass: "inspect"` on the tool or in an individual plan brief. The task composer inherits the role or host. Plan previews include reviewer models; independent reviewers use their own role or the host, repairs repeat the writer's selection. Recheck a changed preview before confirming. A changed inherited model after approval blocks pending routed launches. Reopen the plan with the intended model rather than relying on fallback. No automatic provider retry or global setting change occurs.
@@ -160,6 +169,7 @@ Inside the `/team` overlay:
 | `s` | Steer the selected worker — opens an inline single-line input |
 | `m` | Send a message to the selected worker (auto-routes by status) |
 | `n` | Compose a fresh task with the selected configured role (otherwise the first role). Solo blocks both opening and submitting. Reuse is orchestrator-only via `delegate_task.reuseWorkerId`. |
+| `l` | Edit or monitor a dependency plan, including templates and isolation |
 | `c` | Close (idle / waiting_followup only) — disposes the RPC handle |
 | `x` | Cancel — aborts and shuts down a running worker |
 | `p` | Prune terminal workers |
@@ -268,7 +278,7 @@ When the block is missing, do not synthesize from transcript tail alone. Re-dele
 
 Press `p` inside the `/team` overlay to prune every terminal worker (`idle`, `completed`, `aborted`, `error`, `exited`) from the dashboard. Prune removes the worker rows/details and task registry entries, but folds each removed worker's token/cost usage into retained aggregate totals first. It also appends a compact prune transition. It does not delete earlier JSONL records or shrink the session file. Use it after a cancelled batch when you want to remove old rows while preserving team statistics. Non-terminal workers are left alone, so pruning is safe while new workers are still active.
 
-To clear every worker row: `/team-stop all` to stop every live worker, then `p` in the overlay to remove the terminal rows. Team token/cost totals survive on purpose. Each pruned worker's usage is folded into a retained aggregate so the Cost tab and footer `Σ` keep matching what the team actually spent; the Cost tab also prints a `retained/pruned` note so the aggregate is not confused with the visible per-worker rows. No command zeroes the retained totals; restart the Pi session for a fresh ledger.
+To clear every worker row: `/team-stop all` to stop every live worker, then `p` in the overlay to remove the terminal rows. Team token/cost totals survive on purpose. Each pruned worker's usage is folded into a retained aggregate so the Cost tab and footer `Σ` keep matching what the team actually spent; the Cost tab also prints a `retained/pruned` note so the aggregate is not confused with the visible per-worker rows. No command zeroes the retained totals; start a genuinely new Pi session for a fresh ledger. Reopening the same history restores retained totals.
 
 ## See aggregate token usage and cost
 
@@ -370,13 +380,13 @@ all tools, and a nonempty list selects exactly those tools. See
 /team-stop all
 ```
 
-Stops one worker or every non-terminal worker. The command automatically picks the right verb:
+Stops one worker or all live and reusable workers, including idle sessions. The command automatically picks the right verb:
 
 - **Running / starting** workers: cancels — aborts the RPC session and shuts down the process. State is marked `exited`; a compact summary and authoritative usage can survive, but the final answer is live-session-only.
 - **Idle / waiting_followup** workers: closes — disposes the RPC session and flips status to `exited`. Closing stdin gives Pi up to 1.25 seconds to release resources, including MCP servers, before process-tree termination. An early wrapper exit does not shorten the grace for its descendants. On Windows, allow up to 2.5 seconds first for Windows PowerShell to contain the process tree in a job. If unavailable, the team terminates the live tree before closing stdin. Cancellation skips setup and grace.
 - **Already-terminal** workers (`completed`/`aborted`/`error`/`exited`): refused with a note. Open `/team` and press `p` to remove them from the dashboard.
 
-`all` processes every non-terminal worker in one call and prints a per-worker summary. Per-worker failures don't abort the broadcast.
+`all` takes a snapshot of stoppable workers and prints a per-worker summary. Per-worker failures don't abort the broadcast. Cancel pending plan steps separately and recheck the roster for later launches.
 
 ## Reuse an idle worker
 
@@ -410,6 +420,7 @@ When reuse rejects, the error spells out which fields differ. The fix is usually
 
 What changes in **solo** mode:
 
+- Fresh task submission and automatic plan progression stop. Switching back does not resume a stopped plan.
 - `delegate_task` rejects with `Team routing off. Run /team-enable on to delegate.`. On the next turn the extension appends only a short direct-work instruction and existing-worker controls, not the team contract or profile catalog. Invalid config still carries a delegation-disabled warning.
 - The widget collapses to a single `Pi Agents Team — solo` line when workers are tracked, or hides entirely when none are. The bottom status line also shows solo routing explicitly, e.g. `Orchestrator · Solo · Working...` or `Orchestrator · Solo · Idle`, plus the current rotating tip.
 - `agent_status`, `agent_result`, `agent_message`, `ping_agents`, `wait_for_agents`, and `agent_cancel` stay live so workers spawned earlier can still be inspected, steered, or shut down.
@@ -482,7 +493,7 @@ When the orchestrator intentionally reuses an idle same-scope worker, the tool-c
 w1 · Follow-up fix (t2)
 ```
 
-`wait_for_agents` is the zero-token supervision loop. It returns a human-readable `Wait:` outcome plus a `Next:` instruction; follow that instruction instead of polling with `ping_agents` or sleeping in bash. Common outcomes:
+`wait_for_agents` needs no orchestrator polling. Workers and cache warming may still incur charges. It returns a human-readable `Wait:` outcome plus a `Next:` instruction; follow that instruction instead of polling with `ping_agents` or sleeping in bash. Common outcomes:
 
 ```text
 Wait: all agents finished
@@ -576,7 +587,7 @@ Inspect and `details.newRelays` show each question's `relayId`, urgency, optiona
 The orchestrator's pattern:
 
 ```
-wait_for_agents          ← asleep, zero tokens
+wait_for_agents          ← orchestrator waiting, workers still active
   ↑                        returns "relay_raised" + newRelays list
   │
   │  agent_message (answer the relay)
@@ -688,7 +699,7 @@ Launch policy is doing its job. `fixer` requires an explicit writable `pathScope
 
 ### `agent_result` returns an empty `<final_answer>`
 
-The worker finished but did not follow the contract. Three moves, in order of preference: re-delegate with smaller slices, steer the existing worker with `/team-steer <id> <corrective message>` asking it to re-issue the final answer, or stop and re-spawn with a better brief. Do not fall back to running `bash`/`read`/`grep` yourself.
+The worker finished but did not follow the contract. Three moves, in order of preference: re-delegate with smaller slices, steer the existing worker with `/team-steer <id> <corrective message>` asking it to re-issue the final answer, or stop and re-spawn with a better brief. Direct verification is also appropriate when it is the smallest useful next step. Do not treat retained text as a successful result.
 
 ### "Worker complete" toast fired, but the worker is still running
 
@@ -710,6 +721,8 @@ npm run smoke:team
 Expect one RPC worker per script. Runtime requests one marker; team requests two different markers on the same worker, with two `all_terminal` waits. Every turn must report running at `agent_end` then one idle `agent_settled`, the current result marker and matching assistant provider/model. This strict fixture rejects retries with multiple loop ends. The selected ID does not prove a router’s underlying billing model. Cleanup probes both the PID and its detached POSIX process group, not descendants that deliberately leave the group. A cleanup diagnostic alone is not success: require exit zero and the final success line. Record only revision, CLI version/path hash, public model ID, outcomes and approved billing metadata. On failure check local configuration, process cleanup and actual charges before considering another authorized run. Never paste prompts, responses, raw logs or authentication data.
 
 ## Local verification commands
+
+Use the [compatibility runner](../CONTRIBUTING.md#compatibility-runner-no-push-required) for the POSIX matrix: both offline package consumers and all four host/worker combinations of 1.1.0 and 1.10.0. Bootstrap and dependency audit require registry access. Native Windows execution remains unverified; CI configuration is not a result.
 
 Check the source shim during development:
 

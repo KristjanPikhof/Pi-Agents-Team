@@ -60,7 +60,11 @@ Get-Content ..\windows-matrix.log
 if ($code -ne 0) { throw "Matrix failed: $code" }
 ```
 
-For POSIX use `npm run check:matrix` at the same revision. Report the full SHA, OS, Node/npm versions, exit status, test totals, both offline package imports, four host/worker rows, spaced command and worker/child/grandchild cleanup results, build and audit. Redact local paths before sharing logs. A workflow definition, simulated platform or WSL run is not native Windows evidence.
+Native Windows execution is unverified for this candidate. For POSIX use `npm run check:matrix` at the same revision. Report the full SHA, OS, Node/npm versions, exit status, test totals, both offline package imports, four host/worker rows, spaced command and worker/child/grandchild cleanup results, build and audit. Redact local paths before sharing logs. A workflow definition, simulated platform or WSL run is not native Windows evidence.
+
+### Offline interactive check
+
+Run `npx tsx --test tests/integration/dashboard-task.test.ts` for an offline scoped edit with simulated RPC. This uses the actual task composer, manager, settlement and dashboard at 56 and 112 columns. Separately, launch `./node_modules/.bin/pi --offline --no-session --no-approve --no-extensions -e ./extensions/index.ts` in an isolated environment without credentials. At two terminal widths open `/team`, visit `1` through `4`, return to `1`, open `n`, then Esc and `q`. Do not submit a task in the real CLI: offline mode alone is not a provider spending guard. Record widths and outcomes, not raw terminal output.
 
 ## Commands
 
@@ -108,7 +112,7 @@ Both managers use the same installed dependencies and scripted RPC transport. Th
 2. If you changed operator-facing behavior (commands, dashboard keys, glyphs, tool parameters, delivery semantics), update [`README.md`](README.md) and [`docs/operations.md`](docs/operations.md) in the same commit.
 2.5. If you changed project role config discovery, rights ceilings, prompt lookup, or invalid-config behavior, update [`docs/profiles.md`](docs/profiles.md) and any affected tests under `tests/project-config/`, `tests/control-plane/`, or `tests/prompts/` in the same commit.
 3. If you changed contract-level behavior (final_answer shape, worker responsibilities, wait semantics), update [`prompts/orchestrator.md`](prompts/orchestrator.md) or the relevant [`prompts/agents/*.md`](prompts/agents/). The LLM reads those directly.
-4. If you added or dropped a slash command, update the sorted list assertion in `tests/extension-wiring.test.ts`.
+4. If you added or dropped a slash command, update the sorted list assertion in `tests/control-plane/extension-wiring.test.ts` and both offline consumers in `tests/package-publish.test.ts`.
 5. If you added or renamed a profile, update both `profiles/*.md` and `src/profiles/default-profiles.ts` (the loader test enforces parity).
 
 ## Package layout
