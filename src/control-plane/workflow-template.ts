@@ -23,14 +23,17 @@ export function expandTemplate(template: WorkflowTemplate, values: unknown, prof
 		inputs.set(name, literal(value));
 	}
 	const used = new Set<string>();
-	let remaining = 32768 - JSON.stringify(template.plan).length;
-	if (remaining < 0) throw new Error("Template plan too large.");
+	if (JSON.stringify(template.plan).length > 32768) throw new Error("Template plan too large.");
+	// Bound replacement allocation independently: later tokens can shrink. The final
+	// serialized length below includes unchanged text, escapes and edited goals.
+	let remaining = 32768;
 	function expand(text: string, path = false) {
-		return literal(text.replace(/\{\{([a-zA-Z][\w-]{0,31})\}\}/g, (token, key: string) => {
+		return literal(text.replace(/\{\{[a-zA-Z][\w-]{0,31}\}\}/g, token => {
+			const key = token.slice(2, -2);
 			const value = inputs.get(key);
 			if (!value || (path && !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(value))) throw new Error("Unknown input or unsafe path segment.");
 			used.add(key);
-			remaining -= Math.max(0, value.length - token.length);
+			remaining -= value.length;
 			if (remaining < 0) throw new Error("Expanded plan too large.");
 			return value;
 		}));

@@ -37,6 +37,27 @@ test("only the winning trusted file supplies deterministic template defaults; in
 	for (const values of [{}, { ...template.inputs, other: "x" }, null, []]) assert.throws(() => expand(values));
 });
 
+test("mixed substitutions count the actual serialized result regardless of expansion order", t => {
+	const { cwd, load } = fixture(t);
+	const inputs = { grow: "x".repeat(252), unit: "a" };
+	const mixed = { ...brief, title: "{{grow}}", goal: "{{unit}}".repeat(56) };
+	const plan = { parallelism: 1, steps: [{ ...step, brief: mixed }] };
+	mixed.goal += "p".repeat(32645 - JSON.stringify(plan).length);
+	const definition = { ...template, inputs, plan };
+	const loaded = load([definition]);
+	assert.equal(loaded.delegationEnabled, true);
+	const expand = (values: unknown) => expandTemplate(loaded.config.templates![0]!, values, loaded.config.profiles, cwd);
+	assert.equal(JSON.stringify(expand(inputs)).length, 32490);
+	// Quotes count twice in JSON. The extra unit character occurs 57 times.
+	const boundary = { grow: '"'.repeat(236) + "x", unit: "ab" };
+	assert.equal(JSON.stringify(expand(boundary)).length, 32768);
+	const oversized = { ...boundary, grow: boundary.grow + "x" };
+	assert.throws(() => expand(oversized), /oversized expansion/);
+	assert.equal(load([{ ...definition, inputs: oversized }]).delegationEnabled, false);
+	mixed.goal = "{{grow}}".repeat(200);
+	assert.throws(() => expandTemplate({ ...loaded.config.templates![0]!, plan }, inputs, loaded.config.profiles, cwd), /Expanded plan too large/);
+});
+
 test("invalid project templates fail closed without global fallback", t => {
 	const { load } = fixture(t);
 	for (const templates of [[template, template], [{ ...template, autoLaunch: true }], [{ ...template, inputs: { "bad.name": "x" } }],
