@@ -84,6 +84,23 @@ Both build commands run `scripts/build-publish.mjs`. The script clears `dist/`, 
 
 Unit tests lean on `MockWorkerTransport` / `MockWorkerHandle` in `tests/runtime/test-helpers.ts` instead of spawning real `pi` processes. Use `setState(patch)` to drive `isStreaming` from outside; `autoCompletePrompt: false` lets tests emit the exit event manually via `completePrompt()`. When you change the transport shape, check which tests rely on `autoCompletePrompt`, `promptText`, and `setState`. Those are the only seams for testing runtime behavior without a real Pi process.
 
+### Matched offline simulation (POSIX)
+
+From a checkout with the baseline Git object and dependencies installed, run in Bash:
+
+```bash
+(
+  set -eo pipefail
+  d=$(mktemp -d ./baseline.XXXXXX)
+  trap 'rm -rf "$d"' EXIT
+  git archive 6285b63485f1c536e1b30eea42b23eb8e20d7c91 | tar -x -C "$d"
+  for f in tests/integration/candidate.test.ts tests/control-plane/worktree-fixture.ts tests/runtime/test-helpers.ts; do cp "$f" "$d/$f"; done
+  npx tsx --test "$d/tests/integration/candidate.test.ts" tests/integration/candidate.test.ts
+)
+```
+
+Both managers use the same installed dependencies and scripted RPC transport. The fixture writes once per launch, counts repeat writes, checks two distinct settled file outcomes (not reviewer approvals), and counts one intervention for each conflict deferral, timeout inspection or decision reply. A missed decision means no correct replacement wake within 200 ms. Elapsed time includes that artificial timeout; mock cost is a fixed 0.01 per session, not Pi billing. Do not infer speed or savings. `npx tsx --test tests/integration/*.test.ts` separately exercises candidate-only review, recovery, worktree and handoff behavior.
+
 ## Before opening a PR
 
 1. `npm run check` is green.

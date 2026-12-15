@@ -224,6 +224,24 @@ test("single canonical implementation, scoped coverage and fixed physical roots 
 	}
 });
 
+test("a failing observed check overrides a claimed pass and blocks review and handoff", async t => {
+	const { team, request, transports, settle } = fixture(t, async () => [process.execPath, "-e", "process.exit(1)"]);
+	const { cwd, ...brief } = request;
+	team.startPlan({ parallelism: 1, steps: [
+		{ id: "fix", needs: [], brief: { ...brief, requiredChecks: ["unit"], expectedOutput: "fix" } },
+		{ id: "use", needs: ["fix"], brief: { title: "Use", goal: "Inspect", profileName: "auditor", expectedOutput: "summary" } },
+	] }, { cwd });
+	await waitForMicrotasks();
+	await settle(0, ready.replace("lint reported", "unit passed"));
+	for (let i = 0; i < 200 && team.reviewReceipt("w1")?.state === "pending"; i++) await new Promise(resolve => setTimeout(resolve, 20));
+	const receipt = team.reviewReceipt("w1")!;
+	assert.equal(receipt.state, "incomplete");
+	assert.deepEqual(receipt.observed, ["unit: fail"]);
+	assert.deepEqual(receipt.reported, ["unit passed"]);
+	assert.equal(team.planView()!.rows[1]!.reason, "needs fix");
+	assert.equal(transports.length, 1);
+});
+
 test("one authorized repair, new content and one fresh recheck; repeated blockers and duplicate events stop", async t => {
 	const { team, request, transports, settle, prompt, file, verdict } = fixture(t);
 	await team.delegateTask({ ...request, tools: ["read", "edit"] });
