@@ -57,6 +57,8 @@ npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts
 
 [Prime both npm fixture caches](CONTRIBUTING.md#local-setup) before running package tests. They pack from clean source, install offline, and check the compiled extension’s seven commands with Pi `1.1.0` and `1.10.0`.
 
+The [live smoke checks](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#authorized-live-smoke-checks) are separate, billable POSIX checks. They require explicit approval, a spend limit, an absolute Pi 1.10.0 CLI path and a provider/model ID. `npm run check` uses an offline stand-in instead.
+
 ## Operator commands
 
 Slash commands available once the extension is loaded. The orchestrator's own tool surface (`delegate_task`, `wait_for_agents`, `agent_result`, etc.) is documented in [prompting](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/prompting.md); you don't invoke those directly. See [operations](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md) for dashboard keys, copy output, steer semantics, and troubleshooting.

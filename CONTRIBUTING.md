@@ -70,9 +70,10 @@ npm test                 # tsx --test root and nested tests (node:test runner, n
 npm run check            # typecheck + test, one shot
 npm run build            # compile the publishable package into dist/
 npm run build:publish    # same publish build, used by prepack
-npm run smoke:runtime    # spawns a real pi RPC worker
-npm run smoke:team       # exercises TeamManager end-to-end
+npx tsx --test tests/integration/smoke-proof.test.ts  # offline smoke assertions
 ```
+
+`npm run smoke:runtime` and `npm run smoke:team` are billable, not development prerequisites. Follow the [authorized POSIX procedure](docs/operations.md#authorized-live-smoke-checks) only after provider, model and spend approval.
 
 Run a single test file with `tsx --test tests/runtime/worker-manager.test.ts`.
 

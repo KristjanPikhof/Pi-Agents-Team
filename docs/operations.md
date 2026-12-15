@@ -11,12 +11,7 @@ npm run typecheck
 npm test
 ```
 
-Smoke the runtime and team flow:
-
-```bash
-npm run smoke:runtime
-npm run smoke:team
-```
+These checks need no provider. Live smokes are separate; see [authorized live smoke checks](#authorized-live-smoke-checks).
 
 Load the source shim for a local-development check:
 
@@ -698,6 +693,21 @@ The worker finished but did not follow the contract. Three moves, in order of pr
 ### "Worker complete" toast fired, but the worker is still running
 
 Fixed. The `starting → idle` race has a guard in `applyNormalizedEvent` (worker stays `starting` until actually prompted) plus a filter in the batched worker notification flush that drops entries whose status has flipped back off-terminal by flush time. Terminal toasts use user-facing actions (`complete`, `failed`, `cancelled`, `exited`) while preserving internal statuses in `/team` and tool results. If you see this again, it is a real bug: check `src/runtime/worker-manager.ts` and the `onStateChange` listener in the internal implementation entrypoint (`extensions/pi-agent-team/index.ts`).
+
+## Authorized live smoke checks
+
+These POSIX source checks send billable requests. First run `npx tsx --test tests/integration/smoke-proof.test.ts` offline. Obtain explicit approval for the exact provider/model and total spend limit. Use a provider-side cap, an already authenticated account and a direct model with more than 32,768 tokens remaining and less than 80% context used after the first team turn. The worker budget warning does not enforce a cap. Do not put credentials in the command, model ID or logs.
+
+```bash
+export PI_AGENT_TEAM_SMOKE_PI_COMMAND="$PWD/node_modules/.bin/pi"
+export PI_AGENT_TEAM_SMOKE_MODEL='provider/model-id' # replace with approved public ID
+"$PI_AGENT_TEAM_SMOKE_PI_COMMAND" --version  # require 1.10.0
+npm run smoke:runtime
+# Stop on failure. Check remaining spend before continuing.
+npm run smoke:team
+```
+
+Expect one RPC worker per script. Runtime requests one marker; team requests two different markers on the same worker, with two `all_terminal` waits. Every turn must report running at `agent_end` then one idle `agent_settled`, the current result marker and matching assistant provider/model. This strict fixture rejects retries with multiple loop ends. The selected ID does not prove a router’s underlying billing model. Cleanup probes both the PID and its detached POSIX process group, not descendants that deliberately leave the group. A cleanup diagnostic alone is not success: require exit zero and the final success line. Record only revision, CLI version/path hash, public model ID, outcomes and approved billing metadata. On failure check local configuration, process cleanup and actual charges before considering another authorized run. Never paste prompts, responses, raw logs or authentication data.
 
 ## Local verification commands
 
