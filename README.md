@@ -57,7 +57,7 @@ npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts
 
 [Prime both npm fixture caches](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/CONTRIBUTING.md#local-setup) before running package tests. They pack from clean source, install offline, and check the compiled extension’s seven commands with Pi `1.1.0` and `1.10.0`.
 
-The [live smoke checks](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#authorized-live-smoke-checks) are separate, billable POSIX checks. They require explicit approval, a spend limit, an absolute Pi 1.10.0 CLI path and a provider/model ID. `npm run check` uses an offline stand-in instead.
+The [live smoke checks](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#authorized-live-smoke-checks) are separate, billable POSIX checks. They require explicit approval, a spend limit, an absolute Pi 1.10.0 CLI path and a provider/model ID. Each marker must come from the approved provider/model before the loop ends and match the result at settlement. `npm run check` uses an offline stand-in instead.
 
 For a [scoped task walkthrough](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#complete-a-scoped-task), start with `/team` → `n`. Review, plans, model rules, worktrees, templates, budget alerts and native usage reporting are opt-in. The [offline matrix](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/CONTRIBUTING.md#compatibility-runner-no-push-required) covers both Pi endpoints on POSIX. Native Windows execution remains unverified.
 

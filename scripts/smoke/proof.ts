@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { NormalizedWorkerEvent } from "../../src/runtime/event-normalizer.js";
+import { extractFinalAnswer } from "../../src/runtime/final-answer.js";
 import { probeWorkerPiVersion } from "../../src/runtime/pi-version.js";
 import { WorkerManager } from "../../src/runtime/worker-manager.js";
 import { spawnWorkerProcess } from "../../src/runtime/worker-process.js";
@@ -30,14 +31,23 @@ export class RunProof {
 	readonly marker = `smoke-${randomUUID()}`;
 	readonly goal = `Do not use tools. Return a single <final_answer> block with this exact first line inside it: headline: ${this.marker}`;
 	private phases: string[] = [];
-	private matched = false;
+	private wrongModel = false;
+	private observedAnswer?: string;
+	private settledAnswer?: string;
 
 	constructor(private model: string) {}
 
-	observe(status: string, event: NormalizedWorkerEvent) {
-		if (event.type === "worker_message" && event.message.role === "assistant") {
-			this.matched = `${event.message.provider}/${event.message.model}` === this.model;
+	observe(status: string, event: NormalizedWorkerEvent, currentAnswer?: string) {
+		// Only a complete assistant message before agent_end can supply evidence.
+		if (!this.phases.length && event.type === "worker_message" && event.message.role === "assistant") {
+			const { provider, model, content } = event.message;
+			const separator = this.model.indexOf("/");
+			this.wrongModel ||= provider !== this.model.slice(0, separator) || model !== this.model.slice(separator + 1);
+			const text = Array.isArray(content) ? content.filter(part => part?.type === "text" && typeof part.text === "string")
+				.map(part => part.text).join("\n") : "";
+			this.observedAnswer = extractFinalAnswer(text);
 		}
+		if (event.type === "worker_settled" && this.phases.length === 1) this.settledAnswer = currentAnswer;
 		if (event.type === "worker_agent_end" || event.type === "worker_settled") this.phases.push(`${event.type}:${status}`);
 	}
 
@@ -45,8 +55,9 @@ export class RunProof {
 		if (status !== "idle" || this.phases.join() !== "worker_agent_end:running,worker_settled:idle") {
 			throw new ProofFailure("Expected running at agent_end then one settled idle");
 		}
-		if (!this.matched) throw new ProofFailure("Missing or mismatched assistant provider/model");
-		if (answer?.split(/\r?\n/, 1)[0]?.trim() !== `headline: ${this.marker}` || (previous && answer.includes(previous.marker))) {
+		if (this.wrongModel) throw new ProofFailure("Missing or mismatched assistant provider/model");
+		if (!answer || answer !== this.observedAnswer || answer !== this.settledAnswer
+			|| answer.split(/\r?\n/, 1)[0]?.trim() !== `headline: ${this.marker}` || (previous && answer.includes(previous.marker))) {
 			throw new ProofFailure("Missing or stale final result marker");
 		}
 	}
@@ -69,7 +80,7 @@ export async function smoke() {
 		return handle;
 	}, probeWorkerPiVersion);
 	let proof = new RunProof(model);
-	const off = manager.onEvent((worker, event) => proof.observe(worker.state.status, event));
+	const off = manager.onEvent((worker, event) => proof.observe(worker.state.status, event, worker.state.finalAnswer));
 	return {
 		manager, command, model, first: proof,
 		reuse() { return proof = new RunProof(model); },

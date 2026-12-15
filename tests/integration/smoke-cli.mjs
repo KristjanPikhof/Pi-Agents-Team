@@ -17,9 +17,17 @@ for await (const line of createInterface({ input: process.stdin })) {
 	if (type !== "prompt") continue;
 	const marker = message.match(/headline: smoke-[a-f0-9-]+/)[0];
 	first ??= marker;
-	const text = `<final_answer>${process.env.FIXTURE_STALE === "yes" ? first : marker}\nprivate-output</final_answer>`;
-	emit({ type: "agent_start" });
-	emit({ type: "message_end", message: { role: "assistant", provider: model.provider, model: model.id, content: [{ type: "text", text }] } });
-	emit({ type: "agent_end", messages: [] });
-	emit({ type: "agent_settled", aborted: false });
+	const mode = process.env.SMOKE_FIXTURE;
+	const text = `<final_answer>${mode === "stale" ? first : marker}\nprivate-output</final_answer>`;
+	const assistant = (provider, body) => ({ type: "message_end", message: {
+		role: "assistant", provider, model: model.id, content: [{ type: "text", text: body }],
+	} });
+	const answer = assistant(model.provider, text);
+	const end = { type: "agent_end", messages: [] };
+	const settled = { type: "agent_settled", aborted: false };
+	const events = mode === "split" ? [assistant("other", text), assistant(model.provider, ""), end, settled]
+		: mode === "late" ? [end, settled, answer]
+		: mode === "after-end" ? [end, answer, settled] : [answer, end, settled];
+	// Deliver in one read so late events can race the wait continuation deterministically.
+	process.stdout.write([{ type: "agent_start" }, ...events].map(event => JSON.stringify(event)).join("\n") + "\n");
 }
