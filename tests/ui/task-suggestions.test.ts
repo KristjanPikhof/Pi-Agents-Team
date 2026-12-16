@@ -59,8 +59,30 @@ test("preview returns existing project-relative paths and checks the whole selec
 	assert.deepEqual(suggestRoots("Edit src/", { ...scoped, pathScope: { ...scoped.pathScope, allowWrite: false } }, cwd), []);
 	assert.deepEqual(suggestRoots("Fix the login bug", scoped, cwd), ["src/login.ts"]);
 	assert.deepEqual(suggestRoots("Edit src/login.ts and README.md", scoped, cwd), []);
-	assert.deepEqual(suggestRoots("Update README.md to explain src/", fixer, cwd), []);
+	assert.deepEqual(suggestRoots("Fix the typo in README.md", fixer, cwd), ["README.md"]);
+	assert.deepEqual(suggestRoots("Update README.md to explain setup", fixer, cwd), ["README.md"]);
 	assert.deepEqual(suggestRoots("Edit README.md", analyst, cwd), []);
+});
+
+test("mixed direct objects never suggest only the recognized paths", t => {
+	const cwd = project(t);
+	writeFileSync(join(cwd, "LICENSE"), "");
+	for (const objects of ["README.md and LICENSE", "LICENSE and README.md", "README.md and src", "src and README.md", "README.md, LICENSE"]) {
+		assert.deepEqual(suggestRoots(`Edit ${objects}`, fixer, cwd), [], objects);
+	}
+	assert.deepEqual(suggestRoots("Edit README.md and src/", fixer, cwd), ["README.md", "src"]);
+});
+
+test("prose, exclusions and references never supply an edit target, even with a manually selected writer", t => {
+	const cwd = project(t);
+	for (const goal of ["Write a short summary of src/", "Please write a detailed explanation of README.md"]) {
+		assert.equal(suggestRole([fixer, explorer], goal, false), explorer);
+		assert.deepEqual(suggestRoots(goal, fixer, cwd), []);
+	}
+	for (const goal of ["Update docs except src/", "Update documentation without touching src/", "Edit README.md but not src/",
+		"Update README.md to explain src/", "Update docs using src/", "Fix the example based on README.md"]) {
+		assert.deepEqual(suggestRoots(goal, fixer, cwd), [], goal);
+	}
 });
 
 test("no guessed directory, partial selection, external path, metadata, traversal or symlink", t => {

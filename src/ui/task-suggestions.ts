@@ -3,7 +3,9 @@ import { join, parse } from "node:path";
 import { isPathScopeNarrowerOrEqual, isPathWithinProjectRoot } from "../safety/path-scope.js";
 import type { TeamProfileSpec } from "../types.js";
 
-const edits = /^(?:please\s+)?(?:fix|update|edit|add|implement|change|remove|delete|rename|replace|refactor|create|write|patch|modify)\s+/i;
+const edits = /^(?:please\s+)?(?:fix|update|edit|add|implement|change|remove|delete|rename|replace|refactor|create|patch|modify|write(?=\s+(?:\S*[./`]|tests?\b|code\b)))\s+/i;
+const advisory = /\b(?:read[- ]only|do not|don['’]t|no (?:edits|changes|writes)|without (?:editing|changes|modifying|changing)|dry[- ]run)\b/i;
+const editIntent = (text: string) => edits.test(text) && !text.includes("?") && !advisory.test(text);
 const editTools = (role: TeamProfileSpec) => role.tools.some(tool => tool === "edit" || tool === "write");
 const writer = (role: TeamProfileSpec) => role.writePolicy === "scoped-write" && editTools(role)
 	&& (!role.pathScope || (role.pathScope.allowWrite && role.pathScope.roots.length > 0));
@@ -17,9 +19,7 @@ export function reviewRoles(roles: TeamProfileSpec[]): TeamProfileSpec[] {
 export function suggestRole(roles: TeamProfileSpec[], goal: string, verified: boolean): TeamProfileSpec | undefined {
 	const text = goal.trim();
 	// Only a leading imperative opts into edits; discussing a fix does not.
-	const advisory = /\b(?:read[- ]only|do not|don['’]t|no (?:edits|changes|writes)|without (?:editing|changes|modifying|changing)|dry[- ]run)\b/i;
-	const prose = /^(?:please\s+)?write\s+(?:(?:a|an|the)\s+)?(?:summary|explanation|review|plan|report|analysis|overview|description)\b/i;
-	const write = verified || (edits.test(text) && !text.includes("?") && !advisory.test(text) && !prose.test(text));
+	const write = verified || editIntent(text);
 	const candidates = roles.filter(role => role.name.trim() && (write ? writer(role) : reader(role)));
 	const preferred = write ? "fixer" : /^(?:please\s+)?(?:review|audit|critique)\b/i.test(text) ? "reviewer" : "explorer";
 	return candidates.find(role => role.name === preferred) ?? candidates[0];
@@ -54,19 +54,30 @@ function uniqueFile(cwd: string, stem: string): string[] {
 
 // Preview only. Require explicit directory syntax; never promote an inferred file to its parent.
 export function suggestRoots(goal: string, role: TeamProfileSpec, cwd: string): string[] {
-	if (!writer(role) || goal.length > 2048) return [];
+	const text = goal.trim();
+	if (!writer(role) || text.length > 2048 || !editIntent(text)) return [];
+	if (/\b(?:not|except|excluding|exclude|without|avoid|never|instead|but|skip)\b/i.test(text)) return [];
 	try {
-		const words = goal.trim().split(/\s+/).map(word => word.replace(/(?<=[\w`'"])[.,;!]$/, ""));
-		let roots = words.filter((word, i) => /[./\\`]/.test(word) || /^(folder|directory)$/i.test(words[i - 1]))
-			.map(word => word.replace(/^([`'"])(.+)\1$/, "$2"));
+		// Parse direct objects, not arbitrary path mentions in explanations or references.
+		const tokens = text.replace(edits, "").replace(/^(?:the\s+)?(?:typo|error|bug)\s+in\s+/i, "").split(/\s+/);
+		const words = tokens.map(word => word.replace(/(?<=[\w`'"])[.,;!]$/, ""));
+		let roots: string[] = [];
+		let start = 0;
+		for (const [index, word] of words.entries()) {
+			if (!/[./\\`]/.test(word) && !/^(?:file|folder|directory)$/i.test(words[index - 1])) continue;
+			const prefix = words.slice(start, index).join(" ");
+			if (prefix && !/^(?:(?:and )?(?:the )?(?:file|folder|directory)|and|the)$/i.test(prefix)) return [];
+			roots.push(word.replace(/^([`'"])(.+)\1$/, "$2"));
+			start = index + 1;
+		}
+		// A list separator before unparsed words means the selection is incomplete.
+		if (start > 0 && start < words.length && (tokens[start - 1].endsWith(",") || /^(?:and|or|&)$/i.test(words[start]))) return [];
 		if (!roots.length) {
-			const subject = words.join(" ").replace(edits, "").match(/^(?:the )?([\w-]{3,})(?: bug)?$/i);
+			const subject = words.join(" ").match(/^(?:the )?([\w-]{3,})(?: bug)?$/i);
 			if (!subject || /^(bug|issue|error|problem|code|files?)$/i.test(subject[1])) return [];
 			roots = uniqueFile(cwd, subject[1].toLowerCase());
 		}
 		if (!roots.length || roots.length > 8) return [];
-		// References are not edit targets. Only suggest several paths in an explicit list.
-		if (roots.length > 1 && /\b(?:to|from|using|about|with|for|in|see|explain|reference|like|based|read|without|except)\b/i.test(goal)) return [];
 		roots = [...new Set(roots.map(root => root.replace(/^\.\//, "").replace(/\/$/, "")))];
 		for (const root of roots) {
 			const parts = root.split("/");
