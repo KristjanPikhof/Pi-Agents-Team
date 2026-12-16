@@ -178,12 +178,20 @@ export class WorkflowRun {
 		const accepted = this.accepted();
 		const stopped = this.lifetime.signal.aborted;
 		const busy = this.busy;
+		const rowReason = (slot: Slot) => {
+			const { step } = slot;
+			const missing = step.needs.filter(id => !accepted.has(id));
+			if (slot.cancelled) return "cancelled";
+			if (slot.failure != null) return slot.failure;
+			if (accepted.has(step.id)) return "accepted";
+			if (stopped) return "stopped";
+			if (this.active(slot)) return "in progress";
+			if (missing.length) return `needs ${missing.join(", ")}`;
+			return this.conflict(step) ?? (busy >= this.plan.parallelism ? "waiting for capacity" : "ready");
+		};
 		const rows = [...this.slots.values()].map(slot => {
 			const { step, owner } = slot;
-			const missing = step.needs.filter(id => !accepted.has(id));
-			const reason = slot.cancelled ? "cancelled" : slot.failure ?? (accepted.has(step.id) ? "accepted" : stopped ? "stopped"
-				: this.active(slot) ? "in progress" : missing.length ? `needs ${missing.join(", ")}`
-				: this.conflict(step) ?? (busy >= this.plan.parallelism ? "waiting for capacity" : "ready"));
+			const reason = rowReason(slot);
 			return { id: step.id, owner, reason, retry: !stopped && this.retryable(slot), cancel: !stopped && !slot.credential && !slot.cancelled };
 		});
 		return { id: this.id, parallelism: this.plan.parallelism, busy, stopped, rows };

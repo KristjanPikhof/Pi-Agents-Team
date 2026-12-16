@@ -24,6 +24,7 @@ import type {
 	PersistedTeamState,
 	TeamConfig,
 	TeamPathScope,
+	TeamProfileSpec,
 	ThinkingLevel,
 	WaitRelay,
 	WorkerExtensionMode,
@@ -86,6 +87,10 @@ export interface DelegateTaskRequest extends TaskBrief {
 	extensionMode?: WorkerExtensionMode;
 	reuseWorkerId?: string;
 	writeScopeOverride?: string;
+}
+
+function normalizeSkills(skills?: string[]) {
+	return skills?.map((name) => name.trim()).filter((name) => name.length > 0);
 }
 
 export function validateBrief(brief: TaskBrief): void {
@@ -676,6 +681,25 @@ export class TeamManager {
 		return this.launchTask(request, signal);
 	}
 
+	private resolveLaunchPlan(request: DelegateTaskRequest, profile: TeamProfileSpec) {
+		return applyLaunchPolicy(
+			{
+				cwd: request.cwd,
+				profile,
+				taskClass: request.taskClass,
+				pathScope: request.pathScope,
+				model: request.model,
+				orchestratorModel: request.orchestratorModel,
+				orchestratorThinkingLevel: request.orchestratorThinkingLevel,
+				thinkingLevel: request.thinkingLevel,
+				tools: request.tools,
+				extensionMode: request.extensionMode,
+				systemPromptPath: request.systemPromptPath,
+			},
+			this.config,
+		);
+	}
+
 	private async launchTask(request: DelegateTaskRequest, signal?: AbortSignal, hooks?: ReviewLaunch, plan?: PlanLaunch, group?: CostGroup): Promise<AgentResult> {
 		validateBrief(request);
 		request = structuredClone(request);
@@ -698,26 +722,11 @@ export class TeamManager {
 			if (request.reviewerProfile !== undefined) throw new Error("Review requires a fresh scoped writer.");
 			return this.reuseWorkerForTask(request, signal);
 		}
-		const launchPlan = applyLaunchPolicy(
-			{
-				cwd: request.cwd,
-				profile,
-				taskClass: request.taskClass,
-				pathScope: request.pathScope,
-				model: request.model,
-				orchestratorModel: request.orchestratorModel,
-				orchestratorThinkingLevel: request.orchestratorThinkingLevel,
-				thinkingLevel: request.thinkingLevel,
-				tools: request.tools,
-				extensionMode: request.extensionMode,
-				systemPromptPath: request.systemPromptPath,
-			},
-			this.config,
-		);
+		const launchPlan = this.resolveLaunchPlan(request, profile);
 		if (!tree) this.assertOutsideWorktrees(launchPlan.cwd, launchPlan.pathScope);
 		const projectTrust = resolveWorkerProjectTrustOverride(request, launchPlan.cwd);
 		const workerId = this.nextWorkerId();
-		const skills = request.skills?.map((name) => name.trim()).filter((name) => name.length > 0);
+		const skills = normalizeSkills(request.skills);
 		const task = this.createTask(request, launchPlan.pathScope, skills);
 		const { taskId } = task;
 
@@ -1109,25 +1118,10 @@ export class TeamManager {
 			);
 		}
 
-		const launchPlan = applyLaunchPolicy(
-			{
-				cwd: request.cwd,
-				profile: this.config.profiles.find((item) => item.name === request.profileName)!,
-				taskClass: request.taskClass,
-				pathScope: request.pathScope,
-				model: request.model,
-				orchestratorModel: request.orchestratorModel,
-				orchestratorThinkingLevel: request.orchestratorThinkingLevel,
-				thinkingLevel: request.thinkingLevel,
-				tools: request.tools,
-				extensionMode: request.extensionMode,
-				systemPromptPath: request.systemPromptPath,
-			},
-			this.config,
-		);
-
+		const profile = this.config.profiles.find((item) => item.name === request.profileName)!;
+		const launchPlan = this.resolveLaunchPlan(request, profile);
 		const projectTrust = resolveWorkerProjectTrustOverride(request, launchPlan.cwd);
-		const skills = request.skills?.map((name) => name.trim()).filter((name) => name.length > 0);
+		const skills = normalizeSkills(request.skills);
 		const newAllowSkills = skills !== undefined && skills.length > 0;
 		const existing = this.workerManager.getLaunchSnapshot(resolvedId);
 		if (!existing) {
