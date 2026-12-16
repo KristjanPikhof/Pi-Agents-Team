@@ -341,7 +341,8 @@ test("openTeamDashboardOverlay uses the widened responsive overlay options", asy
 
 	await openTeamDashboardOverlay(ctx, manager);
 	assert.deepEqual((capturedOptions as { overlayOptions: unknown }).overlayOptions, TEAM_DASHBOARD_OVERLAY_OPTIONS);
-	assert.equal(TEAM_DASHBOARD_OVERLAY_OPTIONS.width, "50%");
+	assert.equal(TEAM_DASHBOARD_OVERLAY_OPTIONS.width, "80%");
+	assert.equal(TEAM_DASHBOARD_OVERLAY_OPTIONS.minWidth, 68);
 	assert.equal(TEAM_DASHBOARD_OVERLAY_OPTIONS.maxHeight, "90%");
 	assert.equal(TEAM_DASHBOARD_OVERLAY_OPTIONS.anchor, "top-right");
 	assert.equal(TEAM_DASHBOARD_INITIAL_REFRESH_TIMEOUT_MS, 5_000);
@@ -462,8 +463,9 @@ test("workers tab renders roster sections, reuse tag for idle workers, and suppo
 	component.handleInput("j");
 	component.handleInput("j");
 	lines = renderPlain(component, 100);
-	const selectedRow = lines.find((line) => line.includes("> w"));
-	assert.ok(selectedRow, "expected selection arrow on a row");
+	const selectedRow = lines.findIndex(line => line.includes("> Task 2"));
+	assert.ok(selectedRow >= 0, "expected selection arrow on the task title");
+	assert.match(lines[selectedRow + 1]!, /w2 fixer.*Done \[reuse\]/);
 });
 
 test("workers tab keeps the selected worker visible on short overlays", () => {
@@ -472,12 +474,13 @@ test("workers tab keeps the selected worker visible on short overlays", () => {
 
 	component.handleInput("1");
 	const lines = renderPlain(component, 100);
-	const selectedRow = lines.find((line) => line.includes("> w"));
-	assert.ok(selectedRow, `expected selected row to be visible; got:\n${lines.join("\n")}`);
-	assert.match(selectedRow, /w30/);
+	const selectedRow = lines.findIndex(line => line.includes("> Task 30"));
+	assert.ok(selectedRow >= 0, `expected selected row to be visible; got:\n${lines.join("\n")}`);
+	assert.match(lines[selectedRow + 1]!, /w30 fixer/);
+	assert.match(lines.join("\n"), /30 of 35 agents/);
 });
 
-test("workers tab shows compact summary, selected mini header, and state-specific action hint", () => {
+test("Workers shows the selected decision and a next step alongside the task list", () => {
 	const state = makeState(4);
 	state.activeWorkers.w1!.pendingRelayQuestions = [{
 		relayId: "relay-1",
@@ -497,13 +500,121 @@ test("workers tab shows compact summary, selected mini header, and state-specifi
 	component.handleInput("1");
 	const lines = renderPlain(component, 96);
 	const body = lines.join("\n");
-	assert.match(body, /4 workers .*1 needs reply .*1 needs recovery .*1 working .*1 done/);
-	assert.match(body, /w1 · reviewer · Running · Answer relay/);
+	assert.match(body, /4 agents .*1 awaiting reply .*1 to check .*1 working .*1 done/);
+	assert.match(body, /> Task 1.*│ Need deployment approval\?/);
+	assert.match(body, /w1 reviewer.*Needs reply.*│ Enter  View details/);
+	assert.doesNotMatch(body, /Answer relay|scroll 1-/);
 	assert.match(body, /Needs reply \(1\)/);
-	assert.match(body, /Needs recovery \(1\)/);
+	assert.match(body, /Needs attention \(1\)/);
 	assert.match(body, /Done \(1\)/);
 	assert.equal(lines.length, Math.floor(34 * 0.9));
 	for (const line of lines) assert.ok(visibleWidth(line) <= 96, `line exceeds width: ${visibleWidth(line)} ${line}`);
+});
+
+test("Workers shows the selected agent's latest tools without exposing arguments, output or other agents' activity", () => {
+	const state = makeState(2);
+	const activities: Record<string, WorkerActivityEvent[]> = {
+		w1: ["read", "grep", "bash", "edit"].map((name, i) => ({
+			id: name, ts: i, updatedAt: i + 50, toolName: name, actionKind: name === "bash" ? "command" : "tool",
+			status: i === 3 ? "started" : i === 2 ? "error" : "completed", durationMs: 1200,
+			label: "private label", command: "private command", summary: "private argument", outputSnippet: "private output",
+			sourceEvent: "worker_tool_started",
+		})),
+		w2: [{ id: "custom", ts: 1, updatedAt: 1, toolName: "my\n\x1b[31mcustom\u202etool", label: "private", actionKind: "tool", status: "started", sourceEvent: "worker_tool_started" }],
+	};
+	const options: FakeManagerOptions = { state, activities, activityListeners: [] };
+	const manager = makeFakeManager(options);
+	const reads: string[] = [];
+	manager.getWorkerActivity = id => { reads.push(id); return activities[id]; };
+	manager.getWorkerTranscript = () => assert.fail("overview must not request the transcript");
+	manager.getAssistantTail = () => assert.fail("overview must not request assistant chunks");
+	const terminal = { rows: 36, columns: 112 };
+	const component = createTeamDashboardOverlayComponent({ terminal }, manager, state, () => {});
+	try {
+		const screen = () => renderPlain(component, terminal.columns).join("\n");
+		for (const columns of [112, 56, 44]) {
+			terminal.columns = columns;
+			const plain = screen();
+			assert.match(plain, /Recent tools[\s\S]*Editing a file\s+edit[\s\S]*Command failed\s+bash\s+1\.2s[\s\S]*Searched file contents\s+grep/);
+			assert.doesNotMatch(plain, /Read a file|private|custom/);
+			assert.ok(component.render(columns).every(row => visibleWidth(row) <= columns));
+		}
+		options.activityListeners![0]!("w2", activities.w2![0]!);
+		screen();
+		assert.deepEqual(reads, ["w1"]);
+		const edit = activities.w1!.at(-1)!;
+		edit.status = "completed";
+		options.activityListeners![0]!("w1", edit);
+		assert.match(screen(), /Edited a file/);
+		component.handleInput("j");
+		const other = screen();
+		assert.match(other, /Using a tool\s+my customtool/);
+		assert.doesNotMatch(other, /Edited a file|Command failed|private|\x1b|\u202e/);
+		assert.deepEqual(reads, ["w1", "w1", "w2"]);
+		state.activeWorkers.w2!.status = "idle";
+		assert.doesNotMatch(screen(), /Using a tool/);
+		state.activeWorkers.w2!.currentTask!.taskId = "new";
+		activities.w2 = [];
+		assert.doesNotMatch(screen(), /customtool/);
+	} finally { component.dispose(); }
+	assert.equal(options.activityListeners!.length, 0);
+});
+
+test("Workers distinguishes selected session usage from team totals, including pruned and best-effort usage", () => {
+	const state = makeState(2);
+	state.activeWorkers.w1!.usage.costUsd = 0.125;
+	state.activeWorkers.w2!.usage.costUsd = 0.05;
+	state.prunedWorkerUsageTotals = { ...state.activeWorkers.w1!.usage, workers: 1, contextTokens: 0, bestEffort: true };
+	const { component, tui } = makeComponent({ state, rows: 30, cols: 120 });
+	for (const columns of [120, 56, 44]) {
+		tui.terminal.columns = columns;
+		const screen = () => renderPlain(component, columns).join("\n");
+		assert.match(screen(), /Team cost est\. \$0\.3000/);
+		assert.match(screen(), /w1 cost \$0\.1250/);
+		component.handleInput("j");
+		assert.match(screen(), /w2 cost \$0\.0500/);
+		assert.doesNotMatch(screen(), /\$0\.1250/);
+		component.handleInput("k");
+	}
+	state.activeWorkers = {};
+	assert.match(renderPlain(component, 44).join("\n"), /Team cost est\. \$0\.1250/);
+	component.handleInput("4");
+	assert.match(renderPlain(component, 44).join("\n"), /Pi usage estimate, not a bill/);
+	component.dispose();
+});
+
+test("empty and solo overviews show only actions the operator can take", () => {
+	for (const routingMode of ["solo", "team"] as const) {
+		const { component } = makeComponent({ state: makeState(0), routingMode, rows: 26, cols: 44 });
+		const view = () => renderPlain(component, 44).join("\n");
+		if (routingMode === "team") {
+			assert.equal(view().match(/n New task/g)?.length, 1);
+			assert.match(view(), /Explain how login works/);
+		} else {
+			assert.match(view(), /solo[\s\S]*\/team-enable on/);
+			assert.doesNotMatch(view(), /New task/);
+		}
+		component.handleInput("?");
+		for (const tab of ["1", "2", "3", "4"]) {
+			component.handleInput(tab);
+			assert.doesNotMatch(view(), /Steer|Message|Clear finished|Enter Details|Choose|Cancel task|Copy/);
+			if (routingMode === "solo") assert.doesNotMatch(view(), /New task/);
+		}
+		component.dispose();
+	}
+});
+
+test("compact tabs preserve the active name and keep short actions intact without clipped keys", () => {
+	const { component } = makeComponent({ state: makeState(1), rows: 24, cols: 32 });
+	for (const [index, title] of ["Workers", "Inspect", "Console", "Cost"].entries()) {
+		component.handleInput(String(index + 1));
+		const screen = renderPlain(component, 32).join("\n");
+		assert.ok(screen.includes(`[${index + 1} ${title}]`));
+		assert.match(screen, /Tab switch/);
+		assert.match(screen, /\? Help\s+q Quit/);
+		if (index === 0) assert.match(screen, /Enter Details[\s\S]*n New task/);
+	}
+	component.dispose();
 });
 
 test("Inspect shows each decision reference, choices and assumption safely", () => {
@@ -653,8 +764,10 @@ test("action bar dispatches steer/message/close/cancel/prune/refresh/copy throug
 	state.activeWorkers.w1!.status = "running";
 	const { component, calls } = makeComponent({ state, rows: 30, cols: 100, initialWorkerId: "w1" });
 
+	component.handleInput("?");
 	let lines = renderPlain(component, 100);
-	assert.ok(lines.some((line) => line.includes("[s]teer")));
+	assert.ok(lines.some((line) => line.includes("s Steer")));
+	component.handleInput("?");
 
 	component.handleInput("s");
 	for (const ch of "focus on transport") component.handleInput(ch);
@@ -1313,18 +1426,24 @@ test("Console follows new activity by default and preserves manual selection unt
 });
 
 test("footer reveals secondary actions on demand and Raw shows scroll hints", () => {
-	const { component } = makeComponent({ state: makeState(1) });
+	const { component, state } = makeComponent({ state: makeState(1) });
 	let plain = renderPlain(component, 100).join("\n");
-	assert.doesNotMatch(plain, /\[p\]rune/);
+	assert.doesNotMatch(plain, /Clear finished|Cancel task|Close agent/);
 	component.handleInput("?");
 	plain = renderPlain(component, 100).join("\n");
-	for (const key of ["[m]sg", "[c]lose", "[x]cancel", "[p]rune"]) assert.ok(plain.includes(key), key);
+	for (const key of ["m Message", "s Steer", "x Cancel task", "p Clear finished"]) assert.ok(plain.includes(key), key);
+	assert.doesNotMatch(plain, /c Close agent/);
+	state.activeWorkers.w1!.status = "idle";
+	plain = renderPlain(component, 100).join("\n");
+	assert.match(plain, /c Close agent/);
+	assert.doesNotMatch(plain, /x Cancel task/);
 	component.handleInput("?");
 	component.handleInput("3");
 	component.handleInput("r");
 	plain = renderPlain(component, 100).join("\n");
-	assert.match(plain, /↑\/↓ scroll/);
-	assert.doesNotMatch(plain, /enter details/);
+	assert.match(plain, /↑↓ Scroll/);
+	assert.doesNotMatch(plain, /Enter Details/);
+	assert.match(plain, /r Activity/);
 	component.dispose?.();
 });
 
@@ -1334,8 +1453,8 @@ test("roster shows task titles while Inspect honors hidden cost", () => {
 	state.activeWorkers.w1!.usage.costUsd = 12.34;
 	const { component } = makeComponent({ state, displayCost: false, rows: 48 });
 	let plain = renderPlain(component, 100).join("\n");
-	assert.match(plain, /reviewer.*Task 1/);
-	assert.doesNotMatch(plain, /in=|out=|\$12/);
+	assert.match(plain, /> Task 1.*\n.*w1 reviewer/);
+	assert.doesNotMatch(plain, /in=|out=|\$|\b[Cc]ost\b/);
 	component.handleInput("2");
 	plain = renderPlain(component, 100).join("\n");
 	assert.match(plain, /(?:9[,.]?999|10k) input/);
@@ -1862,7 +1981,7 @@ test("console tab streams ring-buffer chunks with auto-follow toggle", () => {
 	component.handleInput("3");
 	let lines = renderPlain(component, 100);
 	assert.ok(lines.some((line) => line.includes("chunks=") || line.includes("chunk 7")));
-	assert.ok(lines.some((line) => line.includes("follow ")));
+	assert.ok(lines.some((line) => line.includes("[follow]")));
 	assert.ok(lines.some((line) => line.includes("chunk 7")));
 
 	component.handleInput("\x1b[5~");
@@ -1871,7 +1990,7 @@ test("console tab streams ring-buffer chunks with auto-follow toggle", () => {
 
 	component.handleInput("G");
 	lines = renderPlain(component, 100);
-	assert.ok(lines.some((line) => line.includes("follow ")));
+	assert.ok(lines.some((line) => line.includes("[follow]")));
 
 	component.handleInput("f");
 	lines = renderPlain(component, 100);
@@ -1879,7 +1998,7 @@ test("console tab streams ring-buffer chunks with auto-follow toggle", () => {
 
 	component.handleInput("f");
 	lines = renderPlain(component, 100);
-	assert.ok(lines.some((line) => line.includes("follow ")), "f should toggle console follow on");
+	assert.ok(lines.some((line) => line.includes("[follow]")), "f should toggle console follow on");
 });
 
 test("inspect tab supports follow mode and mac-friendly scroll aliases", () => {
@@ -1894,7 +2013,7 @@ test("inspect tab supports follow mode and mac-friendly scroll aliases", () => {
 
 	component.handleInput("G");
 	lines = renderPlain(component, 100);
-	assert.ok(lines.some((line) => line.includes("follow ")), "G should jump bottom and follow");
+	assert.ok(lines.some((line) => line.includes("[follow]")), "G should jump bottom and follow");
 	assert.ok(lines.some((line) => line.includes("assistant line 29")), "bottom should show latest assistant text");
 
 	component.handleInput("b");
@@ -1903,7 +2022,7 @@ test("inspect tab supports follow mode and mac-friendly scroll aliases", () => {
 
 	component.handleInput("f");
 	lines = renderPlain(component, 100);
-	assert.ok(lines.some((line) => line.includes("follow ")), "f should toggle Inspect follow back on");
+	assert.ok(lines.some((line) => line.includes("[follow]")), "f should toggle Inspect follow back on");
 });
 
 test("Inspect and Console chrome stays compact at laptop panel width", () => {
@@ -1915,10 +2034,13 @@ test("Inspect and Console chrome stays compact at laptop panel width", () => {
 	for (const [tabKey, label] of [["2", "Inspect"], ["3", "Console"]] as const) {
 		component.handleInput(tabKey);
 		let lines = renderPlain(component, 80);
-		const helpLine = lines.find((line) => line.includes("space/b") && line.includes("g/G"));
+		const helpLine = lines.find(line => line.includes("Enter Details") && line.includes("↑↓"));
 		assert.ok(helpLine, `expected compact ${label} help row`);
 		assert.ok(!helpLine.includes("…"), helpLine);
-		assert.ok(!helpLine.includes("q quit"), helpLine);
+		assert.doesNotMatch(helpLine, /Space\/b|g\/G/);
+		component.handleInput("?");
+		assert.match(renderPlain(component, 80).join("\n"), /Space\/b Page[\s\S]*g\/G First\/last/);
+		component.handleInput("?");
 
 		if (tabKey === "2") {
 			component.handleInput("G");
@@ -2226,7 +2348,7 @@ test("Inspect keeps questions and results ahead of long details and reads transc
 	component.dispose();
 });
 
-test("Workers shares Console selection styling and adapts its aligned table to stacked tasks", () => {
+test("Workers highlights both lines of the selected task and moves its preview below on resize", () => {
 	const state = makeState(3);
 	state.activeWorkers.w1!.currentTask!.title = "Verify the worker lifecycle and cancellation behavior";
 	state.activeWorkers.w2!.status = "idle";
@@ -2234,17 +2356,19 @@ test("Workers shares Console selection styling and adapts its aligned table to s
 	state.activeWorkers.w3!.status = "error";
 	const { component, tui } = makeComponent({ state, rows: 40, cols: 110, theme: makeFakeTheme() });
 	let rendered = component.render(110);
-	assert.ok(rendered.some((line) => /Worker\s+Status\s+Task\s+Time/.test(stripAnsi(line))));
-	const selected = rendered.find((line) => stripAnsi(line).includes("> w3"))!;
-	assert.ok(selected.includes("\x1b[48;5;237m"));
+	assert.ok(rendered.some(line => /Needs attention \(1\).*│ Needs attention/.test(stripAnsi(line))));
+	const selected = rendered.findIndex(line => stripAnsi(line).includes("> Task 3"));
+	assert.ok(selected >= 0);
+	for (const line of rendered.slice(selected, selected + 2)) assert.ok(line.includes("\x1b[48;5;237m"));
+	assert.match(stripAnsi(rendered[selected + 1]!), /w3 reviewer/);
 	assert.ok(rendered.some((line) => line.includes("\x1b[38;5;244mDone [reuse]")), "finished status should use the dim theme role");
 	component.handleInput("j");
 	tui.terminal.columns = 44;
 	rendered = component.render(44);
 	const plain = plainLines(rendered).join("\n");
-	assert.match(plain, /> w1/);
-	assert.match(plain, /Verify the worker lifecycle/);
-	assert.doesNotMatch(plain, /Worker\s+Status\s+Task\s+Time/);
+	assert.match(plain, /> Verify the worker lifecycle.*\n.*w1 reviewer/);
+	assert.match(plain, /Done \[reuse\][\s\S]*─{12,}[\s\S]*Latest update[\s\S]*headline 1/);
+	assert.doesNotMatch(plain, /│.*│.*│/);
 	for (const line of rendered) assert.ok(visibleWidth(line) <= 44);
 	assert.equal(rendered.length, Math.floor(40 * 0.9));
 	component.dispose();
@@ -2325,7 +2449,7 @@ test("all tabs keep navigation and selected workers inside resized terminal row 
 				const rendered = component.render(columns);
 				assert.equal(rendered.length, Math.floor(rows * 0.9));
 				for (const line of rendered) assert.ok(visibleWidth(line) <= columns);
-				if (tab === "1" && columns >= 44) assert.ok(plainLines(rendered).some((line) => line.includes("> w24")));
+				if (tab === "1" && columns >= 44) assert.match(plainLines(rendered).join("\n"), /> Task 24.*\n.*w24 fixer/);
 			}
 		}
 	}
