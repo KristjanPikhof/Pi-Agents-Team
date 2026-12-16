@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { isPathWithinProjectRoot, physicalPath } from "../safety/path-scope.js";
+import { join, relative, resolve, sep } from "node:path";
+import { isPathWithinProjectRoot, physicalPath, writeRootKind } from "../safety/path-scope.js";
 
 export interface IsolationContext {
 	cwd: string;
@@ -46,6 +46,21 @@ function requireVisibleIndex(cwd: string) {
 function clean(cwd: string) {
 	requireVisibleIndex(cwd);
 	if (git(cwd, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")) throw new Error("Isolation requires a clean repository including untracked files.");
+}
+
+// A clean index matches the pinned base, but ignored files and empty folders
+// in the source are not copied to the checkout. Never preview those as present.
+export function isolatedTaskKinds(source: string, roots: string[]) {
+	if (!roots.length) return [];
+	const tracked = git(source, "ls-files", "-z").split("\0");
+	return roots.map(root => {
+		const path = relative(source, root).split(sep).join("/");
+		const kind = writeRootKind(root);
+		if (path && kind !== "New path" && !tracked.some(file => file === path || file.startsWith(`${path}/`))) {
+			throw new Error("This path is not tracked in the Git base. Choose a tracked file or a new path.");
+		}
+		return kind;
+	});
 }
 
 function requireIntegrated(cwd: string, source: string, base: string, admin: string) {

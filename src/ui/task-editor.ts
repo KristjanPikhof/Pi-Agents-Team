@@ -26,7 +26,8 @@ export class TaskEditor {
 	notice = "";
 
 	constructor(private roles: TeamProfileSpec[], private cwd: string) {
-		this.reviewers = reviewRoles(roles);
+		this.roles = roles.filter(role => role.name.trim());
+		this.reviewers = reviewRoles(this.roles);
 		if (clean(cwd) === cwd) this.details.at(-1)!.input.setValue(cwd);
 		else this.notice = "Enter a plain working directory in Advanced.";
 	}
@@ -159,7 +160,7 @@ export class TaskEditor {
 		const role = this.role;
 		const reviewer = this.reviewer ?? this.reviewers[0];
 		const values = {
-			Mode: this.verified ? `Verified · ${reviewer?.name ?? "no reviewer"}` : width >= 40 ? "[Quick]  Verified" : "Quick",
+			Mode: this.verified ? `Verified · ${reviewer?.name ?? "no reviewer"}` : width >= 34 ? "[Quick]  Verified" : "Quick ↔ Verified",
 			"Git isolation": this.isolated ? "On · separate checkout" : "Off",
 			Advanced: this.expanded ? "Hide" : "Show",
 			Role: `${this.selected ? "" : "Auto: "}${role?.name ?? "no match"}`,
@@ -178,7 +179,8 @@ export class TaskEditor {
 			} else {
 				const label = field.label;
 				const value = field.input?.getValue() ?? values[label as keyof typeof values];
-				const line = `${focused ? "> " : "  "}${label.padEnd(14)} ${clean(value || "—")}`;
+				const padding = width < 34 && label === "Mode" ? 8 : 14;
+				const line = `${focused ? "> " : "  "}${label.padEnd(padding)} ${clean(value || "—")}`;
 				lines.push(focused ? palette.accentBold(line) : line);
 			}
 		}

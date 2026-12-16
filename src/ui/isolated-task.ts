@@ -20,7 +20,7 @@ export function previewIsolatedTask(
 			expectedOutput: expectedOutput?.trim() || "Summarize the result, files changed, verification and remaining risks.",
 		} }],
 	};
-	const preview = team.previewIsolation(plan, context);
+	const preview = team.previewIsolation(plan, context, { pinTaskPaths: true });
 	return {
 		...preview,
 		start(current: PlanContext): void {

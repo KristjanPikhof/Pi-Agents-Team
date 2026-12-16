@@ -10,7 +10,7 @@ const writer = (role: TeamProfileSpec) => role.writePolicy === "scoped-write" &&
 const reader = (role: TeamProfileSpec) => role.writePolicy === "read-only" && role.tools.includes("read") && !editTools(role);
 
 export function reviewRoles(roles: TeamProfileSpec[]): TeamProfileSpec[] {
-	return roles.filter(role => reader(role) && !role.extensions?.length)
+	return roles.filter(role => role.name.trim() && reader(role) && !role.extensions?.length)
 		.sort((a, b) => Number(b.name === "reviewer") - Number(a.name === "reviewer"));
 }
 
@@ -18,8 +18,9 @@ export function suggestRole(roles: TeamProfileSpec[], goal: string, verified: bo
 	const text = goal.trim();
 	// Only a leading imperative opts into edits; discussing a fix does not.
 	const advisory = /\b(?:read[- ]only|do not|don['’]t|no (?:edits|changes|writes)|without (?:editing|changes|modifying|changing)|dry[- ]run)\b/i;
-	const write = verified || (edits.test(text) && !text.includes("?") && !advisory.test(text));
-	const candidates = roles.filter(write ? writer : reader);
+	const prose = /^(?:please\s+)?write\s+(?:(?:a|an|the)\s+)?(?:summary|explanation|review|plan|report|analysis|overview|description)\b/i;
+	const write = verified || (edits.test(text) && !text.includes("?") && !advisory.test(text) && !prose.test(text));
+	const candidates = roles.filter(role => role.name.trim() && (write ? writer(role) : reader(role)));
 	const preferred = write ? "fixer" : /^(?:please\s+)?(?:review|audit|critique)\b/i.test(text) ? "reviewer" : "explorer";
 	return candidates.find(role => role.name === preferred) ?? candidates[0];
 }
@@ -64,6 +65,8 @@ export function suggestRoots(goal: string, role: TeamProfileSpec, cwd: string): 
 			roots = uniqueFile(cwd, subject[1].toLowerCase());
 		}
 		if (!roots.length || roots.length > 8) return [];
+		// References are not edit targets. Only suggest several paths in an explicit list.
+		if (roots.length > 1 && /\b(?:to|from|using|about|with|for|in|see|explain|reference|like|based|read|without|except)\b/i.test(goal)) return [];
 		roots = [...new Set(roots.map(root => root.replace(/^\.\//, "").replace(/\/$/, "")))];
 		for (const root of roots) {
 			const parts = root.split("/");

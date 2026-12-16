@@ -65,7 +65,7 @@ for (const isolated of [false, true]) for (const verified of [false, true]) {
 		assert.equal(transports.length, 1, screen());
 		const target = runtime.getLaunchSnapshot("w1")!.cwd;
 		assert.equal(target !== cwd, isolated);
-		if (isolated) assert.ok(preview.replaceAll("\n", "").includes(JSON.stringify(target)));
+		if (isolated) assert.ok(preview.replaceAll("\n", "").includes(JSON.stringify(target).replaceAll(" ", "\\u0020")));
 		assert.equal(runtime.getLaunchSnapshot("w1")!.model, "demo/one");
 		assert.deepEqual(team.listWriteOwners()[0]?.roots, [join(target, "a")]);
 		writeFileSync(join(target, "a"), "updated");
@@ -134,6 +134,69 @@ test("clearing a suggested path never restores it and file-to-folder changes req
 	assert.match(screen(), /Edit paths changed/);
 	send("\r");
 	assert.match(screen(), /Folder: "a"/);
+});
+
+for (const isolated of [false, true]) test(`file-to-folder swap during startup stops prompting (isolation: ${isolated})`, async t => {
+	const { team, send, screen, transports, runtime } = dashboard(t);
+	send("n", "Edit ./a");
+	if (isolated) send("\t", "\t", " ");
+	send("\r");
+	assert.match(screen(), /File: "a"/);
+	team.onBeforePrompt(() => {
+		const path = join(runtime.getLaunchSnapshot("w1")!.cwd, "a");
+		rmSync(path);
+		mkdirSync(path);
+	});
+	send(isolated ? "I" : "y");
+	await waitForMicrotasks();
+	assert.equal(transports.length, 1);
+	assert.equal(transports[0]!.commands.some(c => c.type === "prompt"), false);
+	assert.deepEqual(team.listWriteOwners(), []);
+	assert.match(isolated ? team.planView()!.rows[0]!.reason : screen(), /scope changed/);
+});
+
+test("isolated task refuses ignored source-only files and checks mapped paths before dispatch", async t => {
+	const { cwd, git, send, screen, team, transports } = dashboard(t);
+	writeFileSync(join(cwd, ".gitignore"), "local.txt\n");
+	git(cwd, "add", ".gitignore");
+	git(cwd, "commit", "-qm", "ignore local");
+	writeFileSync(join(cwd, "local.txt"), "only here");
+	send("n", "Edit local.txt", "\t", "\t", " ", "\r");
+	assert.match(screen(), /not tracked in the Git base/);
+	assert.equal(team.listWorktrees().length, 0);
+	send("\x1b", "n", "Edit ./a", "\t", "\t", " ", "\r");
+	assert.match(screen(), /File: "a"/);
+	send("I");
+	const mapped = join(team.listWorktrees()[0]!.cwd, "a");
+	rmSync(mapped);
+	mkdirSync(mapped);
+	await waitForMicrotasks();
+	assert.equal(transports.length, 0);
+	assert.match(team.planView()!.rows[0]!.reason, /roots changed/);
+});
+
+for (const width of [32, 56]) test(`paths differing by one space at column ${width} have distinct previews`, t => {
+	const { send, screen, terminal } = dashboard(t);
+	terminal.columns = width;
+	const prefix = "a".repeat(width - 1);
+	send("n", "Fix a", "\r", `${prefix} b.ts`, "\r");
+	const withSpace = screen().replaceAll("\n", "");
+	assert.ok(withSpace.includes(`${prefix}\\u0020b.ts`), withSpace);
+	send("p", "\x15", `${prefix}b.ts`, "\r");
+	const withoutSpace = screen().replaceAll("\n", "");
+	assert.ok(withoutSpace.includes(`${prefix}b.ts`), withoutSpace);
+	assert.notEqual(withSpace, withoutSpace);
+});
+
+test("blank reviewer identities cannot turn a Verified request into an undisclosed review", t => {
+	const config = structuredClone(DEFAULT_TEAM_CONFIG);
+	config.profiles = config.profiles.filter(role => role.name === "fixer" || role.name === "reviewer");
+	config.profiles.find(role => role.name === "reviewer")!.name = "";
+	const { send, screen, team } = dashboard(t, config);
+	send("n", "Edit ./a", "\t", " ", "\r");
+	assert.match(screen(), /Verified needs a read-only reviewer/);
+	assert.doesNotMatch(screen(), /Quick · Preview/);
+	assert.equal(team.listWorkers().length, 0);
 });
 
 test("no reviewer or lost trust never turns Verified or isolation into a normal launch", async t => {

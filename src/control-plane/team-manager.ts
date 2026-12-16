@@ -14,8 +14,8 @@ import { buildPassivePing } from "../comms/ping.js";
 import { buildWorkerTaskPrompt } from "../prompts/contracts.js";
 import { WorkerManager, type AssistantChunk, type ManagedWorkerRecord, type WorkerActivityEvent, type WorkerConsoleEvent } from "../runtime/worker-manager.js";
 import { applyLaunchPolicy, resolvePathScope, selectModel } from "../safety/launch-policy.js";
-import { previewWorktree } from "./worktree.js";
-import { isPathWithinProjectRoot, mapWorktreeScope, touchesWorktree, writeRoots, writeRootsOverlap } from "../safety/path-scope.js";
+import { isolatedTaskKinds, previewWorktree } from "./worktree.js";
+import { isPathWithinProjectRoot, mapWorktreeScope, touchesWorktree, writeRootKind, writeRoots, writeRootsOverlap } from "../safety/path-scope.js";
 import type { WorkerCharge } from "../runtime/event-normalizer.js";
 import { aggregateWorkerUsage, WorkerCostAttribution, type CostGroup } from "../usage.js";
 import type {
@@ -98,6 +98,7 @@ export function validateBrief(brief: TaskBrief): void {
 		throw new Error("Task brief must contain at most 32768 characters of text.");
 	}
 	if (!title.trim() || !goal.trim()) throw new Error("Provide a task title and goal.");
+	if (!profileName.trim() || (brief.reviewerProfile !== undefined && !brief.reviewerProfile.trim())) throw new Error("Choose nonblank role names.");
 	if ([cwd, ...(pathScope?.roots ?? [])].some(path => !path.trim() || /[\x00-\x1f\x7f-\x9f]/.test(path))) {
 		throw new Error("Provide nonblank cwd and scope paths without control characters.");
 	}
@@ -175,6 +176,7 @@ type ActiveRefreshOutcome =
 
 interface WriteReservation extends WriteOwner {
 	scope: TeamPathScope;
+	kinds: string[];
 	cwd: string;
 	approved: Map<string, string[]>;
 	stopping?: "pending" | "failed";
@@ -187,7 +189,7 @@ export type PlanContext = Pick<DelegateTaskRequest, "cwd" | "projectTrusted" | "
 export class TeamManager {
 	private plan?: WorkflowRun;
 	private readonly worktrees = new Map<string, ReturnType<ReturnType<typeof previewWorktree>["create"]>>();
-	private isolation?: { draft: ReturnType<typeof previewWorktree>; preview: string };
+	private isolation?: { draft: ReturnType<typeof previewWorktree>; preview: string; taskKinds?: string[] };
 	private disposed = false;
 	private readonly reviews = new Map<string, ReviewFlow>();
 	private readonly plannedReviews = new WeakSet<ReviewFlow>();
@@ -373,7 +375,7 @@ export class TeamManager {
 		}
 		const owner = {
 			workerId, taskId: task.taskId, scope, cwd: task.cwd, roots, generation: randomUUID(), prompted: false,
-			approved: new Map(conflicts.map(c => [c.generation, c.current])),
+			kinds: roots.map(writeRootKind), approved: new Map(conflicts.map(c => [c.generation, c.current])),
 		};
 		this.writers.set(workerId, owner);
 		return owner;
@@ -384,7 +386,7 @@ export class TeamManager {
 		const profile = this.workspaceProfile(task.profileName, task.cwd);
 		if (!profile || this.writers.get(owner.workerId) !== owner) throw new Error("Write reservation expired.");
 		const scope = resolvePathScope({ profile, cwd: task.cwd, pathScope: task.pathScope }, this.config, profile.tools);
-		if (!orderedArrayEqual(owner.roots, writeRoots(scope, task.cwd))) {
+		if (!orderedArrayEqual(owner.roots, writeRoots(scope, task.cwd)) || !orderedArrayEqual(owner.kinds, owner.roots.map(writeRootKind))) {
 			throw new Error("Write scope changed before prompting. Re-delegate with the updated roots.");
 		}
 		// Any original overlap was explicitly approved by the later reservation.
@@ -533,7 +535,7 @@ export class TeamManager {
 			if (this.config.modelRouting?.enabled && !model?.trim()) throw new Error("No resolved worker model. Select a host model or pin the role.");
 			return `${model ?? "default"} (${reason})`;
 		};
-		return describe(request.profileName) + (request.reviewerProfile ? `; review: ${describe(request.reviewerProfile, true)}` : "");
+		return describe(request.profileName) + (request.reviewerProfile !== undefined ? `; review: ${describe(request.reviewerProfile, true)}` : "");
 	}
 
 	private validateLiveModel(request: DelegateTaskRequest) {
@@ -580,12 +582,14 @@ export class TeamManager {
 		if (headlines?.length === 1 && !/^(?:none|n\/a|null|unknown|-|)$/i.test(headlines[0]!.slice(9).trim())) return run.runId;
 	}
 
-	previewIsolation(input: WorkflowPlan, context: PlanContext) {
+	previewIsolation(input: WorkflowPlan, context: PlanContext, options?: { pinTaskPaths: true }) {
 		this.assertOutsideWorktrees(context.cwd);
 		const draft = previewWorktree({ ...context, allowWorkerPathsOutsideProject: this.config.safety.allowWorkerPathsOutsideProject });
 		const preview = this.previewPlan(input, context.cwd, context.orchestratorModel);
 		for (const row of preview.rows) mapWorktreeScope(row.scope, draft.source, draft.cwd);
-		this.isolation = { draft, preview: JSON.stringify(preview) };
+		if (options?.pinTaskPaths && preview.rows.length !== 1) throw new Error("Task isolation requires one step.");
+		const taskKinds = options?.pinTaskPaths ? isolatedTaskKinds(draft.source, preview.rows[0]!.roots) : undefined;
+		this.isolation = { draft, preview: JSON.stringify(preview), taskKinds };
 		return { cwd: draft.cwd, base: draft.base, source: draft.source };
 	}
 
@@ -596,11 +600,13 @@ export class TeamManager {
 		const { orchestratorModel, orchestratorThinkingLevel } = context;
 		this.assertOutsideWorktrees(cwd);
 		let preview = this.previewPlan(input, cwd, orchestratorModel);
+		let taskKinds: string[] | undefined;
 		for (const row of preview.rows) this.assertOutsideWorktrees(cwd, row.scope);
 		if (confirmedWorkspace !== undefined) {
 			const pending = this.isolation;
 			this.isolation = undefined;
 			if (!pending || confirmedWorkspace !== pending.draft.cwd || pending.preview !== JSON.stringify(preview)) throw new Error("Review the isolated plan again.");
+			taskKinds = pending.taskKinds;
 			this.assertWorkspaceFree(pending.draft.cwd);
 			const tree = pending.draft.create({ ...context, allowWorkerPathsOutsideProject: this.config.safety.allowWorkerPathsOutsideProject }, true);
 			this.worktrees.set(tree.cwd, tree);
@@ -616,7 +622,8 @@ export class TeamManager {
 		this.plan?.stop();
 		const group = { partial: false };
 		this.plan = new WorkflowRun(this, plan, cwd, async (step, abort, hooks) => {
-			if (!orderedArrayEqual(rows[plan.steps.indexOf(step)]!.roots, writeRoots(this.planScope(step, cwd), cwd))) {
+			const roots = writeRoots(this.planScope(step, cwd), cwd);
+			if (!orderedArrayEqual(rows[plan.steps.indexOf(step)]!.roots, roots) || (taskKinds && !orderedArrayEqual(taskKinds, roots.map(writeRootKind)))) {
 				throw new Error("Write roots changed since confirmation.");
 			}
 			return this.launchTask({ ...step.brief, cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel }, abort, undefined, hooks, group);

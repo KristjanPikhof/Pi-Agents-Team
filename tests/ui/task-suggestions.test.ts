@@ -27,7 +27,7 @@ test("capability before name, explicit edits or verified before read-only defaul
 		assert.equal(suggestRole(roles, goal, false), fixer);
 		assert.equal(suggestRole([analyst, author], goal, false), author);
 	}
-	for (const goal of ["Analyze how to fix login", "How do I update README.md?", "Fix login?", "Don't edit", "Update plan (read-only)", "Update README.md (dry run)", "Edit a, but don't modify b"]) {
+	for (const goal of ["Analyze how to fix login", "How do I update README.md?", "Fix login?", "Don't edit", "Update plan (read-only)", "Update README.md (dry run)", "Edit a, but don't modify b", "Write a summary of src/"]) {
 		assert.equal(suggestRole(roles, goal, false), explorer);
 	}
 	assert.equal(suggestRole(roles, "Review the changes", false), reviewer);
@@ -59,6 +59,7 @@ test("preview returns existing project-relative paths and checks the whole selec
 	assert.deepEqual(suggestRoots("Edit src/", { ...scoped, pathScope: { ...scoped.pathScope, allowWrite: false } }, cwd), []);
 	assert.deepEqual(suggestRoots("Fix the login bug", scoped, cwd), ["src/login.ts"]);
 	assert.deepEqual(suggestRoots("Edit src/login.ts and README.md", scoped, cwd), []);
+	assert.deepEqual(suggestRoots("Update README.md to explain src/", fixer, cwd), []);
 	assert.deepEqual(suggestRoots("Edit README.md", analyst, cwd), []);
 });
 

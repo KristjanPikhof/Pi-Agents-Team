@@ -1,9 +1,8 @@
-import { statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { validateBrief, WriteConflictError, type DelegateTaskRequest, type PlanContext } from "../control-plane/team-manager.js";
 import type { WriteOwner } from "../control-plane/task-registry.js";
-import { physicalPath } from "../safety/path-scope.js";
+import { physicalPath, writeRootKind } from "../safety/path-scope.js";
 import type { TaskBrief, TeamProfileSpec } from "../types.js";
 import type { previewIsolatedTask } from "./isolated-task.js";
 import { TaskEditor } from "./task-editor.js";
@@ -26,8 +25,8 @@ interface Preview {
 }
 
 const clean = (text: string) => sanitizeTerminalText(text).replace(/[\n\u2028-\u202e\u2066-\u2069]/g, " ");
-// Escape invisible formatting and repeated spaces that word wrapping could hide.
-const quote = (path: string) => JSON.stringify(path).replace(/[\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]| (?= )/g,
+// JSON escapes preserve spaces even when a path wraps at a word boundary.
+const quote = (path: string) => JSON.stringify(path).replace(/[\s\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
 	c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 // Pin what the operator saw, including symlink targets and file-to-directory changes.
@@ -36,8 +35,7 @@ function editPaths({ cwd, pathScope }: TaskBrief, isolation?: Isolation) {
 	return pathScope.roots.map(root => {
 		const path = resolve(cwd, root);
 		const target = physicalPath(path);
-		const entry = statSync(path, { throwIfNoEntry: false });
-		const kind = !entry ? "New path" : entry.isDirectory() ? "Folder" : "File";
+		const kind = writeRootKind(path);
 		const display = isolation || root.split(/[\\/]/).includes("..") ? relative(cwd, path) || "." : root;
 		return `${kind}: ${quote(display)}${path !== target ? ` → ${quote(target)}` : ""}`;
 	});
@@ -155,7 +153,7 @@ export class TaskComposer {
 		if (this.notice) add(this.notice, palette.warning);
 		add(`Agent: ${profileName}${paths.length ? "" : " · read-only"}`);
 		if (models) add(`Model: ${models}`, palette.muted);
-		if (reviewerProfile) {
+		if (reviewerProfile !== undefined) {
 			add(`Independent review: ${reviewerProfile}`);
 			add("Share before/after text including deletions. Allow one scoped repair and recheck.", palette.warning);
 		}
@@ -190,7 +188,7 @@ export class TaskComposer {
 			: this.mode === "conflict" ? "[n]arrow [d]efer [o]verride"
 			: this.mode === "override" ? "[y] Override overlap + launch"
 			: isolation ? "[I] Create checkout + launch" : paths.length ? "[y] Approve edits + launch" : "[y] Launch";
-		const header = `${reviewerProfile ? "Verified" : "Quick"} · ${isolation ? "Git isolation" : "Preview"}`;
+		const header = `${reviewerProfile !== undefined ? "Verified" : "Quick"} · ${isolation ? "Git isolation" : "Preview"}`;
 		return [palette.accentBold(header), ...lines.slice(this.offset, this.offset + room), palette.accentBold(action),
 			palette.muted(width < 36 ? "e edit · p paths · ↑↓" : "[e] Edit · [p] Paths · ↑↓ scroll")].map(line => truncateToWidth(line, width));
 	}

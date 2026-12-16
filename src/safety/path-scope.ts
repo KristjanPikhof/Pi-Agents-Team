@@ -1,4 +1,4 @@
-import { lstatSync, opendirSync, realpathSync } from "node:fs";
+import { lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { TeamPathScope } from "../types.js";
 
@@ -17,6 +17,11 @@ function existingAncestor(path: string): string {
 export function physicalPath(path: string): string {
 	const ancestor = existingAncestor(path);
 	return resolve(realpathSync.native(ancestor), relative(ancestor, path));
+}
+
+export function writeRootKind(path: string) {
+	const stat = statSync(path, { throwIfNoEntry: false });
+	return !stat ? "New path" : stat.isDirectory() ? "Folder" : stat.isFile() ? "File" : "Other";
 }
 
 export function writeRoots(scope: TeamPathScope | undefined, cwd: string): string[] {
