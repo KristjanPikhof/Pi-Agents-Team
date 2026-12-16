@@ -15,6 +15,7 @@ import { aggregateWorkerUsage, hasWorkerUsage } from "../usage.js";
 import { PlanPanel } from "./plan-panel.js";
 import type { WorkflowPlan } from "../types.js";
 import { TaskComposer } from "./task-composer.js";
+import { previewIsolatedTask } from "./isolated-task.js";
 import { copyToClipboard } from "../util/clipboard.js";
 import { buildCopyPayload } from "./copy-payload.js";
 import { buildRosterSections, buildTeamDashboardText, type WorkerAttentionGroup } from "./dashboard.js";
@@ -1080,7 +1081,7 @@ function colorForWorker(worker: WorkerRuntimeState): (text: string) => string {
 	return getWorkerAttentionColor(getWorkerAttentionPriority(worker), currentPalette);
 }
 
-interface OverlayTeamManager extends Partial<Pick<TeamManager, "previewModels" | "planView" | "startPlan" | "previewPlan" | "planAction">> {
+interface OverlayTeamManager extends Partial<Pick<TeamManager, "previewModels" | "planView" | "startPlan" | "previewPlan" | "previewIsolation" | "planAction">> {
 	snapshot(): PersistedTeamState;
 	pingWorkers(options?: { mode?: "passive" | "active" }): Promise<unknown>;
 	getWorkerTranscript(workerId: string): string | undefined;
@@ -1363,15 +1364,28 @@ export function createTeamDashboardOverlayComponent(
 		const roles = teamManager.config?.profiles;
 		if (!roles?.length) return setStatus("No profile available for new task");
 		updateConsoleAnimation(false);
-		composer = new TaskComposer(roles, currentWorker()?.profileName, options.cwd ?? process.cwd(), async request => {
-			if (teamManager.routingMode === "solo") throw new Error("Team routing off. Run /team-enable on to delegate.");
-			await teamManager.delegateTask!({ ...request, ...options.launchDefaults?.() });
-			if (disposed) return;
-			composer = undefined;
-			setStatus(`Created ${request.profileName} agent.`);
-			refreshSnapshot();
-		}, () => { composer = undefined; setStatus("(cancelled)"); },
-			teamManager.previewModels ? request => teamManager.previewModels!({ ...request, ...options.launchDefaults?.() }) : undefined);
+		composer = new TaskComposer(roles, options.cwd ?? process.cwd(), {
+			context() {
+				if (disposed || teamManager.routingMode === "solo") throw new Error("Team routing off. Run /team-enable on to delegate.");
+				return { cwd: options.cwd ?? process.cwd(), ...options.launchDefaults?.() };
+			},
+			models: teamManager.previewModels?.bind(teamManager),
+			isolate(request, context) {
+				if (!teamManager.previewIsolation || !teamManager.startPlan) throw new Error("Git isolation unavailable in this session.");
+				return previewIsolatedTask({
+					previewIsolation: teamManager.previewIsolation.bind(teamManager), startPlan: teamManager.startPlan.bind(teamManager),
+				}, request, context);
+			},
+			async launch(request, context, isolation) {
+				if (isolation) isolation.start(context);
+				else await teamManager.delegateTask!(request);
+				if (disposed) return;
+				composer = undefined;
+				setStatus(isolation ? "Isolated task started · [l] progress" : `Created ${request.profileName} agent.`);
+				refreshSnapshot();
+			},
+			cancel() { composer = undefined; setStatus("(cancelled)"); },
+		});
 	};
 
 	const submitModal = async () => {

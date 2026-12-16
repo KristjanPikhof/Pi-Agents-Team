@@ -37,7 +37,15 @@ pi -e npm:pi-agents-team
 
 The npm package ships native ESM JavaScript and TypeScript declarations. Its package export and Pi extension entry both resolve to `dist/extensions/index.js`; the packaged prompts and profiles also live under `dist/`. Direct Git package installs are not supported because `dist/` is ignored in the repository and Pi's Git install flow does not build it.
 
-### Run a local checkout
+## Start a task
+
+Open `/team`, press `n` and type a goal, for example `Explain how login works` or `Update README.md to document setup`. Press **Enter** to preview. Check the suggested agent and what it can edit, then press **`y`** to launch. Use `p` to change the paths. If the team can't suggest a path, it asks for one instead of giving access to the whole project.
+
+**Quick** runs one agent. For an edit with independent review, Tab to **Mode** and press Space to choose **Verified**. The reviewer sees changed text, including deletions, and can request one repair and recheck. Verified is a review process, not a guarantee of success.
+
+**Git isolation** is off by default. Turn it on with Tab and Space to work in a separate checkout. Check the base and destination, then press uppercase `I` to create it and launch. Nothing merges automatically. Roles, checks and other settings are under **Advanced**. [Walk through a task](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#complete-a-scoped-task).
+
+## Run a local checkout
 
 Use the TypeScript entrypoint when developing from source:
 
@@ -59,7 +67,7 @@ npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts
 
 The [live smoke checks](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#authorized-live-smoke-checks) are separate, billable POSIX checks. They require explicit approval, a spend limit, an absolute Pi 1.10.0 CLI path and a provider/model ID. Each marker must come from the approved provider/model before the loop ends and match the result at settlement. `npm run check` uses an offline stand-in instead.
 
-For a [scoped task walkthrough](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#complete-a-scoped-task), start with `/team` → `n`. Review, plans, model rules, worktrees, templates, budget alerts and native usage reporting are opt-in. The [offline matrix](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/CONTRIBUTING.md#compatibility-runner-no-push-required) covers both Pi endpoints on POSIX. Native Windows execution remains unverified.
+Review, plans, model rules, worktrees, templates, budget alerts and native usage reporting are opt-in. The [offline matrix](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/CONTRIBUTING.md#compatibility-runner-no-push-required) covers both Pi endpoints on POSIX. Native Windows execution remains unverified.
 
 ## Operator commands
 
@@ -113,9 +121,9 @@ For delegated work, the orchestrator **picks a role** from the loaded config (se
 
 Roles can also declare `access.extensions` when a worker needs a custom provider/model extension. The default `worker-minimal` launch disables ambient extension discovery with `--no-extensions`, then passes each explicit source with Pi `--extension`/`-e`, so a model such as `myAnthropic/claude-opus-4-7` can be made available without loading the full orchestrator into the worker.
 
-In `/team`, press `n` to compose a fresh task. Cycle roles with Ctrl+R, move between fields with Tab, and give `fixer` an explicit writable root. Enter previews the brief and current owners; `y` confirms launch. While launching, Esc or `q` closes the dashboard without cancelling the request. On conflict, narrow, defer or explicitly approve the overlap.
+Dashboard tasks always start fresh. Edit paths are instructions, not a filesystem sandbox. On conflict, narrow the paths, defer or explicitly approve the overlap. While launching, Esc or `q` closes the dashboard without cancelling the request.
 
-A brief can include `acceptanceCriteria` and `requiredChecks` as lists of strings. Workers report checks. To opt into independent review on a fresh scoped writer, cycle Ctrl+V in the composer or confirm `delegate_task.reviewerProfile` in the TUI. The reviewer receives bounded before/after text for changed files, including deleted content. Do not opt in for confidential material that cannot be shared with the reviewer. Review requires one canonical implementation block and a complete list of changed files matching the scoped worktree since launch. Only a trusted interactive operator can supply and confirm local check commands. Opt-in allows one scoped repair on blocking findings, then a fresh recheck of all affected files. A repair must change scoped content, not just repository metadata. Further blockers need a decision. Without review, checks stay report-only.
+A brief can include `acceptanceCriteria` and `requiredChecks` as lists of strings. Workers report checks. For independent review of a fresh scoped writer, select Verified or confirm `delegate_task.reviewerProfile` in the TUI. The reviewer receives bounded before/after text for changed files, including deleted content. Do not opt in for confidential material that cannot be shared with the reviewer. Review requires one canonical implementation block and a complete list of changed files matching the scoped worktree since launch. Only a trusted interactive operator can supply and confirm local check commands. Opt-in allows one scoped repair on blocking findings, then a fresh recheck of all affected files. A repair must change scoped content, not just repository metadata. Further blockers need a decision. Without review, checks stay report-only.
 
 Read the review receipt in Inspect (`r` refreshes), `/team-result <id>` or `agent_result`. Only an accepted, current revision is ready for handoff. If repair stalls, the separately labelled last review describes the blocked revision, not the repair. Even a declined check’s receipt becomes stale when the workspace changes. If offered, `/team-result <original-id> --retry` launches one replacement reviewer, never another repair. Team tools return task IDs rather than copying live briefs into Pi result metadata. For writable tasks supply `pathScopeRoots` and `pathScopeAllowWrite: true`.
 
