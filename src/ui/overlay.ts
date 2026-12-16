@@ -4,10 +4,11 @@ import {
 	matchesKey,
 	truncateToWidth,
 	visibleWidth,
+	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { Component, Focusable, OverlayOptions, TUI } from "@earendil-works/pi-tui";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent";
-import type { AgentMessageResult, DelegateTaskRequest, TeamManager } from "../control-plane/team-manager.js";
+import { isTerminalWorkerStatus, type AgentMessageResult, type DelegateTaskRequest, type TeamManager } from "../control-plane/team-manager.js";
 import type { AssistantChunk, WorkerActivityEvent, WorkerConsoleEvent } from "../runtime/worker-manager.js";
 import { extractFinalAnswer, parseFinalAnswerSummaryFields } from "../runtime/final-answer.js";
 import { type PersistedTeamState, type WorkerRuntimeState, type WorkerStatus } from "../types.js";
@@ -187,7 +188,7 @@ function teamSummaryLine(snapshot: PersistedTeamState, width: number): string {
 		getWorkerAttentionColor(section.key, currentPalette)(`${section.workers.length} ${labels[section.key]}`));
 	const count = Object.keys(snapshot.activeWorkers).length;
 	const total = muted(`${count} ${count === 1 ? "agent" : "agents"}`);
-	return firstFitting(width, [[total, ...parts].join(" · "), parts.join(" · "), parts[0] ?? total]);
+	return firstFitting(width, [[total, ...parts].join(" · "), parts.join(" · "), [total, parts[0]].join(" · "), parts[0] ?? total]);
 }
 
 function usageFields(worker: WorkerRuntimeState, displayCost: boolean): string[] {
@@ -955,7 +956,14 @@ function shortcutRows(actions: string[], width: number): string[] {
 	return lines;
 }
 
-function dashboardActions(state: DashboardState, worker: WorkerRuntimeState | undefined, width: number, canCreate: boolean, canPlan: boolean): string[] {
+interface DashboardActions {
+	canCreate: boolean;
+	canPlan: boolean;
+	canPrune: boolean;
+	isolated: boolean;
+}
+
+function dashboardActions(state: DashboardState, worker: WorkerRuntimeState | undefined, width: number, options: DashboardActions): string[] {
 	const roster = state.tab === "workers";
 	const consoleTab = state.tab === "console";
 	const activity = consoleTab && state.consoleMode === "activity";
@@ -964,21 +972,22 @@ function dashboardActions(state: DashboardState, worker: WorkerRuntimeState | un
 	if (worker || state.tab === "cost") {
 		navigation.push(shortcut("↑↓", roster ? "Choose" : activity ? "Select" : "Scroll"));
 		if (roster || activity || inspect) navigation.push(shortcut("Enter", inspect && state.inspectDetailsExpanded ? "Less" : "Details"));
-		if (roster || inspect) navigation.push(shortcut("3", "Activity"));
+		if (roster || inspect) navigation.push(shortcut("3", state.consoleMode === "activity" ? "Activity" : "Raw console"));
 		if (consoleTab || inspect) navigation.push(shortcut("f", (consoleTab ? state.consoleFollow : state.inspectFollow) ? "Pause" : "Follow"));
 	}
 	const actions: string[] = [];
 	if (consoleTab && worker) actions.push(shortcut("r", activity ? "Raw" : "Activity"));
-	if (canCreate && (!roster || worker || state.helpExpanded)) actions.push(shortcut("n", "New task"));
+	if (options.canCreate && (!roster || worker || state.helpExpanded)) actions.push(shortcut("n", "New task"));
 	if (state.helpExpanded) {
-		if (canPlan) actions.push(shortcut("l", "Plan"));
+		if (options.canPlan) actions.push(shortcut("l", "Plan"));
 		if (worker) {
 			if (!worker.detached && !["completed", "aborted", "error", "exited"].includes(worker.status)) {
-				actions.push(shortcut("m", "Message"), shortcut("s", "Steer"));
+				if (!options.isolated || !REUSABLE_STATUSES.has(worker.status)) actions.push(shortcut("m", "Message"), shortcut("s", "Steer"));
 				if (REUSABLE_STATUSES.has(worker.status)) actions.push(shortcut("c", "Close agent"));
 				if (worker.status !== "idle") actions.push(shortcut("x", "Cancel task"));
 			}
-			actions.push(shortcut("y", "Copy"), shortcut("p", "Clear finished"));
+			actions.push(shortcut("y", "Copy"));
+			if (options.canPrune) actions.push(shortcut("p", "Remove idle + stopped"));
 			if (!consoleTab) actions.push(shortcut("r", "Refresh"));
 		}
 		if (navigation.length) navigation.push(shortcut("Space/b", "Page"), shortcut("g/G", "First/last"));
@@ -1096,6 +1105,7 @@ export function createTeamDashboardOverlayComponent(
 	};
 	let composer: TaskComposer | undefined;
 	let panel: PlanPanel | undefined;
+	let pruneWarning: { shownFor?: string } | undefined;
 	let statusMessage: string | undefined;
 	let statusExpires = 0;
 	let lastRenderMetrics: RenderMetrics = { listPageSize: 8, bodyPageSize: 10 };
@@ -1378,6 +1388,8 @@ export function createTeamDashboardOverlayComponent(
 			setStatus(`Cancel failed: ${error instanceof Error ? error.message : String(error)}`, 4000);
 		}
 	};
+	const pruneTargets = () => Object.values(snapshot.activeWorkers).filter(agent => isTerminalWorkerStatus(agent.status));
+	const pruneSelection = () => JSON.stringify(pruneTargets().map(agent => [agent.workerId, agent.currentTask?.taskId]));
 	const pruneTerminal = async () => {
 		try {
 			const removed = await teamManager.pruneTerminalWorkers?.() ?? [];
@@ -1509,7 +1521,8 @@ export function createTeamDashboardOverlayComponent(
 		if (!overviewTools || overviewTools.workerId !== worker.workerId || overviewTools.taskId !== taskId || overviewTools.status !== worker.status || !teamManager.onActivityEvent) {
 			overviewTools = { workerId: worker.workerId, taskId, status: worker.status, tools: recentTools(teamManager.getWorkerActivity?.(worker.workerId) ?? [], worker.status) };
 		}
-		const overview = teamOverview({ state: snapshot, worker, tools: overviewTools.tools, width, rows, top: state.workersScroll, displayCost, palette: currentPalette });
+		const isolated = new Set(teamManager.listWorktrees?.().map(tree => tree.cwd));
+		const overview = teamOverview({ state: snapshot, isolated, worker, tools: overviewTools.tools, width, rows, top: state.workersScroll, displayCost, palette: currentPalette });
 		state.workersScroll = overview.top;
 		lastRenderMetrics.listPageSize = overview.pageSize;
 		return overview.lines;
@@ -1548,6 +1561,20 @@ export function createTeamDashboardOverlayComponent(
 			const totalRows = computeOverlayRows(tui.terminal.rows);
 			if (panel) return panel.render(cap, totalRows, currentPalette);
 			if (composer) return composer.render(cap, totalRows, teamManager.listWriteOwners?.() ?? [], currentPalette);
+			if (pruneWarning) {
+				updateConsoleAnimation(false);
+				const lines = [
+					...wrapTextWithAnsi("Remove all idle and stopped agents?", cap).map(warningBold),
+					...wrapTextWithAnsi("This removes their answers, pending questions and review records. Active reviews may stop. Usage totals stay.", cap),
+					"", ...shortcutRows([shortcut("P", "Remove all"), shortcut("Esc", "Back")], cap),
+				];
+				if (lines.length > totalRows || cap < 16) {
+					pruneWarning.shownFor = undefined;
+					return [truncateToWidth("Enlarge terminal · Esc back", cap)];
+				}
+				pruneWarning.shownFor = pruneSelection();
+				return lines.map(line => padToWidth(line, cap));
+			}
 			const routingMode = teamManager.routingMode ?? "team";
 			const status = activeStatus();
 
@@ -1560,18 +1587,22 @@ export function createTeamDashboardOverlayComponent(
 				const cost = total && (worker || hasWorkerUsage(total)) ? `${muted("Team cost")} ${bold(reportedCost(total))}` : "";
 				const room = innerWidth - visibleWidth(cost) - 1;
 				const summary = worker ? teamSummaryLine(snapshot, room) : "";
-				if (summary || cost) {
-					if (visibleWidth(summary) <= room) headerLines.push(withTrailing(summary, cost, innerWidth));
-					else headerLines.push(summary, cost);
-				}
-			} else if (worker && state.tab !== "cost") headerLines.push(buildSelectedWorkerHeader(worker, innerWidth));
+				if (!summary && cost) headerLines.push(cost);
+				else if (summary && (!cost || visibleWidth(summary) <= room)) headerLines.push(withTrailing(summary, cost, innerWidth));
+				else if (summary) headerLines.push(summary, cost);
+			} else if (worker) {
+				// Cost scrolls independently; never hide the target of an agent action.
+				headerLines.push(buildSelectedWorkerHeader(worker, innerWidth));
+			}
 
 			const footerLines: string[] = [];
 			if (state.modal) {
 				footerLines.push(...state.modal.input.render(innerWidth).map(accent), muted("Enter send   Esc cancel"));
 			} else {
 				const canPlan = state.helpExpanded && !!teamManager.planView && !!teamManager.previewPlan && !!teamManager.startPlan && !!teamManager.planAction && (routingMode !== "solo" || !!teamManager.planView());
-				footerLines.push(...dashboardActions(state, worker, innerWidth, canCreateTask(), canPlan));
+				const isolated = state.helpExpanded && !!teamManager.listWorktrees?.().some(tree => tree.cwd === worker?.currentTask?.cwd);
+				const canPrune = state.helpExpanded && !!teamManager.pruneTerminalWorkers && pruneTargets().length > 0;
+				footerLines.push(...dashboardActions(state, worker, innerWidth, { canCreate: canCreateTask(), canPlan, canPrune, isolated }));
 			}
 			if (status) footerLines.push(accent(`» ${sanitizeTerminalText(status).replace(/\n/g, " ")}`));
 
@@ -1607,6 +1638,19 @@ export function createTeamDashboardOverlayComponent(
 				const pending = composer.handleInput(data);
 				if (pending === "dismiss") return finish();
 				pending?.then(() => { if (!disposed) requestRender(); });
+				requestRender();
+				return;
+			}
+			if (pruneWarning) {
+				if (data === "q") return finish();
+				if (matchesKey(data, "escape")) pruneWarning = undefined;
+				else if (data === "P" && pruneWarning.shownFor) {
+					refreshSnapshot();
+					if (pruneWarning.shownFor === pruneSelection()) {
+						pruneWarning = undefined;
+						void pruneTerminal();
+					} else pruneWarning.shownFor = undefined;
+				}
 				requestRender();
 				return;
 			}
@@ -1676,7 +1720,10 @@ export function createTeamDashboardOverlayComponent(
 				return;
 			}
 			if (data === "p") {
-				void pruneTerminal();
+				refreshSnapshot();
+				if (pruneTargets().some(agent => agent.pendingRelayQuestions.length || agent.currentTask?.reviewStep || agent.currentTask?.requiredChecks?.length)) {
+					pruneWarning = {};
+				} else void pruneTerminal();
 				requestRender();
 				return;
 			}

@@ -49,9 +49,10 @@ Open `/team`, press `n` and type a goal, for example `Explain how login works` o
 
 Open `/team` and use **↑↓** to choose a task. Questions and problems come first. The preview shows the selected agent’s update and recent tools in plain language, such as **Reading a file** (`read`). On a narrow terminal the preview moves below the tasks.
 
-- **Enter** opens details and results. **3** opens the activity log with tool inputs and output.
+- **Enter** opens details and results. **3** opens Console with tool inputs and output. It remembers whether you last viewed Activity or Raw.
 - **4** shows the cost breakdown. The selected agent’s cost is part of the team total, not an extra charge. Pi’s estimate isn’t a provider bill.
 - **n** starts a task. **?** shows more shortcuts. **q** closes the dashboard without stopping the team.
+- **p** removes all idle and stopped agents. If this could discard pending questions, reviews or required checks, read the warning and press **P** to confirm or Esc to go back.
 
 ## Run a local checkout
 

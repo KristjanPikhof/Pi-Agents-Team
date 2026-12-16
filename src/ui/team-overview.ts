@@ -37,16 +37,16 @@ function elapsed(worker: WorkerRuntimeState, now: number): string {
 	return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
 }
 
-function stateLabel(worker: WorkerRuntimeState): string {
+function stateLabel(worker: WorkerRuntimeState, isolated: boolean): string {
 	if (worker.detached) return "Saved only";
 	if (worker.pendingRelayQuestions.length) return "Needs reply";
-	if (worker.error) return "Needs attention";
+	if (worker.error && worker.status !== "error" && worker.status !== "aborted" && worker.status !== "exited") return "Needs attention";
 	switch (worker.status) {
 		case "created": return "Queued";
 		case "starting": return "Starting";
 		case "running": return "Running";
-		case "waiting_followup": return "Waiting [reuse]";
-		case "idle": return worker.finalAnswer ? "Done [reuse]" : "Idle [reuse]";
+		case "waiting_followup": return isolated ? "Waiting" : "Waiting [reuse]";
+		case "idle": return (worker.finalAnswer ? "Done" : "Idle") + (isolated ? "" : " [reuse]");
 		case "completed": return "Done";
 		case "error": return "Failed";
 		case "aborted": return "Cancelled";
@@ -86,7 +86,7 @@ function focusRows(worker: WorkerRuntimeState, tools: Tools, width: number, rows
 		heading = "Result";
 		note ||= "Press Enter to read the answer.";
 	} else if (!note && hasTools) heading = "Recent tools";
-	else if (!note) note = worker.status === "running" ? "Waiting for the first update…" : stateLabel(worker);
+	else if (!note) note = worker.status === "running" ? "Waiting for the first update…" : "No updates yet.";
 	const color = question ? palette.warningBold : problem ? palette.dangerBold : palette.bold;
 	const id = truncateToWidth(singleLine(worker.workerId), 8, "…");
 	const amount = reportedCost(worker.usage);
@@ -110,6 +110,7 @@ function focusRows(worker: WorkerRuntimeState, tools: Tools, width: number, rows
 
 interface OverviewOptions {
 	state: PersistedTeamState;
+	isolated: ReadonlySet<string>;
 	worker: WorkerRuntimeState;
 	tools: Tools;
 	width: number;
@@ -120,7 +121,7 @@ interface OverviewOptions {
 }
 
 /** One selection and one scroll window. Only the roster scrolls, never its preview. */
-export function teamOverview({ state, worker, tools, width, rows, top, displayCost, palette }: OverviewOptions) {
+export function teamOverview({ state, isolated, worker, tools, width, rows, top, displayCost, palette }: OverviewOptions) {
 	const split = width >= 80;
 	const detailWidth = split ? Math.min(60, Math.floor(width * 0.46)) : width;
 	const listWidth = split ? width - detailWidth - 3 : width;
@@ -145,7 +146,7 @@ export function teamOverview({ state, worker, tools, width, rows, top, displayCo
 			const task = active ? palette.bold(title) : section.key === "completed_or_idle" ? palette.dim(title) : title;
 			const primary = withTrailing(`${active ? palette.accentBold("> ") : "  "}${task}`, palette.muted(elapsed(agent, now)), listWidth);
 			const id = color(singleLine(agent.workerId));
-			const status = color(stateLabel(agent));
+			const status = color(stateLabel(agent, isolated.has(agent.currentTask?.cwd ?? "")));
 			const clamp = agent.requestedThinkingLevel !== agent.effectiveThinkingLevel ? palette.warning(listWidth >= 40 ? " (clamped)" : "!") : "";
 			const meta = withTrailing(`  ${id} ${palette.muted(singleLine(agent.profileName))}`, status + clamp, listWidth);
 			lines.push(active ? palette.selected(primary) : primary, active ? palette.selected(meta) : meta);

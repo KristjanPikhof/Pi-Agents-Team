@@ -577,7 +577,7 @@ test("Workers distinguishes selected session usage from team totals, including p
 		component.handleInput("k");
 	}
 	state.activeWorkers = {};
-	assert.match(renderPlain(component, 44).join("\n"), /Team cost est\. \$0\.1250/);
+	for (const width of [44, 30]) assert.match(renderPlain(component, width).join("\n"), /Team cost est\. \$0\.1250/);
 	component.handleInput("4");
 	assert.match(renderPlain(component, 44).join("\n"), /Pi usage estimate, not a bill/);
 	component.dispose();
@@ -597,7 +597,7 @@ test("empty and solo overviews show only actions the operator can take", () => {
 		component.handleInput("?");
 		for (const tab of ["1", "2", "3", "4"]) {
 			component.handleInput(tab);
-			assert.doesNotMatch(view(), /Steer|Message|Clear finished|Enter Details|Choose|Cancel task|Copy/);
+			assert.doesNotMatch(view(), /Steer|Message|Remove idle|Enter Details|Choose|Cancel task|Copy/);
 			if (routingMode === "solo") assert.doesNotMatch(view(), /New task/);
 		}
 		component.dispose();
@@ -801,6 +801,64 @@ test("action bar dispatches steer/message/close/cancel/prune/refresh/copy throug
 	component.handleInput("r");
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(calls.pings, 1);
+});
+
+test("Cost pins the action target even when its row has scrolled off the screen", () => {
+	const { component, calls } = makeComponent({ state: makeState(15), rows: 16, cols: 68 });
+	for (const key of ["4", "G", "?"]) component.handleInput(key);
+	const screen = renderPlain(component, 68);
+	assert.match(screen[2]!, /w1 reviewer.*Task 1.*Running/);
+	assert.match(screen.join("\n"), /w15 reviewer/);
+	assert.match(screen.join("\n"), /x Cancel task/);
+	component.handleInput("x");
+	assert.deepEqual(calls.cancels, ["w1"]);
+	component.dispose();
+});
+
+test("isolated idle agents do not offer ordinary wake or reuse", () => {
+	const state = makeState(1);
+	state.activeWorkers.w1!.status = "idle";
+	const { component, manager } = makeComponent({ state });
+	Object.assign(manager, { listWorktrees: () => [{ cwd: process.cwd(), base: "base", source: "source" }] });
+	component.handleInput("?");
+	const plain = renderPlain(component, 100).join("\n");
+	assert.doesNotMatch(plain, /\[reuse\]|m Message|s Steer/);
+	assert.match(plain, /c Close agent/);
+	component.dispose();
+});
+
+test("pruning agent questions, review records or check evidence needs a visible warning and separate confirmation", () => {
+	for (const kind of ["question", "review", "checks"]) {
+		const state = makeState(2);
+		const idle = state.activeWorkers.w2!;
+		idle.status = "idle";
+		if (kind === "question") idle.pendingRelayQuestions = [{ question: "Proceed?", urgency: "normal", assumption: "Wait", createdAt: 1 }];
+		if (kind === "review") idle.currentTask!.reviewStep = "implementation";
+		if (kind === "checks") idle.currentTask!.requiredChecks = ["test"];
+		const { component, calls, tui } = makeComponent({ state, rows: 28, cols: 44 });
+		component.handleInput("p");
+		component.handleInput("P");
+		assert.equal(calls.prunes, 0);
+		const warning = renderPlain(component, 44);
+		assert.ok(warning.every(line => visibleWidth(line) <= 44));
+		assert.match(warning.join(" ").replace(/\s+/g, " "), /idle and stopped agents.*pending questions.*review records.*P Remove all.*Esc Back/);
+		component.handleInput("\x1b");
+		assert.match(renderPlain(component, 44).join("\n"), /\[1 Workers\]/);
+		component.handleInput("p");
+		tui.terminal.rows = 5;
+		assert.match(renderPlain(component, 44).join("\n"), /Enlarge terminal/);
+		component.handleInput("P");
+		assert.equal(calls.prunes, 0);
+		tui.terminal.rows = 28;
+		renderPlain(component, 44);
+		state.activeWorkers.w1!.status = "idle";
+		component.handleInput("P");
+		assert.equal(calls.prunes, 0);
+		renderPlain(component, 44);
+		component.handleInput("P");
+		assert.equal(calls.prunes, 1);
+		component.dispose();
+	}
 });
 
 test("overlay copy hotkey requests real worker activity events for the payload", async () => {
@@ -1428,14 +1486,15 @@ test("Console follows new activity by default and preserves manual selection unt
 test("footer reveals secondary actions on demand and Raw shows scroll hints", () => {
 	const { component, state } = makeComponent({ state: makeState(1) });
 	let plain = renderPlain(component, 100).join("\n");
-	assert.doesNotMatch(plain, /Clear finished|Cancel task|Close agent/);
+	assert.doesNotMatch(plain, /Remove idle|Cancel task|Close agent/);
 	component.handleInput("?");
 	plain = renderPlain(component, 100).join("\n");
-	for (const key of ["m Message", "s Steer", "x Cancel task", "p Clear finished"]) assert.ok(plain.includes(key), key);
-	assert.doesNotMatch(plain, /c Close agent/);
+	for (const key of ["m Message", "s Steer", "x Cancel task"]) assert.ok(plain.includes(key), key);
+	assert.doesNotMatch(plain, /c Close agent|p Remove idle/);
 	state.activeWorkers.w1!.status = "idle";
 	plain = renderPlain(component, 100).join("\n");
 	assert.match(plain, /c Close agent/);
+	assert.match(plain, /p Remove idle \+ stopped/);
 	assert.doesNotMatch(plain, /x Cancel task/);
 	component.handleInput("?");
 	component.handleInput("3");
@@ -1444,6 +1503,10 @@ test("footer reveals secondary actions on demand and Raw shows scroll hints", ()
 	assert.match(plain, /↑↓ Scroll/);
 	assert.doesNotMatch(plain, /Enter Details/);
 	assert.match(plain, /r Activity/);
+	component.handleInput("1");
+	assert.match(renderPlain(component, 100).join("\n"), /3 Raw console/);
+	component.handleInput("3");
+	assert.match(renderPlain(component, 100).join("\n"), /Raw ·/);
 	component.dispose?.();
 });
 
