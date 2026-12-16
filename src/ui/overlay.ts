@@ -1606,8 +1606,13 @@ export function createTeamDashboardOverlayComponent(
 			}
 			if (status) footerLines.push(accent(`» ${sanitizeTerminalText(status).replace(/\n/g, " ")}`));
 
-			// On short terminals spend space on the selection, not on margins.
-			const remaining = totalRows - headerLines.length - footerLines.length - 2;
+			// Expanded help can fill a short panel. Never show agent actions
+			// without identifying their target, even as the selection changes.
+			const contentRows = totalRows - footerLines.length - 2;
+			if (worker && state.tab === "workers" && contentRows - headerLines.length < 2) {
+				headerLines.splice(1, headerLines.length - 1, buildSelectedWorkerHeader(worker, innerWidth));
+			}
+			const remaining = contentRows - headerLines.length;
 			const gap = remaining >= 8 ? [""] : [];
 			const bodyRows = Math.max(0, remaining - 2 * gap.length);
 			const body = renderBody(innerWidth, bodyRows).slice(0, bodyRows);

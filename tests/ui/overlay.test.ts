@@ -803,6 +803,24 @@ test("action bar dispatches steer/message/close/cancel/prune/refresh/copy throug
 	assert.equal(calls.pings, 1);
 });
 
+test("Workers keeps the action target visible when expanded help takes the entire short viewport", () => {
+	const state = makeState(3);
+	state.activeWorkers.w3!.status = "idle";
+	const { component, calls } = makeComponent({ state, rows: 14, cols: 32 });
+	component.handleInput("?");
+	for (const id of ["w1 reviewer", "w2 fixer"]) {
+		if (id === "w2 fixer") component.handleInput("j");
+		const lines = renderPlain(component, 32);
+		assert.equal(lines.length, 12);
+		assert.ok(lines.every(line => visibleWidth(line) <= 32));
+		assert.ok(lines.some(line => line.includes(id)), lines.join("\n"));
+		assert.match(lines.join("\n"), /x Cancel task/);
+	}
+	component.handleInput("x");
+	assert.deepEqual(calls.cancels, ["w2"]);
+	component.dispose();
+});
+
 test("Cost pins the action target even when its row has scrolled off the screen", () => {
 	const { component, calls } = makeComponent({ state: makeState(15), rows: 16, cols: 68 });
 	for (const key of ["4", "G", "?"]) component.handleInput(key);
