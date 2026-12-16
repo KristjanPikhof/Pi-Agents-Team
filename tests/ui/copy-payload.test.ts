@@ -54,6 +54,15 @@ test("hidden cost is omitted from clipboard usage without changing worker accoun
 	assert.match(buildCopyPayload(worker, undefined, []), /cost_usd/);
 });
 
+test("copy includes requested criteria and checks as task data, not results", () => {
+	const worker = makeWorker();
+	worker.currentTask!.acceptanceCriteria = ["Keep the old format"];
+	worker.currentTask!.requiredChecks = ["\x1b[2Jread a"];
+	const payload = buildCopyPayload(worker, undefined, []);
+	assert.match(payload, /acceptance_criteria:\n  - Keep the old format\nrequired_checks:\n  - read a[\s\S]*## Final answer/);
+	assert.doesNotMatch(payload, /\x1b/);
+});
+
 test("copy payload keeps the recorded tool execution time", () => {
 	const payload = buildCopyPayload(makeWorker(), "", [], [{
 		id: "duration", ts: 1000, updatedAt: 10000,
