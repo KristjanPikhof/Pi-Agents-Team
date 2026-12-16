@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { createDefaultTeamState, DEFAULT_TEAM_CONFIG } from "../../src/config";
 import { CompactPersistenceJournal } from "../../src/control-plane/persistence";
@@ -870,9 +870,12 @@ test("pruning agent questions, review records or check evidence needs a visible 
 		tui.terminal.rows = 28;
 		renderPlain(component, 44);
 		state.activeWorkers.w1!.status = "idle";
+		assert.match(renderPlain(component, 44).join("\n"), /Agents changed/);
 		component.handleInput("P");
 		assert.equal(calls.prunes, 0);
-		renderPlain(component, 44);
+		component.handleInput("\x1b");
+		component.handleInput("p");
+		assert.match(renderPlain(component, 44).join("\n"), /w1, w2/);
 		component.handleInput("P");
 		assert.equal(calls.prunes, 1);
 		component.dispose();
@@ -1719,6 +1722,46 @@ test("inline modal normalizes pasted multiline input to one rendered line", asyn
 	assert.equal(calls.messages[0]!.message, "first line second line third line");
 });
 
+test("New task keeps the dashboard frame, shows access and returns to the previous selection", () => {
+	const { component, tui, calls } = makeComponent({ initialWorkerId: "w2", theme: makeFakeTheme() });
+	component.handleInput("n");
+	component.handleInput("Do a code simplification pass.");
+	for (const [columns, rows] of [[120, 35], [56, 20], [32, 12], [20, 5]]) {
+		Object.assign(tui.terminal, { columns, rows });
+		const frame = component.render(columns);
+		assert.equal(frame.length, Math.floor(rows * 0.9));
+		assert.ok(frame.every(line => visibleWidth(line) === columns));
+		const plain = plainLines(frame);
+		assert.match(plain[0]!, /^╭.*Team.*╮$/);
+		assert.match(plain.at(-1)!, /^╰─+╯$/);
+		if (columns >= 32) {
+			assert.ok(frame.some(line => line.includes(CURSOR_MARKER)), "framing must preserve the Pi input cursor");
+			assert.match(plain.join("\n"), /reviewer.*read-only/);
+		}
+		if (columns >= 56) {
+			assert.match(plain.join("\n"), /Inspect.*New task[\s\S]*reviewer.*read-only/);
+			assert.match(frame.join(""), /\x1b\[48;5;237m/);
+			assert.match(plain.at(-2)!, /Enter.*[Pp]review.*Esc/);
+		}
+	}
+	Object.assign(tui.terminal, { columns: 100, rows: 25 });
+	for (const key of ["\t", "\t", "\t", " "]) component.handleInput(key);
+	assert.match(renderPlain(component, 100).join("\n"), /> Agent.*fixer.*edit/);
+	component.handleInput("\r");
+	assert.match(renderPlain(component, 100).join("\n"), /What can the agent edit/);
+	component.handleInput("src/ui");
+	component.handleInput("\r");
+	const preview = renderPlain(component, 100);
+	assert.match(preview[0]!, /\/team/);
+	assert.match(preview.join("\n"), /Preview[\s\S]*Folder: "src\/ui"[\s\S]*Approve edits/);
+	component.handleInput("\x1b");
+	assert.match(renderPlain(component, 100).join("\n"), /Do a code simplification pass/);
+	component.handleInput("\x1b");
+	assert.match(renderPlain(component, 100).join("\n"), /\[2 Inspect\][\s\S]*w2 fixer/);
+	assert.equal(calls.delegates.length, 0);
+	component.dispose();
+});
+
 test("new task modal calls delegateTask fresh (never reuses the selected worker)", async () => {
 	const state = makeState(1);
 	state.activeWorkers.w1!.profileName = "fixer";
@@ -1739,6 +1782,47 @@ test("new task modal calls delegateTask fresh (never reuses the selected worker)
 	assert.equal(calls.delegates[0]!.profileName, "reviewer");
 	assert.equal(calls.delegates[0]!.goal, "ship the doc");
 	assert.equal(calls.delegates[0]!.reuseWorkerId, undefined, "expected fresh delegate, not silent reuse");
+});
+
+test("Agent cycles through every configured role and back to Auto even when the suggestion is in the middle", () => {
+	const { component, manager } = makeComponent({ state: makeState(0) });
+	const roles = ["reviewer", "fixer", "explorer"].map(name => DEFAULT_TEAM_CONFIG.profiles.find(role => role.name === name)!);
+	Object.assign(manager, { config: { profiles: roles } });
+	for (const key of ["n", "Edit README.md", "\t", "\t", "\t"]) component.handleInput(key);
+	const agent = () => renderPlain(component, 100).find(line => line.includes("> Agent"))!;
+	assert.match(agent(), /fixer.*auto/);
+	const seen = new Set<string>();
+	for (const key of [" ", "\x1b[C", " "]) {
+		component.handleInput(key);
+		const line = agent();
+		assert.doesNotMatch(line, /auto/);
+		seen.add(line.match(/> Agent\s+(\w+)/)![1]!);
+	}
+	assert.deepEqual(seen, new Set(roles.map(role => role.name)));
+	component.handleInput(" ");
+	assert.match(agent(), /fixer.*auto/);
+	component.handleInput("\x1b[D");
+	assert.doesNotMatch(agent(), /auto/);
+	component.dispose();
+});
+
+test("launch from Inspect selects the new task in Workers with fresh details", async () => {
+	const { component, state, manager } = makeComponent({ state: makeState(1), initialWorkerId: "w1" });
+	manager.delegateTask = async () => {
+		const worker = makeState(2).activeWorkers.w2!;
+		state.activeWorkers.w2 = worker;
+		return { worker };
+	};
+	for (const key of ["\r", "n", "Read", "\r"]) component.handleInput(key);
+	renderPlain(component, 100);
+	component.handleInput("y");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.match(renderPlain(component, 100).join("\n"), /\[1 Workers\][\s\S]*> Task 2/);
+	component.handleInput("\r");
+	const details = renderPlain(component, 100).join("\n");
+	assert.match(details, /\[2 Inspect\][\s\S]*w2 fixer/);
+	assert.doesNotMatch(details, /Goal 2/);
+	component.dispose();
 });
 
 test("pending launches allow dashboard dismissal without resubmission or late renders", async () => {
@@ -1940,7 +2024,7 @@ test("compose fixer work with live owners, retain rejected input and require exp
 	const missing = renderPlain(component, 100).join("\n");
 	assert.match(missing, /> Path[\s\S]*What can the agent edit/);
 	assert.doesNotMatch(missing, /Criterion/);
-	send("src/ui\x0etests/ui\t \t\tWorks\tnpm test\tKeep API\r");
+	send("src/ui\x0etests/ui\t \tWorks\tnpm test\tKeep API\r");
 	for (const width of [32, 140]) {
 		const frame = component.render(width);
 		assert.ok(frame.every(line => visibleWidth(line) <= width));

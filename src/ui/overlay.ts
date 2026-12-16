@@ -320,6 +320,8 @@ function buildInspectText(worker: WorkerRuntimeState, transcript: string | undef
 	if (showDetails && worker.currentTask) {
 		if (worker.currentTask.goal) taskBody.push(fieldLine("Goal", sanitizeTerminalText(worker.currentTask.goal)));
 		if (worker.currentTask.expectedOutput) taskBody.push(fieldLine("Expected", sanitizeTerminalText(worker.currentTask.expectedOutput)));
+		pushInspectList(taskBody, "Acceptance criteria:", (worker.currentTask.acceptanceCriteria ?? []).map(sanitizeTerminalText), palette);
+		pushInspectList(taskBody, "Required checks:", (worker.currentTask.requiredChecks ?? []).map(sanitizeTerminalText), palette);
 		pushInspectList(taskBody, "Context:", worker.currentTask.contextHints.map(sanitizeTerminalText), palette);
 		if (worker.currentTask.pathScope) pushInspectList(taskBody, "Path scope:", worker.currentTask.pathScope.roots.map(sanitizeTerminalText), palette);
 	} else taskBody.push(palette.muted("Full instructions hidden · enter to show details."));
@@ -884,7 +886,8 @@ function frameRow(content: string, totalWidth: number): string {
 		return `${muted(FRAME.vertical)}${truncated}${muted(FRAME.vertical)}`;
 	}
 	const innerWidth = totalWidth - 4;
-	const padded = padToWidth(content, innerWidth);
+	// Frame rendered components verbatim: stripping BEL here breaks Pi's input cursor markers.
+	const padded = truncateToWidth(content, innerWidth, "…", true);
 	const sides = muted(FRAME.vertical);
 	return `${sides} ${padded} ${sides}`;
 }
@@ -928,6 +931,19 @@ function clampFramedRows(rows: string[], maxRows: number, hint?: string): string
 	const middle = rows.slice(1, maxRows - 1);
 	if (hint !== undefined && middle.length > 0) middle[middle.length - 1] = hint;
 	return [top, ...middle, bottom];
+}
+
+function dashboardFrame(width: number, rows: number, content: string[], footer: string[], title: string): string[] {
+	const blank = frameRow("", width);
+	const padding = Math.max(0, rows - content.length - footer.length - 2);
+	const lines = [
+		frameTopWithTitle(accentBold(title), width),
+		...content.map(line => frameRow(line, width)),
+		...Array<string>(padding).fill(blank),
+		...footer.map(line => frameRow(line, width)),
+		frameBottom(width),
+	];
+	return clampFramedRows(lines, rows, frameRow(dim("(terminal too small)"), width));
 }
 
 export function buildTabBar(active: OverlayTab, routingMode: "team" | "solo", displayCost = true, width = Infinity): string {
@@ -1044,7 +1060,7 @@ interface OverlayTeamManager extends Partial<Pick<TeamManager, "previewModels" |
 	closeWorker?(workerId: string, reason?: string): Promise<unknown>;
 	cancelWorker?(workerId: string): Promise<unknown>;
 	pruneTerminalWorkers?(): Promise<unknown[]>;
-	delegateTask?(request: DelegateTaskRequest): Promise<unknown>;
+	delegateTask?: TeamManager["delegateTask"];
 	routingMode?: "team" | "solo";
 	config?: Pick<TeamManager["config"], "profiles" | "templates">;
 	listWriteOwners?: TeamManager["listWriteOwners"];
@@ -1105,7 +1121,7 @@ export function createTeamDashboardOverlayComponent(
 	};
 	let composer: TaskComposer | undefined;
 	let panel: PlanPanel | undefined;
-	let pruneWarning: { shownFor?: string } | undefined;
+	let pruneWarning: { targets: string; shown: boolean } | undefined;
 	let statusMessage: string | undefined;
 	let statusExpires = 0;
 	let lastRenderMetrics: RenderMetrics = { listPageSize: 8, bodyPageSize: 10 };
@@ -1164,7 +1180,7 @@ export function createTeamDashboardOverlayComponent(
 	});
 	let receipt: ReturnType<TeamManager["reviewReceipt"]>;
 	const offReview = teamManager.onStateChange?.(() => {
-		if (panel || (!composer && state.tab === "workers") || (receipt?.state === "pending" && state.tab === "inspect")) requestRender();
+		if (panel || composer || pruneWarning || state.tab === "workers" || (receipt?.state === "pending" && state.tab === "inspect")) requestRender();
 	});
 	let disposed = false;
 	const dispose = () => {
@@ -1213,14 +1229,8 @@ export function createTeamDashboardOverlayComponent(
 		}
 	}
 
-	const ensureSelectedWorker = () => {
-		const ids = getAttentionOrderedWorkerIds(snapshot);
-		if (ids.length === 0) {
-			state.selectedWorkerId = undefined;
-			return;
-		}
-		if (state.selectedWorkerId && snapshot.activeWorkers[state.selectedWorkerId]) return;
-		state.selectedWorkerId = ids[0];
+	const selectWorker = (id: string) => {
+		state.selectedWorkerId = id;
 		state.inspectScroll = 0;
 		state.inspectFollow = false;
 		state.inspectDetailsExpanded = false;
@@ -1229,6 +1239,12 @@ export function createTeamDashboardOverlayComponent(
 		state.consoleSelectedActivityId = undefined;
 		state.consoleDetailsExpanded = true;
 		state.consoleRevealSelection = false;
+	};
+	const ensureSelectedWorker = () => {
+		if (state.selectedWorkerId && snapshot.activeWorkers[state.selectedWorkerId]) return;
+		const first = getAttentionOrderedWorkerIds(snapshot)[0];
+		if (!first) { state.selectedWorkerId = undefined; return; }
+		selectWorker(first);
 		state.consoleMode = "activity";
 	};
 	const refreshSnapshot = () => {
@@ -1245,15 +1261,7 @@ export function createTeamDashboardOverlayComponent(
 		const current = state.selectedWorkerId ? ids.indexOf(state.selectedWorkerId) : 0;
 		const safe = current >= 0 ? current : 0;
 		const next = clamp(safe + delta, 0, ids.length - 1);
-		state.selectedWorkerId = ids[next];
-		state.inspectScroll = 0;
-		state.inspectFollow = false;
-		state.inspectDetailsExpanded = false;
-		state.consoleScroll = 0;
-		state.consoleFollow = true;
-		state.consoleSelectedActivityId = undefined;
-		state.consoleDetailsExpanded = true;
-		state.consoleRevealSelection = false;
+		selectWorker(ids[next]!);
 	};
 
 	const refreshActive = () => {
@@ -1332,12 +1340,16 @@ export function createTeamDashboardOverlayComponent(
 				}, request, context);
 			},
 			async launch(request, context, isolation) {
+				let id: string | undefined;
 				if (isolation) isolation.start(context);
-				else await teamManager.delegateTask!(request);
+				else id = (await teamManager.delegateTask!(request)).worker?.workerId;
 				if (disposed) return;
 				composer = undefined;
-				setStatus(isolation ? "Isolated task started · [l] progress" : `Created ${request.profileName} agent.`);
+				state.tab = "workers";
+				state.helpExpanded = false;
+				if (id) selectWorker(id);
 				refreshSnapshot();
+				setStatus(isolation ? "Isolated task started · [l] progress" : `Started ${request.profileName} · Enter for details`);
 			},
 			cancel() { composer = undefined; setStatus("(cancelled)"); },
 		});
@@ -1560,25 +1572,39 @@ export function createTeamDashboardOverlayComponent(
 			const innerWidth = Math.max(1, cap - 4); // outer frame: │ + space + content + space + │
 			const totalRows = computeOverlayRows(tui.terminal.rows);
 			if (panel) return panel.render(cap, totalRows, currentPalette);
-			if (composer) return composer.render(cap, totalRows, teamManager.listWriteOwners?.() ?? [], currentPalette);
+			const title = innerWidth >= 22 ? "Pi Agents Team · /team" : "Team";
+			if (composer) {
+				// Text input owns the keyboard. Show the return destination, not inactive tab shortcuts.
+				const heading = `${muted(TAB_LABELS[state.tab])} › ${accentBold("New task")}`;
+				const available = innerWidth - visibleWidth(heading) - 1;
+				const summary = currentWorker() && available > 0 ? teamSummaryLine(snapshot, available) : "";
+				const header = totalRows >= 14 ? [visibleWidth(summary) <= available ? withTrailing(heading, summary, innerWidth) : heading, ""] : [];
+				const room = Math.max(0, totalRows - 2 - header.length);
+				const { body, footer } = composer.render(innerWidth, room, teamManager.listWriteOwners?.() ?? [], currentPalette);
+				return dashboardFrame(cap, totalRows, [...header, ...body], footer, header.length ? title : "Team · New task");
+			}
 			if (pruneWarning) {
 				updateConsoleAnimation(false);
+				if (pruneWarning.targets !== pruneSelection()) {
+					pruneWarning.shown = false;
+					return [truncateToWidth("Agents changed. Esc back, then p to review.", cap)];
+				}
 				const lines = [
 					...wrapTextWithAnsi("Remove all idle and stopped agents?", cap).map(warningBold),
+					...wrapTextWithAnsi(pruneTargets().map(agent => singleLine(agent.workerId)).join(", "), cap),
 					...wrapTextWithAnsi("This removes their answers, pending questions and review records. Active reviews may stop. Usage totals stay.", cap),
 					"", ...shortcutRows([shortcut("P", "Remove all"), shortcut("Esc", "Back")], cap),
 				];
 				if (lines.length > totalRows || cap < 16) {
-					pruneWarning.shownFor = undefined;
+					pruneWarning.shown = false;
 					return [truncateToWidth("Enlarge terminal · Esc back", cap)];
 				}
-				pruneWarning.shownFor = pruneSelection();
+				pruneWarning.shown = true;
 				return lines.map(line => padToWidth(line, cap));
 			}
 			const routingMode = teamManager.routingMode ?? "team";
 			const status = activeStatus();
 
-			const titleStyled = accentBold(innerWidth >= 22 ? "Pi Agents Team · /team" : "Team");
 			const worker = currentWorker();
 			const tabBar = buildTabBar(state.tab, routingMode, displayCost, innerWidth);
 			const headerLines = [tabBar];
@@ -1616,15 +1642,7 @@ export function createTeamDashboardOverlayComponent(
 			const gap = remaining >= 8 ? [""] : [];
 			const bodyRows = Math.max(0, remaining - 2 * gap.length);
 			const body = renderBody(innerWidth, bodyRows).slice(0, bodyRows);
-			while (body.length < bodyRows) body.push("");
-
-			const innerLines = enforceWidth([...headerLines, ...gap, ...body, ...gap, ...footerLines], innerWidth);
-			const framedRows = innerLines.map((line) => frameRow(line, cap));
-			const top = frameTopWithTitle(titleStyled, cap);
-			const bottom = frameBottom(cap);
-			const totalFrameRows = framedRows.length + 2;
-			const tinyHint = totalFrameRows > totalRows ? frameRow(dim("(terminal too small)"), cap) : undefined;
-			return clampFramedRows([top, ...framedRows, bottom], totalRows, tinyHint);
+			return dashboardFrame(cap, totalRows, [...headerLines, ...gap, ...body].map(sanitizeText), [...gap, ...footerLines].map(sanitizeText), title);
 		},
 		invalidate() {
 			setPalette(options.theme);
@@ -1649,12 +1667,12 @@ export function createTeamDashboardOverlayComponent(
 			if (pruneWarning) {
 				if (data === "q") return finish();
 				if (matchesKey(data, "escape")) pruneWarning = undefined;
-				else if (data === "P" && pruneWarning.shownFor) {
+				else if (data === "P" && pruneWarning.shown) {
 					refreshSnapshot();
-					if (pruneWarning.shownFor === pruneSelection()) {
+					if (pruneWarning.targets === pruneSelection()) {
 						pruneWarning = undefined;
 						void pruneTerminal();
-					} else pruneWarning.shownFor = undefined;
+					} else pruneWarning.shown = false;
 				}
 				requestRender();
 				return;
@@ -1727,7 +1745,7 @@ export function createTeamDashboardOverlayComponent(
 			if (data === "p") {
 				refreshSnapshot();
 				if (pruneTargets().some(agent => agent.pendingRelayQuestions.length || agent.currentTask?.reviewStep || agent.currentTask?.requiredChecks?.length)) {
-					pruneWarning = {};
+					pruneWarning = { targets: pruneSelection(), shown: false };
 				} else void pruneTerminal();
 				requestRender();
 				return;

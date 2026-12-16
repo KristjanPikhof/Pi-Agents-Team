@@ -30,7 +30,7 @@ test("offline dashboard: compose, settle and inspect a scoped task at 56 and 112
 	key("Fix a");
 	key("\r");
 	assert.match(screen(), /What can the agent edit/);
-	for (const input of ["a", "\t", " ", "\t", "\t", "a contains fixed", "\t", "read a", "\r"]) key(input);
+	for (const input of ["a", "\t", " ", "\t", "a contains fixed", "\t", "read a", "\r"]) key(input);
 	assert.match(screen(), /Agent: fixer[\s\S]*File: "a"[\s\S]*Criterion: a contains fixed[\s\S]*Check: read a/);
 	assert.equal(team.listWorkers().length, 0);
 	key("y");
@@ -52,7 +52,12 @@ test("offline dashboard: compose, settle and inspect a scoped task at 56 and 112
 			key(String(number + 1));
 			const view = screen();
 			assert.ok(view.includes(`[${number + 1} ${label}]`), view);
-			if (label === "Inspect") assert.match(view, /scoped fix/);
+			if (label === "Inspect") {
+				assert.match(view, /scoped fix/);
+				key("\r"); key("G");
+				assert.match(screen(), /Acceptance criteria:[\s\S]*a contains fixed[\s\S]*Required checks:[\s\S]*read a/);
+				key("\r");
+			}
 			if (label === "Console") {
 				key("r");
 				assert.match(screen(), /raw/i);

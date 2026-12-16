@@ -39,11 +39,13 @@ The npm package ships native ESM JavaScript and TypeScript declarations. Its pac
 
 ## Start a task
 
-Open `/team`, press `n` and type a goal, for example `Explain how login works` or `Update README.md to document setup`. Press **Enter** to preview. Check the suggested agent and what it can edit, then press **`y`** to launch. Use `p` to change the paths. If the team can't suggest a path, it asks for one instead of giving access to the whole project.
+Open `/team`, press `n` and type a goal, for example `Explain how login works` or `Update README.md to document setup`. **New task** opens inside the dashboard. The **Agent** row shows who will run and whether they can edit files. Tab to it and use ←/→ to change agents.
+
+Press **Enter** to preview, check the paths and press **`y`** to launch. Use `p` to change paths. If the team can't suggest a path, it asks for one instead of giving access to the whole project. Esc returns to the draft, then to your previous dashboard view.
 
 **Quick** runs one agent. For an edit with independent review, Tab to **Mode** and press Space to choose **Verified**. The reviewer sees changed text, including deletions, and can request one repair and recheck. Verified is a review process, not a guarantee of success.
 
-**Git isolation** is off by default. Turn it on with Tab and Space to work in a separate checkout. Check the base and destination, then press uppercase `I` to create it and launch. Nothing merges automatically. Roles, checks and other settings are under **Advanced**. [Walk through a task](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#complete-a-scoped-task).
+**Git isolation** is off by default. Turn it on with Tab and Space to work in a separate checkout. Check the base and destination, then press uppercase `I` to create it and launch. Nothing merges automatically. Checks, reviewer selection and other settings are under **Advanced**. [Walk through a task](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#complete-a-scoped-task).
 
 ## See what's happening
 
