@@ -159,7 +159,7 @@ export class TaskEditor {
 		const role = this.role;
 		const reviewer = this.reviewer ?? this.reviewers[0];
 		const values = {
-			Mode: this.verified ? `Verified · ${reviewer?.name ?? "no reviewer"}` : "Quick · one agent",
+			Mode: this.verified ? `Verified · ${reviewer?.name ?? "no reviewer"}` : width >= 40 ? "[Quick]  Verified" : "Quick",
 			"Git isolation": this.isolated ? "On · separate checkout" : "Off",
 			Advanced: this.expanded ? "Hide" : "Show",
 			Role: `${this.selected ? "" : "Auto: "}${role?.name ?? "no match"}`,
@@ -182,7 +182,10 @@ export class TaskEditor {
 				lines.push(focused ? palette.accentBold(line) : line);
 			}
 		}
-		if (active.label === "Mode") lines.splice(cursor + 1, 0, palette.muted(this.verified ? "  Independent review + one repair if blocked" : "  Space for Verified (independent review)"));
+		if (active.label === "Mode") {
+			const help = this.verified ? "Independent review + one repair if blocked" : "Quick runs one agent. Space for Verified review.";
+			lines.splice(cursor + 1, 0, ...wrapTextWithAnsi(help, width).map(palette.muted));
+		}
 		const help = !active.input ? "Space change" : active.label === "Goal" || active.label === "Directory" ? "" : "Ctrl+N add";
 		const hints = ["Tab move", help, "Enter preview", "Esc cancel"].filter(Boolean).join(" · ");
 		const footer = visibleWidth(hints) <= width ? [hints] : [`Tab move${help ? ` · ${help}` : ""}`, "Enter preview · Esc cancel"];
