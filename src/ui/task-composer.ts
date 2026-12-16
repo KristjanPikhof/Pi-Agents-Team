@@ -26,7 +26,9 @@ interface Preview {
 }
 
 const clean = (text: string) => sanitizeTerminalText(text).replace(/[\n\u2028-\u202e\u2066-\u2069]/g, " ");
-const quote = (path: string) => JSON.stringify(path).replace(/[\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+// Escape invisible formatting and repeated spaces that word wrapping could hide.
+const quote = (path: string) => JSON.stringify(path).replace(/[\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]| (?= )/g,
+	c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 // Pin what the operator saw, including symlink targets and file-to-directory changes.
 function editPaths({ cwd, pathScope }: TaskBrief, isolation?: Isolation) {
@@ -36,7 +38,7 @@ function editPaths({ cwd, pathScope }: TaskBrief, isolation?: Isolation) {
 		const target = physicalPath(path);
 		const entry = statSync(path, { throwIfNoEntry: false });
 		const kind = !entry ? "New path" : entry.isDirectory() ? "Folder" : "File";
-		const display = isolation ? relative(cwd, path) || "." : root;
+		const display = isolation || root.split(/[\\/]/).includes("..") ? relative(cwd, path) || "." : root;
 		return `${kind}: ${quote(display)}${path !== target ? ` → ${quote(target)}` : ""}`;
 	});
 }
@@ -48,7 +50,7 @@ export class TaskComposer {
 	private offset = 0;
 	private seen = 0;
 	private width = 0;
-	private approvedView = false;
+	private canConfirm = false;
 	private notice = "";
 	private conflict?: WriteConflictError;
 	private paste?: string;
@@ -59,7 +61,7 @@ export class TaskComposer {
 
 	private resetView() {
 		this.offset = this.seen = 0;
-		this.approvedView = false;
+		this.canConfirm = false;
 	}
 
 	private prepare() {
@@ -127,14 +129,14 @@ export class TaskComposer {
 			if (paths) this.editor.editPaths(this.preview.request.pathScope?.roots);
 			this.preview = this.conflict = undefined;
 		} else if (this.mode === "conflict") {
-			if (data === "o" && this.approvedView) { this.mode = "override"; this.resetView(); }
+			if (data === "o" && this.canConfirm) { this.mode = "override"; this.resetView(); }
 			if (data === "d") {
 				this.mode = "preview";
 				this.notice = "Deferred. Retry manually when free.";
 				this.conflict = undefined;
 				this.resetView();
 			}
-		} else if (data === (this.preview.isolation ? "I" : "y") && this.approvedView) return this.submit(this.preview);
+		} else if (data === (this.preview.isolation ? "I" : "y") && this.canConfirm) return this.submit(this.preview);
 	}
 
 	render(width: number, rows: number, owners: WriteOwner[], palette: ThemedPalette): string[] {
@@ -183,8 +185,8 @@ export class TaskComposer {
 		const room = rows - 3;
 		this.offset = Math.min(this.offset, this.seen, Math.max(0, lines.length - room));
 		this.seen = Math.max(this.seen, this.offset + room);
-		this.approvedView = this.seen >= required;
-		const action = !this.approvedView ? "↓ Review before launch"
+		this.canConfirm = this.seen >= required;
+		const action = !this.canConfirm ? "↓ Review before launch"
 			: this.mode === "conflict" ? "[n]arrow [d]efer [o]verride"
 			: this.mode === "override" ? "[y] Override overlap + launch"
 			: isolation ? "[I] Create checkout + launch" : paths.length ? "[y] Approve edits + launch" : "[y] Launch";
