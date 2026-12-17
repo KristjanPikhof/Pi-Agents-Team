@@ -19,6 +19,7 @@ export interface LaunchPolicyRequest {
 	profile: TeamProfileSpec;
 	pathScope?: TeamPathScope;
 	model?: string;
+	taskClass?: string;
 	orchestratorModel?: string;
 	orchestratorThinkingLevel?: ThinkingLevel;
 	thinkingLevel?: ThinkingLevel;
@@ -146,6 +147,18 @@ export function resolvePathScope(
 	return normalizedRequestedScope;
 }
 
+export function selectModel(request: Pick<LaunchPolicyRequest, "profile" | "model" | "taskClass" | "orchestratorModel">, config: TeamConfig) {
+	const { model, profile, taskClass, orchestratorModel } = request;
+	if (model !== undefined) return { model, reason: "explicit request" };
+	if (profile.model !== undefined) return { model: profile.model, reason: "role" };
+	const routing = config.modelRouting;
+	if (routing?.enabled && taskClass !== undefined) {
+		if (!Object.hasOwn(routing.rules, taskClass)) throw new Error("Unknown task class route; check modelRouting.rules.");
+		return { model: routing.rules[taskClass], reason: `rule: ${taskClass}` };
+	}
+	return { model: orchestratorModel, reason: orchestratorModel ? "live host" : "Pi default" };
+}
+
 export function applyLaunchPolicy(
 	request: LaunchPolicyRequest,
 	config: TeamConfig = DEFAULT_TEAM_CONFIG,
@@ -179,7 +192,7 @@ export function applyLaunchPolicy(
 		cwd: resolve(request.cwd),
 		profile: request.profile,
 		pathScope,
-		model: request.model ?? request.profile.model ?? request.orchestratorModel,
+		model: selectModel(request, config).model,
 		thinkingLevel: request.thinkingLevel ?? request.profile.thinkingLevel ?? request.orchestratorThinkingLevel ?? "medium",
 		tools,
 		workerExtensions: request.profile.extensions ? [...request.profile.extensions] : undefined,

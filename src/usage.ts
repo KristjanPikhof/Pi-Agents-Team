@@ -64,6 +64,55 @@ export function aggregateWorkerUsage(
 	return aggregate;
 }
 
+// A fresh RPC session starts at zero. Once reused, late session charges
+// cannot reliably be partitioned between the old and new task.
+export type CostGroup = { partial: boolean };
+export type TaskCost = number | "shared" | "unavailable";
+
+export class WorkerCostAttribution {
+	private readonly owners = new Map<string, { taskId?: string; group?: CostGroup }>();
+
+	track(workerId: string, taskId: string, group?: CostGroup) {
+		this.owners.set(workerId, { taskId, group });
+	}
+
+	markShared(workerId: string) {
+		const owner = this.owners.get(workerId);
+		if (owner) owner.taskId = undefined;
+	}
+
+	remove(workerId: string) {
+		const group = this.owners.get(workerId)?.group;
+		if (group) group.partial = true;
+		this.owners.delete(workerId);
+	}
+
+	clear() { this.owners.clear(); }
+
+	task(worker?: WorkerRuntimeState): TaskCost {
+		const owner = worker && this.owners.get(worker.workerId);
+		if (!owner || !worker?.currentTask || worker.detached) return "unavailable";
+		if (owner.taskId !== worker.currentTask.taskId) return "shared";
+		const { costUsd, bestEffort } = worker.usage;
+		return !bestEffort && Number.isFinite(costUsd) && costUsd > 0 ? costUsd : "unavailable";
+	}
+
+	selection(id: string, workers: Record<string, WorkerRuntimeState>) {
+		const task = this.task(workers[id]);
+		const group = this.owners.get(id)?.group;
+		if (!group || task === "shared") return { task };
+		let partial = group.partial;
+		let workflow = 0;
+		for (const [workerId, owner] of this.owners) {
+			if (owner.group !== group) continue;
+			const amount = this.task(workers[workerId]);
+			if (typeof amount === "number") workflow += amount;
+			else partial = true;
+		}
+		return { task, workflow: workflow || "unavailable" as const, partial };
+	}
+}
+
 export function hasWorkerUsage(usage: WorkerUsageAggregate): boolean {
 	return usage.bestEffort === true || usage.turns !== 0
 		|| usage.inputTokens !== 0

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createDefaultTeamState, DEFAULT_TEAM_CONFIG } from "../../src/config";
 import { TeamManager } from "../../src/control-plane/team-manager";
+import { TaskRegistry } from "../../src/control-plane/task-registry";
 import { WorkerManager } from "../../src/runtime/worker-manager";
 import type { WorkerProcessOptions } from "../../src/runtime/worker-process";
 import { resolveProfile } from "../../src/profiles/loader";
@@ -776,6 +777,46 @@ test("messageWorker returns the resolved delivery mode for each call", async () 
 	);
 });
 
+test("routed wakes verify the pinned worker before direct and broadcast prompts without blocking running steer", async t => {
+	const model = { provider: "custom", id: "chat" };
+	const hung: string[] = [];
+	const transports = [new MockWorkerTransport({ hangCommands: hung }), new MockWorkerTransport({ autoCompletePrompt: false })];
+	let index = 0;
+	const workerManager = new WorkerManager(() => {
+		const transport = transports[index++]!;
+		transport.setState({ model });
+		return new MockWorkerHandle(transport);
+	}, undefined, { statsTimeoutMs: 100 });
+	const registry = new TaskRegistry();
+	const team = new TeamManager({ workerManager, registry, broadcastTimeoutMs: 30,
+		config: { ...DEFAULT_TEAM_CONFIG, modelRouting: { enabled: true, rules: { inspect: "custom/chat" } } } });
+	t.after(() => team.dispose());
+	const brief = { title: "inspect", goal: "inspect", profileName: "reviewer", cwd: process.cwd(), taskClass: "inspect" };
+	await team.delegateTask(brief);
+	await team.delegateTask(brief);
+	await settleTransport(transports[0]);
+	const idle = transports[0]!;
+	const running = transports[1]!;
+	for (const transport of transports) transport.setState({ model: { ...model, provider: "other" } });
+	const previous = team.getWorkerStatus("w1")?.finalAnswer;
+	await assert.rejects(team.messageWorker("w1", "direct", "follow_up"), /model/i);
+	assert.deepEqual((await team.messageAllWorkers("broadcast")).map(r => r.outcome), ["failed", "delivered"]);
+	assert.equal(running.commands.filter(c => c.type === "steer").length, 1);
+	registry.upsertWorker({ ...team.getWorkerStatus("w1")!, status: "waiting_followup" });
+	idle.setState({ model: null });
+	await assert.rejects(team.messageWorker("w1", "unresolved"), /model/i);
+	hung.push("get_state");
+	await assert.rejects(team.messageWorker("w1", "direct timeout"), /no prompt was sent/i);
+	assert.deepEqual((await team.messageAllWorkers("timeout")).map(r => r.outcome), ["failed", "delivered"]);
+	assert.equal(team.getWorkerStatus("w1")?.finalAnswer, previous);
+	assert.equal(idle.commands.filter(c => c.type === "prompt").length, 1);
+	hung.length = 0;
+	idle.setState({ model });
+	const wakes = await Promise.allSettled([team.messageWorker("w1", "first"), team.messageWorker("w1", "second")]);
+	assert.equal(wakes.filter(result => result.status === "fulfilled").length, 1);
+	assert.equal(idle.commands.filter(c => c.type === "prompt").length, 2);
+});
+
 test("messageAllWorkers broadcasts to every deliverable worker", async () => {
 	const transports: MockWorkerTransport[] = [];
 	const workerManager = new WorkerManager(() => {
@@ -834,6 +875,29 @@ test("pruneTerminalWorkers removes only terminal workers and leaves live ones al
 	const remaining = teamManager.listWorkers();
 	assert.equal(remaining.length, 1);
 	assert.equal(remaining[0]?.workerId, live.worker.workerId);
+});
+
+test("cost attribution separates fresh plan charges from shared reuse and unavailable restored history", async () => {
+	const { workerManager, transports } = createMockWorkerManager({ sessionStats: { cost: 0.125 } });
+	const team = new TeamManager({ workerManager });
+	const brief = { title: "inspect", goal: "inspect", expectedOutput: "notes", profileName: "reviewer" };
+	team.startPlan({ parallelism: 2, steps: ["a", "b"].map(id => ({ id, needs: [], brief })) }, { cwd: process.cwd() });
+	await waitForMicrotasks();
+	for (const transport of transports) await settleTransport(transport);
+	await workerManager.refreshStats("w1");
+	await workerManager.refreshStats("w2");
+	assert.deepEqual(team.costAttribution("w1"), { task: 0.125, workflow: 0.25, partial: false });
+	await team.delegateTask({ ...brief, cwd: process.cwd(), reuseWorkerId: "w1" });
+	await settleTransport(transports[0]);
+	await workerManager.refreshStats("w1");
+	assert.equal(team.costAttribution("w1")?.task, "shared");
+	assert.deepEqual(team.costAttribution("w2"), { task: 0.125, workflow: 0.125, partial: true });
+	const restored = new TeamManager();
+	restored.restore(team.snapshot());
+	assert.equal(restored.costAttribution("w2")?.task, "unavailable");
+	assert.equal(team.aggregateUsage().costUsd, 0.25);
+	await team.dispose();
+	await restored.dispose();
 });
 
 test("pruneTerminalWorkers retains terminal worker usage exactly once", async () => {
@@ -1190,6 +1254,41 @@ test("TeamManager lets explicit systemPromptPath override the active role prompt
 	});
 
 	assert.equal(captured[0]?.systemPromptPath, join(process.cwd(), "custom", "reviewer.md"));
+});
+
+test("opt-in task routes preview precedence, verify worker-only models and reject silent fallback", async () => {
+	const transport = new MockWorkerTransport();
+	transport.setState({ model: { provider: "custom", id: "chat" } });
+	const config = { ...DEFAULT_TEAM_CONFIG, modelRouting: { enabled: true, rules: { inspect: "custom/chat" } },
+		profiles: DEFAULT_TEAM_CONFIG.profiles.map(p => p.name === "oracle" ? { ...p, model: "role/chat" } : p) };
+	let host = "host/a";
+	const team = new TeamManager({ config, liveModel: () => host, workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+	const brief = { title: "inspect", goal: "inspect", expectedOutput: "notes", profileName: "reviewer", taskClass: "inspect" };
+	const req = { ...brief, cwd: process.cwd(), orchestratorModel: host };
+	assert.match(team.previewModels({ ...req, profileName: "oracle", model: "tool/chat" }), /tool\/chat.*explicit/);
+	assert.match(team.previewModels({ ...req, profileName: "oracle" }), /role\/chat.*role/);
+	assert.match(team.previewModels(req), /custom\/chat.*inspect/);
+	assert.throws(() => team.previewModels({ ...req, taskClass: "missing" }), /route/i);
+	const plan = { parallelism: 1, steps: [{ id: "a", needs: [], brief: { ...brief, taskClass: undefined } }] };
+	assert.match(team.previewPlan(plan, req.cwd, host).rows[0]!.models, /host\/a.*host/);
+	host = "host/b";
+	assert.match(team.previewPlan(plan, req.cwd, host).rows[0]!.models, /host\/b/);
+	await assert.rejects(team.delegateTask({ ...req, taskClass: undefined }), /model changed/i);
+	team.startPlan(plan, { cwd: req.cwd, orchestratorModel: host });
+	host = "host/c";
+	await waitForMicrotasks();
+	assert.match(team.planView()!.rows[0]!.reason, /model changed/i);
+	assert.equal(transport.commands.length, 0);
+	const { worker } = await team.delegateTask(req);
+	await settleTransport(transport);
+	await assert.rejects(team.delegateTask({ ...req, reuseWorkerId: worker.workerId, taskClass: undefined, orchestratorModel: host }), /model/);
+	await team.dispose();
+	const fallback = new MockWorkerTransport();
+	fallback.setState({ model: { provider: "other", id: "chat" } });
+	const wrong = new TeamManager({ config, workerManager: new WorkerManager(() => new MockWorkerHandle(fallback)) });
+	await assert.rejects(wrong.delegateTask(req), /model/i);
+	assert.ok(!fallback.commands.some(c => c.type === "prompt"));
+	await wrong.dispose();
 });
 
 test("TeamManager applies model precedence: tool param, role model, orchestrator model, then Pi default", async () => {

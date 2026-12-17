@@ -26,7 +26,7 @@ export function validateGraph(input: WorkflowPlan, validate: (step: WorkflowStep
 		if (!Array.isArray(needs) || needs.length >= input.steps.length || needs.includes(id) || new Set(needs).size !== needs.length) {
 			throw new Error(`${id}: invalid prerequisites.`);
 		}
-		fields(brief, ["title", "goal", "profileName", "reviewerProfile", "acceptanceCriteria", "requiredChecks", "contextHints", "expectedOutput", "skills", "pathScope"]);
+		fields(brief, ["title", "goal", "taskClass", "profileName", "reviewerProfile", "acceptanceCriteria", "requiredChecks", "contextHints", "expectedOutput", "skills", "pathScope"]);
 		if (brief.pathScope !== undefined) {
 			fields(brief.pathScope, ["roots", "allowWrite", "allowReadOutsideRoots"]);
 			const { roots, allowWrite, allowReadOutsideRoots } = brief.pathScope;

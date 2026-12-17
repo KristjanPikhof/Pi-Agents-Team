@@ -13,6 +13,7 @@ import {
 } from "../../src/control-plane/persistence.js";
 import { buildOrchestratorPromptBundle } from "../../src/prompts/contracts.js";
 import { TeamManager, isTerminalWorkerStatus, type AgentResult } from "../../src/control-plane/team-manager.js";
+import { aggregateWorkerUsage } from "../../src/usage.js";
 import { loadActiveTeamConfig } from "../../src/project-config/loader.js";
 import { registerCopyCommand } from "../../src/commands/copy.js";
 import { registerTeamCommand } from "../../src/commands/team.js";
@@ -53,6 +54,7 @@ const DelegateTaskSchema = Type.Object({
 	pathScopeRoots: Type.Optional(Type.Array(Type.String(), { description: "Allowed path roots for scoped workers, especially write-capable profiles, when scoped." })),
 	pathScopeAllowWrite: Type.Optional(Type.Boolean({ description: "Whether the delegated path scope may be written to, when a path scope is set." })),
 	skills: Type.Optional(Type.Array(Type.String(), { description: "List of installed Pi skill names to enable on the worker, when a specialized skill is needed. When set, Pi's skill discovery runs for this worker (normally disabled for worker-minimal launches) and the worker is told to load and apply the requested skills by name." })),
+	taskClass: Type.Optional(Type.String({ description: "Exact configured modelRouting rule name. Only use when explicitly requested; omit to inherit." })),
 	model: Type.Optional(Type.String({ description: DELEGATE_TASK_MODEL_DESCRIPTION })),
 	reuseWorkerId: Type.Optional(Type.String({ description: "Reuse an existing idle (or waiting_followup) worker's RPC session for this task instead of spawning a fresh process, or omit to launch a new worker. Use reuse when the next task is in scope of the previous role and roughly the same path scope — saves spawn cost and keeps warm role context. The worker's prior summary, finalAnswer, and lastTool are reset; a new taskId is allocated. Rejected if the target is running/starting/completed/aborted/error/exited; cancel + delegate fresh in that case. Check agent_status for `reusable: true` to find candidates." })),
 }, { additionalProperties: false });
@@ -83,12 +85,13 @@ const WorkerIdSchema = Type.Object({
 
 // Pi records toolResult.details independently of the compact team journal.
 // Keep identifiers for correlation, never the live brief (including dashboard drafts).
-function workerDetails({ currentTask, ...worker }: WorkerRuntimeState) {
-	return currentTask ? { ...worker, taskId: currentTask.taskId } : worker;
+function workerDetails({ currentTask, usage, ...worker }: WorkerRuntimeState, displayCost: boolean) {
+	const { costUsd, ...tokens } = usage;
+	return { ...worker, usage: displayCost ? usage : tokens, ...(currentTask && { taskId: currentTask.taskId }) };
 }
 
-function resultDetails<T extends AgentResult>({ worker, task, ...metadata }: T) {
-	return { ...metadata, worker: workerDetails(worker), ...(task && { task: { taskId: task.taskId } }) };
+function resultDetails<T extends AgentResult>({ worker, task, ...metadata }: T, displayCost: boolean) {
+	return { ...metadata, worker: workerDetails(worker, displayCost), ...(task && { task: { taskId: task.taskId } }) };
 }
 
 type AgentResultDetails =
@@ -914,6 +917,7 @@ export default function (pi: ExtensionAPI): void {
 		return () => { active = false; unsubscribe(); };
 	}
 
+	let warnedSession: string | object | undefined;
 	function attachTeamManagerListener(manager: TeamManager): void {
 		detachTeamManagerListener();
 		resetUiTracking();
@@ -926,8 +930,22 @@ export default function (pi: ExtensionAPI): void {
 				throw new Error("Worker prompt was not sent because its durable persistence checkpoint could not be appended.");
 			}
 		});
+		const budget = manager.displayCost && isTeamActive(activeProjectConfig) ? manager.config.workerBudgetUsd : undefined;
+		const session = budget && activeContext ? activeContext.sessionManager.getSessionId?.() ?? activeContext.sessionManager : undefined;
 		const detachStateListener = manager.onStateChange((state) => {
 			teamState = state;
+			const ctx = activeContext;
+			if (budget && session && warnedSession !== session && ctx?.hasUI && manager === teamManager && activeProjectConfig.displayCost) {
+				const total = aggregateWorkerUsage(Object.values(state.activeWorkers), state.prunedWorkerUsageTotals);
+				if (total.costUsd >= budget) {
+					// Seed the latch silently from restored totals before accepting new events.
+					warnedSession = session;
+					if (!reloading) {
+						try { ctx.ui.notify(`Worker budget reached ($${budget} USD). Advisory only; workers continue. See /team → Cost.`, "warning"); }
+						catch { /* Advisory UI failure must not interrupt worker settlement. */ }
+					}
+				}
+			}
 			// Persistence is best-effort at this callback boundary. Pi invokes state
 			// listeners inside successful RPC lifecycle transitions, so append I/O
 			// must never escape and relabel a settled worker as worker_error.
@@ -1015,6 +1033,7 @@ export default function (pi: ExtensionAPI): void {
 			if (sameSessionReload) detachTeamManagerListener();
 		}
 		teamManager = new TeamManager({ config, routingMode: deriveInitialRoutingMode(activeProjectConfig), displayCost: activeProjectConfig.displayCost,
+			liveModel: () => activeContext?.model ? `${activeContext.model.provider}/${activeContext.model.id}` : undefined,
 			approveCheck: async ({ cwd, required, workerId, taskId }) => {
 				const host = activeContext;
 				if (!host?.hasUI || host.mode !== "tui" || host.cwd !== cwd || !getProjectTrustDecisionForContext(host)) return;
@@ -1095,7 +1114,7 @@ export default function (pi: ExtensionAPI): void {
 				defaults();
 				signal?.throwIfAborted();
 				const { title, goal, profileName, contextHints, acceptanceCriteria, requiredChecks, skills, reviewerProfile } = params;
-				const brief = { title, goal, profileName, contextHints, acceptanceCriteria, requiredChecks, skills, reviewerProfile,
+				const brief = { title, goal, profileName, contextHints, acceptanceCriteria, requiredChecks, skills, reviewerProfile, taskClass: params.taskClass,
 					expectedOutput: params.expectedOutput ?? "",
 					pathScope: params.pathScopeRoots ? { roots: params.pathScopeRoots, allowWrite: params.pathScopeAllowWrite === true, allowReadOutsideRoots: false } : undefined };
 				let started = false;
@@ -1104,10 +1123,16 @@ export default function (pi: ExtensionAPI): void {
 				} });
 				return { content: [{ type: "text", text: started ? "Plan started. Inspect /team [l] and agent_status for current workers." : "Plan not launched." }], details: { started } };
 			}
+			const defaults = manager.config.modelRouting?.enabled ? launchDefaults(ctx) : undefined;
+			if (defaults) {
+				const text = `Worker model: ${quoted(manager.previewModels({ ...params, ...defaults }))}`;
+				if (ctx.hasUI) ctx.ui.notify(text, "info");
+				else _onUpdate?.({ content: [{ type: "text", text }], details: {} });
+			}
 			if (params.reviewerProfile !== undefined && (!ctx.hasUI || ctx.mode !== "tui"
 				|| !await ctx.ui.confirm("Independent review?", `Share scoped before/after text (including deletions) with a fresh read-only ${quoted(params.reviewerProfile)} after successful implementation, authorizing one scoped repair and fresh recheck if blocked?`)
 				|| manager !== teamManager)) throw new Error("Review requires interactive approval of the selected reviewer.");
-			const defaults = launchDefaults(ctx);
+			const current = launchDefaults(ctx);
 			const pathScope = params.pathScopeRoots?.length
 				? {
 					roots: params.pathScopeRoots,
@@ -1116,7 +1141,9 @@ export default function (pi: ExtensionAPI): void {
 				}
 				: undefined;
 			const result = await teamManager.delegateTask({
-				...defaults,
+				...current,
+				orchestratorModel: defaults ? defaults.orchestratorModel : current.orchestratorModel,
+				taskClass: params.taskClass,
 				reviewerProfile: params.reviewerProfile,
 				acceptanceCriteria: params.acceptanceCriteria ?? undefined,
 				requiredChecks: params.requiredChecks ?? undefined,
@@ -1141,7 +1168,7 @@ export default function (pi: ExtensionAPI): void {
 						text: formatDelegateTaskResult({ ...result, reuseWorkerId: params.reuseWorkerId ?? undefined }),
 					},
 				],
-				details: resultDetails(result),
+				details: resultDetails(result, teamManager.displayCost),
 			};
 		},
 	});
@@ -1159,7 +1186,7 @@ export default function (pi: ExtensionAPI): void {
 				? [teamManager.getWorkerStatus(resolvedId)].filter((worker): worker is WorkerRuntimeState => Boolean(worker))
 				: teamManager.listWorkers();
 			const decorated = workers.map((worker) => ({
-				...workerDetails(worker),
+				...workerDetails(worker, teamManager.displayCost),
 				reusable: worker.status === "idle" || worker.status === "waiting_followup",
 			}));
 			return {
@@ -1195,7 +1222,7 @@ export default function (pi: ExtensionAPI): void {
 			const compactResult = formatWorkerCompact(result.worker, teamManager.reviewReceipt(workerId));
 			return {
 				content: [{ type: "text", text: compactResult }],
-				details: resultDetails(result),
+				details: resultDetails(result, teamManager.displayCost),
 			};
 		},
 	});
@@ -1215,7 +1242,7 @@ export default function (pi: ExtensionAPI): void {
 			const result = await teamManager.messageWorker(workerId, params.message, delivery, params.relayId, undefined, params.writeScopeOverride);
 			return {
 				content: [{ type: "text", text: formatAgentMessageResult(result) }],
-				details: resultDetails(result),
+				details: resultDetails(result, teamManager.displayCost),
 			};
 		},
 	});
@@ -1233,7 +1260,7 @@ export default function (pi: ExtensionAPI): void {
 			const results = await teamManager.pingWorkers({ workerIds: resolvedIds, mode });
 			return {
 				content: [{ type: "text", text: formatWorkers(results.map((result) => result.worker)) }],
-				details: { mode, results: results.map(resultDetails) },
+				details: { mode, results: results.map(result => resultDetails(result, teamManager.displayCost)) },
 			};
 		},
 	});
@@ -1250,21 +1277,16 @@ export default function (pi: ExtensionAPI): void {
 			const targetIds = params.workerIds?.length
 				? params.workerIds.map((id) => teamManager.resolveWorkerId(id) ?? id)
 				: teamManager.listWorkers().map((worker) => worker.workerId);
-			if (targetIds.length === 0) {
-				const details: WaitForAgentsFormatInput = { reason: "no_workers", workers: [] };
-				return {
-					content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
-					details,
-				};
-			}
-			const details = await teamManager.waitForTerminal(targetIds, {
-				timeoutMs: params.timeoutMs ?? 300_000,
-				signal,
-				wakeOnRelay: params.wakeOnRelay !== false,
-			});
+			const details: WaitForAgentsFormatInput = targetIds.length === 0
+				? { reason: "no_workers", workers: [] }
+				: await teamManager.waitForTerminal(targetIds, {
+					timeoutMs: params.timeoutMs ?? 300_000,
+					signal,
+					wakeOnRelay: params.wakeOnRelay !== false,
+				});
 			return {
 				content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
-				details: { ...details, workers: details.workers.map(workerDetails) },
+				details: { ...details, workers: details.workers.map(worker => workerDetails(worker, teamManager.displayCost)) },
 			};
 		},
 	});
@@ -1282,7 +1304,7 @@ export default function (pi: ExtensionAPI): void {
 			const result = await teamManager.cancelWorker(workerId);
 			return {
 				content: [{ type: "text", text: `Cancelled ${formatWorkerLabel(result.worker)}.` }],
-				details: resultDetails(result),
+				details: resultDetails(result, teamManager.displayCost),
 			};
 		},
 	});

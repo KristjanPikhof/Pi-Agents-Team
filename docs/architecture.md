@@ -24,6 +24,8 @@ Three opinionated choices:
 2. **Background workers only.** Workers talk to the orchestrator, not to the user.
 3. **Compact state over transcripts.** Live runtime state holds summaries, relay questions, status, usage, and a `<final_answer>` block per worker. Persistence keeps only a smaller allowlist of terminal identity, summary, and usage fields. The orchestrator does not mirror full worker conversations back into the main context.
 
+With `modelRouting` enabled, `selectModel` supplies the preview and launch policy. The manager compares inherited selections with the live host at dispatch and before prompting, including delayed plan and review work. Initial RPC state and bounded preflight reads for reuse and idle/waiting wakes must match the selected provider and ID. Preflight does not publish status. The runtime checks worker identity, task and prompt generation again after awaiting verification, so competing wakes cannot both consume the same idle observation. A failed preflight precedes delivery; it is not an uncertain prompt acknowledgement. This allows worker-only extensions without treating the host catalogue as an allowlist. Routing decisions stay out of compact state.
+
 Tool and dashboard launches share session guards, trust, model and thinking defaults. `TeamManager` validates a bounded `TaskBrief` before launch or reuse. Criteria and required checks remain in live task data, not compact team records. Pi persists `toolResult.details` separately: all seven tools project `worker.currentTask` to `worker.taskId` and any result `task` to its ID only, without modifying live workers.
 
 ## Write scope comparisons
@@ -426,7 +428,11 @@ Key invariants:
 
 ## Notifications
 
-Three kinds of toasts fire from extension listeners:
+Task attribution tracks only the first task ID per live worker and a shared in-memory group for plan or review members. Reuse and wake invalidate exclusive attribution. Pruning marks a group partial and drops the owner; restore clears all owners. The budget listener reads the same active-plus-retained aggregate as the widget, never sums successive snapshots, and never includes native host charges.
+
+Extension listeners issue these notifications:
+
+- **Worker budget.** An optional positive USD threshold latches once per session on a state change, including late usage. Replay seeds the latch silently. Hidden costs disable the listener's warning path.
 
 - **Terminal transitions.** When one or more workers flip to a terminal status, the listener batches them through a 400 ms debounce and emits one toast (`✓ N workers finished: w1, w2…`). The batch is filtered against current status at flush time to avoid spurious "finished" messages from transient state.
 - **New relay questions.** The listener emits a warning toast with a truncated preview for each newly observed relay reference with a non-empty question. Placeholder and whitespace-only questions are suppressed.

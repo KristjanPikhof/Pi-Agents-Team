@@ -1076,7 +1076,7 @@ function colorForWorker(worker: WorkerRuntimeState): (text: string) => string {
 	return getWorkerAttentionColor(getWorkerAttentionPriority(worker), currentPalette);
 }
 
-interface OverlayTeamManager extends Partial<Pick<TeamManager, "planView" | "startPlan" | "previewPlan" | "planAction">> {
+interface OverlayTeamManager extends Partial<Pick<TeamManager, "previewModels" | "planView" | "startPlan" | "previewPlan" | "planAction">> {
 	snapshot(): PersistedTeamState;
 	pingWorkers(options?: { mode?: "passive" | "active" }): Promise<unknown>;
 	getWorkerTranscript(workerId: string): string | undefined;
@@ -1094,6 +1094,7 @@ interface OverlayTeamManager extends Partial<Pick<TeamManager, "planView" | "sta
 	config?: Pick<TeamManager["config"], "profiles">;
 	listWriteOwners?: TeamManager["listWriteOwners"];
 	reviewReceipt?: TeamManager["reviewReceipt"];
+	costAttribution?: TeamManager["costAttribution"];
 	onStateChange?: TeamManager["onStateChange"];
 	displayCost?: boolean;
 }
@@ -1314,6 +1315,7 @@ export function createTeamDashboardOverlayComponent(
 			teamManager.getWorkerTranscript(worker.workerId),
 			teamManager.getWorkerConsole(worker.workerId),
 			teamManager.getWorkerActivity?.(worker.workerId),
+			displayCost,
 		);
 		copyToClipboard(payload)
 			.then(() => setStatus(`Copy complete — ${worker.workerId} (${payload.length.toLocaleString()} chars)`))
@@ -1363,7 +1365,8 @@ export function createTeamDashboardOverlayComponent(
 			composer = undefined;
 			setStatus(`Created ${request.profileName} agent.`);
 			refreshSnapshot();
-		}, () => { composer = undefined; setStatus("(cancelled)"); });
+		}, () => { composer = undefined; setStatus("(cancelled)"); },
+			teamManager.previewModels ? request => teamManager.previewModels!({ ...request, ...options.launchDefaults?.() }) : undefined);
 	};
 
 	const submitModal = async () => {
@@ -1495,6 +1498,14 @@ export function createTeamDashboardOverlayComponent(
 
 	const renderCostBody = (width: number, rows: number): string[] => {
 		const layout = buildCostLayout(snapshot, width, state.selectedWorkerId);
+		const id = state.selectedWorkerId;
+		const amounts = id && teamManager.costAttribution?.(id, snapshot.activeWorkers);
+		if (amounts) {
+			const amount = (cost: number | string) => typeof cost === "number" ? `$${cost.toFixed(4)}` : cost;
+			let line = `${sanitizeTerminalText(id)} task: ${amount(amounts.task)}`;
+			if (amounts.workflow !== undefined) line += ` · workflow: ${amount(amounts.workflow)}${amounts.partial ? " (shared/unavailable excluded)" : ""}`;
+			layout.summary.push(muted(line));
+		}
 		let summary = wrapLines(layout.summary.join("\n"), width);
 		if (summary.length + layout.header.length + 3 > rows) summary = summary.slice(0, 1);
 		const header = rows > summary.length + 3 ? layout.header : [];

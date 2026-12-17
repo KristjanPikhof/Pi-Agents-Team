@@ -75,6 +75,10 @@ Tree navigation retries pending data on the origin branch before moving. Cancell
 
 Restore replays recognized records from the active branch only. Compact records are deduplicated by record ID; malformed and future-version entries are ignored. Legacy v1 snapshots remain readable, but only their compact allowlisted fields are recovered. Restored live or reusable workers are marked `exited` because no RPC process is attached; their compact summary and authoritative usage remain.
 
+## Preview a worker model
+
+Enable [task-class routing](profiles.md#task-class-model-routing) to see the model and reason before `delegate_task` launches. Request `taskClass: "inspect"` on the tool or in an individual plan brief. The task composer inherits the role or host. Plan previews include reviewer models; independent reviewers use their own role or the host, repairs repeat the writer's selection. Recheck a changed preview before confirming. A changed inherited model after approval blocks pending routed launches. Reopen the plan with the intended model rather than relying on fallback. No automatic provider retry or global setting change occurs.
+
 ## Run a dependency plan
 
 In `/team` press `l` (lowercase L), then `n` if an earlier plan is showing. Paste JSON locally; a bracketed paste replaces the whole draft (32,768 characters max). Replace the example roles with configured ones. When explicitly requested, `delegate_task` with `plan: true` and ordinary title, goal, profileName and expectedOutput opens this editor seeded with one step. Do not send the graph through chat or tool arguments: Pi records those independently.
@@ -229,6 +233,8 @@ Result:
 done
 ```
 
+With model routing enabled, direct and broadcast wakes first check the worker's current provider and model against its original launch selection. A mismatch or failed check sends no prompt and produces a failed broadcast receipt. Delegate fresh if a different model is intended. Messages steering or queuing an active run do not start a new prompt.
+
 An idle or waiting worker starts a new result on wake, even within the same task. Earlier answers remain in retained history, not in the current result. Queued continuations before settlement stay in the same run.
 
 If no `<final_answer>` block was extracted, the result says so:
@@ -249,6 +255,10 @@ Press `p` inside the `/team` overlay to prune every terminal worker (`idle`, `co
 To clear every worker row: `/team-stop all` to stop every live worker, then `p` in the overlay to remove the terminal rows. Team token/cost totals survive on purpose. Each pruned worker's usage is folded into a retained aggregate so the Cost tab and footer `Σ` keep matching what the team actually spent; the Cost tab also prints a `retained/pruned` note so the aggregate is not confused with the visible per-worker rows. No command zeroes the retained totals; restart the Pi session for a fresh ledger.
 
 ## See aggregate token usage and cost
+
+**Optional budget warning.** Set `"workerBudgetUsd": 2.5` at the top level of the winning `agents-team.json` and `/reload`. Omit it to switch off. The UI warns once when the unrounded worker total reaches or exceeds this positive, finite USD amount, including late updates and retained pruned costs. A restored total already over budget does not trigger a new warning. This is not a hard cap. No worker is cancelled, rerouted or pruned.
+
+The Cost tab shows the selected worker's task cost and, for plans or independent review, the workflow subtotal so far. These are parts of the existing total, not extra charges. A fresh worker starts at zero. Reused or awakened sessions are shared; missing, zero, restored or best-effort amounts are labelled unavailable rather than guessed. Workflow subtotals exclude these and previously pruned members. The session total still includes their reported usage. `display.cost: false` hides amounts from team UI, budget notifications, generated clipboard usage and tool details. It does not erase the accounting journal or redact free-form worker output.
 
 **Optional Pi reporting.** Set top-level `"nativeUsage": true` in the active `agents-team.json` and `/reload`. It defaults to off. `display.cost: false` also disables new reports. On Pi 1.8+ hosts with `appendUsage`, Pi’s footer and `/session` combine host usage with eligible worker records. Never add team `Σ` to that total: the same worker charges can appear in both. The startup notice explains partial coverage or warns when unsupported. Older hosts keep team accounting unchanged.
 

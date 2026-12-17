@@ -41,6 +41,7 @@ export function registerCopyCommand(pi: ExtensionAPI, dependencies: CommandRegis
 				dependencies.teamManager.getWorkerTranscript(workerId),
 				dependencies.teamManager.getWorkerConsole(workerId),
 				dependencies.teamManager.getWorkerActivity(workerId),
+				dependencies.teamManager.displayCost,
 			);
 			try {
 				await copyToClipboard(payload);

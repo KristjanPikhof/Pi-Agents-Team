@@ -213,6 +213,8 @@ export interface TeamProjectDisplayConfig {
 }
 
 export interface TeamProjectConfigFile {
+	workerBudgetUsd?: number;
+	modelRouting?: { enabled: boolean; rules: Record<string, string> };
 	schemaVersion: typeof TEAM_PROJECT_SCHEMA_VERSION;
 	scaffoldVersion?: number;
 	enabled?: boolean;
@@ -286,6 +288,7 @@ export interface LoadedTeamProjectConfig {
 }
 
 export interface TaskBrief {
+	taskClass?: string;
 	reviewerProfile?: string;
 	title: string;
 	goal: string;
@@ -438,6 +441,8 @@ export interface TeamUiState {
 }
 
 export interface TeamConfig {
+	workerBudgetUsd?: number;
+	modelRouting?: TeamProjectConfigFile["modelRouting"];
 	version: typeof TEAM_STATE_VERSION;
 	sessionMode: TeamSessionMode;
 	orchestration: {

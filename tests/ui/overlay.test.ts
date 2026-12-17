@@ -1927,6 +1927,15 @@ test("solo routing mode shows badge in tab bar", () => {
 	assert.ok(lines.some((line) => line.includes("solo")));
 });
 
+test("Cost labels selected task and partial workflow amounts without changing totals", () => {
+	const { component, manager } = makeComponent({ state: makeState(2), rows: 28, cols: 100, initialWorkerId: "w1" });
+	Object.assign(manager, { costAttribution: () => ({ task: 0.125, workflow: 0.25, partial: true }) });
+	component.handleInput("4");
+	assert.match(renderPlain(component, 100).join("\n"), /w1 task: \$0\.1250.*workflow: \$0\.2500.*shared\/unavailable excluded/);
+	Object.assign(manager, { costAttribution: () => ({ task: "shared" }) });
+	assert.match(renderPlain(component, 100).join("\n"), /w1 task: shared/);
+});
+
 test("cost tab shows aggregate Σ and per-worker rows with compact tokens", () => {
 	const state = makeState(2);
 	state.activeWorkers.w1!.usage = { ...state.activeWorkers.w1!.usage, turns: 3, inputTokens: 123_456, outputTokens: 50_000, costUsd: 0.25 };

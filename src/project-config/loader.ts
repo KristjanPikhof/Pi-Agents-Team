@@ -1010,11 +1010,14 @@ export function loadActiveTeamConfig(options: LoadActiveTeamConfigOptions = { cw
 
 	const projectRoot = projectPath ? computeLayerRoot("project", projectPath) : options.cwd;
 	const allowWorkerPathsOutsideProject = winningLayer.parsed.workerAccess?.allowPathsOutsideProject !== false;
+	const routing = winningLayer.parsed.modelRouting;
 
 	return {
 		status: "project",
 		config: {
 			...baseConfig,
+			modelRouting: routing?.enabled ? routing : undefined,
+			workerBudgetUsd: winningLayer.parsed.workerBudgetUsd,
 			safety: {
 				...baseConfig.safety,
 				allowWorkerPathsOutsideProject,

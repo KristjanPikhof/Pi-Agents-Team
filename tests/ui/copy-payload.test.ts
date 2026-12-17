@@ -47,6 +47,13 @@ function makeWorker(): WorkerRuntimeState {
 	};
 }
 
+test("hidden cost is omitted from clipboard usage without changing worker accounting", () => {
+	const worker = makeWorker();
+	const payload = buildCopyPayload(worker, undefined, [], [], false);
+	assert.doesNotMatch(payload, /cost_usd/);
+	assert.match(buildCopyPayload(worker, undefined, []), /cost_usd/);
+});
+
 test("copy payload keeps the recorded tool execution time", () => {
 	const payload = buildCopyPayload(makeWorker(), "", [], [{
 		id: "duration", ts: 1000, updatedAt: 10000,

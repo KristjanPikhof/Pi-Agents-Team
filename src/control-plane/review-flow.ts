@@ -248,6 +248,7 @@ export class ReviewFlow {
 	receipt() {
 		const ids = [...this.ids];
 		const workers = ids.map(id => this.team.getWorkerStatus(id));
+		const costs = workers.map(worker => this.team.taskCost(worker));
 		const evidence = this.implementation;
 		const checksPassed = evidence?.checks.every(check => check.status === "pass");
 		const stale = !this.pending && evidence && (checksPassed
@@ -273,8 +274,8 @@ export class ReviewFlow {
 			reason: this.result?.reason, blockers: [...(this.result?.blockers ?? [])], lastReviewed: structuredClone(this.lastReviewed),
 			files: [...(evidence?.reported.changedFiles ?? [])], reported: [...(evidence?.reported.verification ?? [])],
 			observed: evidence?.checks.map(c => `${c.required}: ${c.status}`) ?? this.repairRequest.requiredChecks?.map(c => `${c}: not-run`) ?? [],
-			cost: this.team.displayCost ? workers.reduce((sum, worker) => sum + (worker?.usage.costUsd ?? 0), 0) : undefined,
-			partial: workers.some(worker => !worker?.usage.turns || worker.usage.bestEffort),
+			cost: this.team.displayCost ? costs.reduce<number>((sum, cost) => sum + (typeof cost === "number" ? cost : 0), 0) : undefined,
+			partial: costs.some(cost => typeof cost !== "number"),
 		};
 	}
 }
