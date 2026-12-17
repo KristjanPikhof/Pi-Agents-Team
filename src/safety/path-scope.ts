@@ -1,4 +1,5 @@
 import { lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { TeamPathScope } from "../types.js";
 
@@ -24,9 +25,17 @@ export function writeRootKind(path: string) {
 	return !stat ? "New path" : stat.isDirectory() ? "Folder" : stat.isFile() ? "File" : "Other";
 }
 
+export function resolveScopeRoot(cwd: string, root: string): string {
+	if (!root.startsWith("~")) return resolve(cwd, root);
+	if (root !== "~" && !root.startsWith("~/")) throw new Error(`Unsupported path scope shorthand: ${root}`);
+	const home = homedir();
+	if (!isAbsolute(home)) throw new Error("Cannot resolve an absolute home directory for path scope.");
+	return resolve(join(home, root.slice(1)));
+}
+
 export function writeRoots(scope: TeamPathScope | undefined, cwd: string): string[] {
 	if (!scope?.allowWrite) return [];
-	const roots = scope.roots.map(root => resolve(cwd, root));
+	const roots = scope.roots.map(root => resolveScopeRoot(cwd, root));
 	return [...new Set([...roots, ...roots.map(physicalPath)])];
 }
 
@@ -69,7 +78,7 @@ export function writeRootsOverlap(left: string[], right: string[]): boolean {
 
 export function normalizePathScope(pathScope: TeamPathScope | undefined, cwd: string): TeamPathScope | undefined {
 	if (!pathScope) return undefined;
-	const roots = Array.from(new Set(pathScope.roots.map((root) => resolve(cwd, root))));
+	const roots = Array.from(new Set(pathScope.roots.map((root) => resolveScopeRoot(cwd, root))));
 	return {
 		roots,
 		allowReadOutsideRoots: pathScope.allowReadOutsideRoots,
@@ -101,7 +110,7 @@ function isAbsolutePathWithinRootWithRealpath(targetPath: string, root: string):
 
 export function isPathWithinScope(targetPath: string, pathScope: TeamPathScope, cwd: string): boolean {
 	const absoluteTargetPath = resolve(cwd, targetPath);
-	return pathScope.roots.some((root) => isAbsolutePathWithinRootWithRealpath(absoluteTargetPath, root));
+	return pathScope.roots.some((root) => isAbsolutePathWithinRootWithRealpath(absoluteTargetPath, resolveScopeRoot(cwd, root)));
 }
 
 export function isPathWithinProjectRoot(targetPath: string, projectRoot: string, cwd: string): boolean {
@@ -142,7 +151,7 @@ export function touchesWorktree(tree: string, cwd: string, scope?: TeamPathScope
 export function mapWorktreeScope(scope: TeamPathScope | undefined, source: string, cwd: string): TeamPathScope | undefined {
 	if (!scope) return;
 	const roots = scope.roots.map(root => {
-		const original = resolve(source, root);
+		const original = resolveScopeRoot(source, root);
 		const suffix = relative(source, original);
 		const mapped = resolve(cwd, suffix);
 		if (suffix.split(sep).some(part => part.toLowerCase() === ".git") || !isAbsolutePathWithinRoot(original, source)

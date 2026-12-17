@@ -471,6 +471,8 @@ The orchestrator may answer directly for trivial, already-known, or tiny bounded
 
 ### Write ownership
 
+Scope roots `~` and `~/…` mean the current home directory. Use `./~` for a literal directory named `~`. Named-user shorthand is unsupported. Role, project and overlap checks still apply to expanded roots. No reply changes a worker's authorized roots.
+
 A writer reserves its roots before launch, reuse or an idle wake. Equal or nested roots conflict, including aliases through symlinks and differently cased new filenames on case-insensitive volumes. `src` and `src2` are separate. Readers and running workers' steer or queued messages continue normally. Ownership lasts through intermediate `agent_end` events. Cancellation or an uncertain RPC failure keeps roots reserved until the writer stops; a pending shutdown cannot be overridden. A broadcast deadline alone does not stop the worker.
 
 A conflict names worker/task owners and roots. Narrow `pathScopeRoots` or wait for the owner to finish. Only if the overlap is explicitly approved, retry `delegate_task` or the targeted `agent_message` with `writeScopeOverride` set to the exact token from the error. A new owner or different physical roots require a new decision, including symlinks retargeted before prompting. Broadcasts and dashboard actions never override automatically. This cannot expand role or project permissions and does not sandbox processes or coordinate separate Pi sessions.
