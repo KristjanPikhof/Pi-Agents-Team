@@ -12,7 +12,8 @@ import { WorkerManager } from "../../src/runtime/worker-manager.js";
 import { MockWorkerHandle, MockWorkerTransport, waitForMicrotasks } from "../runtime/test-helpers.js";
 
 const ready = "implementation: ready\nchanged_files:\n- a\nverification: lint reported\nrisks: migration\nheadline: private detail";
-function fixture(t: TestContext, approveCheck?: NonNullable<ConstructorParameters<typeof TeamManager>[0]>["approveCheck"]) {
+function fixture(t: TestContext, approveCheck?: NonNullable<ConstructorParameters<typeof TeamManager>[0]>["approveCheck"],
+	cancellation?: { child: number; cleanup: () => void; release: Promise<void> }) {
 	const cwd = realpathSync(mkdtempSync(join(tmpdir(), "team-review-")));
 	t.after(() => rmSync(cwd, { force: true, recursive: true }));
 	const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd });
@@ -23,10 +24,20 @@ function fixture(t: TestContext, approveCheck?: NonNullable<ConstructorParameter
 	git("commit", "-qm", "initial");
 	const transports: MockWorkerTransport[] = [];
 	const runtime = new WorkerManager(() => {
-		const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+		const delayed = cancellation?.child === transports.length;
+		const transport = new MockWorkerTransport({ autoCompletePrompt: false, hangCommands: delayed ? ["abort"] : [] });
 		transports.push(transport);
-		return new MockWorkerHandle(transport);
-	});
+		const handle = new MockWorkerHandle(transport);
+		if (delayed && cancellation) {
+			const dispose = handle.dispose.bind(handle);
+			handle.dispose = async signal => {
+				cancellation.cleanup();
+				await cancellation.release;
+				return dispose(signal);
+			};
+		}
+		return handle;
+	}, undefined, cancellation ? { abortTimeoutMs: 20 } : {});
 	const config = structuredClone(DEFAULT_TEAM_CONFIG);
 	config.profiles.find(p => p.name === "reviewer")!.name = "auditor";
 	const team = new TeamManager({ workerManager: runtime, config, approveCheck });
@@ -45,6 +56,69 @@ function fixture(t: TestContext, approveCheck?: NonNullable<ConstructorParameter
 		JSON.stringify(["review-v1", revision, decision, ["a"], "checked a", decision === "approve" ? [] : ["missing case"]]);
 	return { team, request, runtime, file, transports, settle, prompt, verdict };
 }
+
+test("plan cancellation holds the reviewed slot through active writer or reviewer cleanup and reports abort failure", async t => {
+	for (const [child, direct] of [[0, false], [1, false], [2, false], [1, true]] as const) {
+		const cleanup = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { team, request, transports, settle, verdict } = fixture(t, undefined, { child, cleanup: cleanup.resolve, release: release.promise });
+		const { cwd, ...brief } = request;
+		const read = { title: "Independent", goal: "Inspect", profileName: "auditor", expectedOutput: "Summary" };
+		const plan = team.startPlan({ parallelism: 1, steps: [
+			{ id: "write", needs: [], brief: { ...brief, expectedOutput: "Edit" } },
+			{ id: "blocked", needs: ["write"], brief: read },
+			{ id: "other", needs: [], brief: read },
+		] }, { cwd });
+		await waitForMicrotasks();
+		if (child >= 1) await settle(0, ready);
+		if (child >= 2) await settle(1, verdict(1, "block"));
+		const active = `w${child + 1}`;
+		assert.equal(team.getWorkerStatus(active)?.status, "running");
+		let finished = false;
+		const action = direct ? team.cancelWorker(active) : team.planAction(plan.id, "write", "cancel");
+		const cancellation = action.then(() => undefined, error => error).finally(() => { finished = true; });
+		try {
+			await waitForMicrotasks();
+			assert.equal(transports.length, child + 1, "do not start independent work during abort");
+			await cleanup.promise;
+			assert.equal(finished, false);
+			assert.equal(team.planView()!.busy, 1);
+			assert.equal(transports.length, child + 1);
+			if (child !== 1) assert.equal(team.listWriteOwners()[0]?.workerId, active);
+		} finally { release.resolve(); }
+		assert.match(String(await cancellation), /Abort RPC failed: .*worker process was terminated/);
+		await waitForMicrotasks();
+		assert.equal(transports[child]!.commands.filter(c => c.type === "abort").length, 1);
+		assert.equal(transports.length, child + 2);
+		assert.equal(team.planView()!.rows[0]!.reason, "cancelled");
+		assert.equal(team.planView()!.rows[1]!.reason, "needs write");
+		assert.equal(team.planView()!.rows[2]!.owner, `w${child + 2}`);
+		assert.deepEqual(team.listWriteOwners(), []);
+	}
+});
+
+test("plans reserve one review slot through acceptance and revalidate at handoff", async t => {
+	for (const stale of [false, true]) {
+		const { team, request, transports, file, settle, verdict } = fixture(t);
+		const { cwd, ...brief } = request;
+		const read = { title: "Inspect", goal: "Inspect", profileName: "auditor", expectedOutput: "Summary" };
+		team.startPlan({ parallelism: 1, steps: [
+			{ id: "write", needs: [], brief: { ...brief, expectedOutput: "Edit" } },
+			{ id: "other", needs: [], brief: read },
+			{ id: "join", needs: ["write", "other"], brief: read },
+		] }, { cwd });
+		await waitForMicrotasks();
+		await settle(0, ready);
+		assert.equal(transports.length, 2);
+		assert.equal(team.getWorkerStatus("w2")?.currentTask?.reviewStep, "review");
+		await settle(1, verdict(1));
+		assert.equal(team.planView()!.rows[0]!.reason, "accepted");
+		if (stale) writeFileSync(file, "modified");
+		await settle(2, "headline: ok\ndeliverable: ready");
+		assert.equal(transports.length, stale ? 3 : 4);
+		if (stale) assert.match(team.planView()!.rows[0]!.reason, /stale/);
+	}
+});
 
 test("review waits for settlement, launches a fresh restricted configured role with scoped evidence only", async t => {
 	const { team, request, transports, file, runtime, prompt } = fixture(t);

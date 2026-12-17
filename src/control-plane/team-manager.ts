@@ -2,6 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { DEFAULT_TEAM_CONFIG } from "../config.js";
 import { RpcOutcomeUnknownError } from "../runtime/rpc-client.js";
+import { WorkflowRun, type PlanLaunch } from "./workflow-run.js";
+import type { WorkflowPlan, WorkflowStep } from "../types.js";
+import { validateGraph } from "./workflow-plan.js";
 import { ReviewFlow, type ReviewLaunch } from "./review-flow.js";
 import type { ApproveCheck } from "./local-check.js";
 import { TaskRegistry, type VerificationEvidence, type WriteOwner } from "./task-registry.js";
@@ -176,8 +179,13 @@ interface WriteReservation extends WriteOwner {
 	prompted: boolean;
 }
 
+export type PlanContext = Pick<DelegateTaskRequest, "cwd" | "projectTrusted" | "projectTrustRoot" | "orchestratorModel" | "orchestratorThinkingLevel">;
+
 export class TeamManager {
+	private plan?: WorkflowRun;
+	private disposed = false;
 	private readonly reviews = new Map<string, ReviewFlow>();
+	private readonly plannedReviews = new WeakSet<ReviewFlow>();
 	private readonly approveCheck?: ApproveCheck;
 	private readonly writers = new Map<string, WriteReservation>();
 	private readonly events = new EventEmitter();
@@ -219,13 +227,16 @@ export class TeamManager {
 				void this.stopWriter(owner).catch(() => { /* Keep ownership until a confirmed exit. */ });
 			} else if (owner?.stopping === "failed" && event.type === "worker_exit") {
 				this.writers.delete(workerId);
+				this.plan?.schedule();
 			} else if (owner && (UNREACHABLE_STATUSES.has(status) || (owner.prompted && status === "idle"))) {
 				// Stats refresh during reuse can still publish the previous idle task.
 				this.releaseWrite(owner);
 			}
 			// Usage snapshots repeat terminal status; only a new failure can stop a workflow.
-			const failure = UNREACHABLE_STATUSES.has(status) && worker.state.currentTask?.reviewStep
-				&& this.registry.getWorker(workerId)?.status !== status;
+			const previous = this.plan || (UNREACHABLE_STATUSES.has(status) && worker.state.currentTask?.reviewStep)
+				? this.registry.getWorker(workerId) : undefined;
+			const failure = UNREACHABLE_STATUSES.has(status) && worker.state.currentTask?.reviewStep && previous?.status !== status;
+			if (this.plan && (previous?.status !== status || previous?.currentTask?.taskId !== worker.state.currentTask?.taskId)) this.plan.schedule();
 			this.registry.upsertWorker(worker.state);
 			if (failure) {
 				const flow = this.reviewFor(workerId);
@@ -241,7 +252,10 @@ export class TeamManager {
 
 	setRoutingMode(mode: RoutingMode): void {
 		if (this._routingMode === mode) return;
-		if (mode === "solo") this.stopReviews();
+		if (mode === "solo") {
+			this.plan?.stop();
+			this.stopReviews();
+		}
 		this._routingMode = mode;
 		this.events.emit("state_change", this.snapshot());
 	}
@@ -291,6 +305,8 @@ export class TeamManager {
 	}
 
 	restore(state: PersistedTeamState): void {
+		this.plan?.stop();
+		this.plan = undefined;
 		this.stopReviews();
 		this.reviews.clear();
 		const restored = structuredClone(state);
@@ -373,7 +389,10 @@ export class TeamManager {
 	}
 
 	private releaseWrite(owner: WriteReservation | undefined): void {
-		if (owner && !owner.stopping && this.writers.get(owner.workerId) === owner) this.writers.delete(owner.workerId);
+		if (owner && !owner.stopping && this.writers.get(owner.workerId) === owner) {
+			this.writers.delete(owner.workerId);
+			this.plan?.schedule();
+		}
 	}
 
 	private async stopWriter(owner: WriteReservation): Promise<void> {
@@ -388,12 +407,13 @@ export class TeamManager {
 		this.releaseWrite(owner);
 	}
 
-	private async promptTask(workerId: string, task: DelegatedTaskInput, owner?: WriteReservation, signal?: AbortSignal, reviewProof?: string): Promise<void> {
+	private async promptTask(workerId: string, task: DelegatedTaskInput, owner?: WriteReservation, signal?: AbortSignal, reviewProof?: string, requireDeliverable = false): Promise<void> {
 		try {
-			await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task, reviewProof), signal);
+			await this.workerManager.promptWorker(workerId, buildWorkerTaskPrompt(task, reviewProof, requireDeliverable), signal, requireDeliverable);
 			signal?.throwIfAborted();
 		} catch (error) {
-			this.releaseWrite(owner);
+			// Aborting the ACK observer does not stop Pi. Settlement or confirmed cleanup releases a live writer.
+			if (!owner?.prompted || this.workerManager.getWorker(workerId)?.state.status !== "running") this.releaseWrite(owner);
 			throw error;
 		}
 	}
@@ -421,20 +441,116 @@ export class TeamManager {
 	}
 
 	reviewReceipt(id: string) {
-		if (this.registry.getWorker(id)?.currentTask?.reviewStep) return this.reviewFor(id)?.receipt();
+		if (!this.registry.getWorker(id)?.currentTask?.reviewStep) return;
+		const flow = this.reviewFor(id);
+		if (!flow) return;
+		const receipt = flow.receipt();
+		if (this.plannedReviews.has(flow) && receipt.state === "incomplete") {
+			receipt.next = "Inspect the blocked plan in /team [l]. Standalone review retry is unavailable.";
+		}
+		return receipt;
 	}
 
 	retryReview(id: string) {
 		const flow = this.reviews.get(id);
 		if (!flow) throw new Error("Select the original implementation worker to retry review.");
+		if (this.plannedReviews.has(flow)) throw new Error("Plan reviews cannot be retried outside their dependency and concurrency gates.");
 		void flow.retry().then(() => this.events.emit("state_change", this.snapshot()));
+	}
+
+	private planScope({ brief }: WorkflowStep, cwd: string) {
+		const profile = this.config.profiles.find(p => p.name === brief.profileName);
+		if (!profile) throw new Error("Unavailable profile.");
+		return resolvePathScope({ profile, cwd, pathScope: brief.pathScope }, this.config, profile.tools);
+	}
+
+	previewPlan(input: WorkflowPlan, cwd: string) {
+		const plan = this.validatePlan(input, cwd);
+		const rows = plan.steps.map(step => {
+			const scope = this.planScope(step, cwd);
+			const conflict = this.planConflict(step, cwd);
+			return { scope, roots: writeRoots(scope, cwd), reason: [step.needs.length ? `needs ${step.needs.join(", ")}` : "", conflict].filter(Boolean).join("; ") || "ready" };
+		});
+		return { plan, rows };
+	}
+
+	planConflict(step: WorkflowStep, cwd: string) {
+		const conflicts = this.registry.writeConflicts(writeRoots(this.planScope(step, cwd), cwd), this.currentWriters());
+		if (conflicts.length) return `write owner ${conflicts.map(c => `${c.workerId}/${c.taskId}`).join(", ")}`;
+	}
+
+	isPlanPromptCurrent(id: string) { return this.workerManager.isPlanPromptCurrent(id); }
+
+	planDeliverable(id: string, taskId: string) {
+		if (!this.isPlanPromptCurrent(id)) return;
+		const run = this.workerManager.getVerificationRun(id);
+		const answer = this.registry.getWorker(id)?.finalAnswer;
+		if (run?.taskId !== taskId || !answer || answer.match(/^\s*deliverable:.*$/gim)?.join().trim() !== "deliverable: ready") return;
+		const headlines = answer.match(/^headline:.*$/gim);
+		if (headlines?.length === 1 && !/^(?:none|n\/a|null|unknown|-|)$/i.test(headlines[0]!.slice(9).trim())) return run.runId;
+	}
+
+	startPlan(input: WorkflowPlan, context: PlanContext, signal?: AbortSignal) {
+		signal?.throwIfAborted();
+		if (this.disposed || this.routingMode !== "team" || (this.plan && !this.plan.finished)) throw new Error("Team unavailable or plan still active.");
+		const { cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel } = context;
+		const { plan, rows } = this.previewPlan(input, cwd);
+		this.plan?.stop();
+		this.plan = new WorkflowRun(this, plan, cwd, async (step, abort, hooks) => {
+			if (!orderedArrayEqual(rows[plan.steps.indexOf(step)]!.roots, writeRoots(this.planScope(step, cwd), cwd))) {
+				throw new Error("Write roots changed since confirmation.");
+			}
+			return this.launchTask({ ...step.brief, cwd, projectTrusted, projectTrustRoot, orchestratorModel, orchestratorThinkingLevel }, abort, undefined, hooks);
+		}, () => this.events.emit("state_change", this.snapshot()));
+		this.plan.start(signal);
+		return this.plan.view();
+	}
+
+	stopPlan() { this.plan?.stop(); }
+
+	planView() { return this.plan?.view(); }
+
+	async cancelPlanStep(owner: string, taskId: string, onStopped: () => void) {
+		const flow = this.reviews.get(owner);
+		if (flow && this.plannedReviews.has(flow) && !flow.signal.aborted) return flow.cancelActive(onStopped);
+		const worker = this.getWorkerStatus(owner);
+		if (worker?.currentTask?.taskId === taskId && this.isPlanPromptCurrent(owner)
+			&& (worker.status === "running" || worker.status === "waiting_followup")) {
+			await this.cancelWorker(owner, onStopped);
+		} else onStopped();
+	}
+
+	async planAction(planId: string, id: string, action: "cancel" | "retry") {
+		if (!this.plan || planId !== this.plan.id || this.routingMode !== "team") throw new Error("Plan changed or stopped.");
+		await this.plan.act(id, action);
+	}
+
+	validatePlan(input: WorkflowPlan, cwd: string) {
+		return validateGraph(input, ({ brief }) => {
+			const request = { ...brief, cwd };
+			validateBrief(request);
+			const profile = this.config.profiles.find(p => p.name === brief.profileName);
+			if (!profile) throw new Error(`Unknown team profile: ${brief.profileName}`);
+			const { pathScope } = applyLaunchPolicy({ profile, cwd, pathScope: brief.pathScope }, this.config);
+			writeRoots(pathScope, cwd);
+			if (brief.reviewerProfile !== undefined) {
+				const task = { ...request, taskId: "preview", requestedBy: "orchestrator" as const, pathScope,
+					contextHints: brief.contextHints ?? [], createdAt: Date.now() };
+				this.createReview(request, task).stopWithoutCascade();
+			}
+		});
+	}
+
+	private createReview(request: DelegateTaskRequest, task: DelegatedTaskInput) {
+		return new ReviewFlow(this, request, task,
+			(child, abort, step) => this.launchTask(child, abort, step), this.approveCheck);
 	}
 
 	async delegateTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {
 		return this.launchTask(request, signal);
 	}
 
-	private async launchTask(request: DelegateTaskRequest, signal?: AbortSignal, hooks?: ReviewLaunch): Promise<AgentResult> {
+	private async launchTask(request: DelegateTaskRequest, signal?: AbortSignal, hooks?: ReviewLaunch, plan?: PlanLaunch): Promise<AgentResult> {
 		validateBrief(request);
 		request = structuredClone(request);
 		const profile = this.config.profiles.find((item) => item.name === request.profileName);
@@ -470,16 +586,17 @@ export class TeamManager {
 		const task = this.createTask(request, launchPlan.pathScope, skills);
 		const { taskId } = task;
 
-		const flow = request.reviewerProfile === undefined ? undefined : new ReviewFlow(this, request, task,
-			(child, abort, step) => this.launchTask(child, abort, step), this.approveCheck);
+		const flow = request.reviewerProfile === undefined ? undefined : this.createReview(request, task);
 		if (hooks || flow) task.reviewStep = hooks?.step ?? "implementation";
 		const owner = this.reserveWrite(workerId, task, "launch", request.writeScopeOverride);
 		if (flow) {
+			if (plan) this.plannedReviews.add(flow);
 			flow.bind(workerId, signal);
 			signal = flow.signal;
 			this.reviews.set(workerId, flow);
 		}
 		hooks?.allocated(workerId);
+		plan?.allocated(workerId, taskId);
 		this.registry.registerTask(task, workerId);
 
 		let worker: ManagedWorkerRecord;
@@ -522,6 +639,7 @@ export class TeamManager {
 			this.events.emit("before_prompt", this.snapshot());
 			signal?.throwIfAborted();
 			hooks?.beforePrompt();
+			plan?.beforePrompt();
 			this.validateWrite(owner, task);
 		} catch (error) {
 			flow?.stopWithoutCascade();
@@ -538,14 +656,17 @@ export class TeamManager {
 			this.events.emit("state_change", this.snapshot());
 			throw error;
 		}
-		await this.promptTask(workerId, task, owner, task.reviewStep ? signal : undefined, hooks?.reviewProof);
+		await this.promptTask(workerId, task, owner, task.reviewStep || plan ? signal : undefined, hooks?.reviewProof, !!plan && !flow);
 		const liveWorker = this.workerManager.getWorker(workerId);
 		if (liveWorker) {
 			this.registry.upsertWorker(liveWorker.state);
 		}
 		this.events.emit("state_change", this.snapshot());
 		const result = { worker: liveWorker?.state ?? worker.state, task };
-		if (flow) void flow.run(structuredClone(result)).then(() => this.events.emit("state_change", this.snapshot()));
+		if (flow) void flow.run(structuredClone(result)).then(() => {
+			this.plan?.schedule();
+			this.events.emit("state_change", this.snapshot());
+		});
 		return result;
 	}
 
@@ -700,6 +821,7 @@ export class TeamManager {
 	}
 
 	async cancelAllWorkers(): Promise<AgentResult[]> {
+		this.plan?.stop();
 		for (const flow of this.reviews.values()) flow.stopWithoutCascade();
 		const targets = this.listWorkers().filter((worker) => !isTerminalWorkerStatus(worker.status));
 		const results: AgentResult[] = [];
@@ -965,21 +1087,21 @@ export class TeamManager {
 		return results;
 	}
 
-	async cancelWorker(workerId: string): Promise<AgentResult> {
-		this.stopReview(workerId);
+	async cancelWorker(workerId: string, onStopped?: () => void): Promise<AgentResult> {
+		const flow = this.reviewFor(workerId);
+		flow?.stop(workerId);
+		// A parent stop may already have handed this slot to its running child's cleanup.
+		onStopped ??= this.plan?.holdWorkerCancellation(workerId, flow?.ids);
 		const owner = this.writers.get(workerId);
-		if (owner) {
-			// abortWorker premarks aborted before clear_queue; late events during
-			// that interval must not advertise the roots as available.
-			owner.stopping = "pending";
-			try {
-				await this.workerManager.abortWorker(workerId);
-			} finally {
-				await this.stopWriter(owner);
-			}
-		} else {
+		// abortWorker premarks aborted before clear_queue; keep the reservation and slot until cleanup resolves.
+		if (owner) owner.stopping = "pending";
+		try {
 			await this.workerManager.abortWorker(workerId);
-			await this.workerManager.shutdownWorker(workerId);
+		} finally {
+			// A failed RPC can still have terminated Pi. shutdownWorker joins that same cleanup promise.
+			if (owner) await this.stopWriter(owner);
+			else await this.workerManager.shutdownWorker(workerId);
+			onStopped?.();
 		}
 		const worker = this.registry.markWorkerExited(workerId, "Worker cancelled by orchestrator.");
 		if (!worker) {
@@ -990,6 +1112,9 @@ export class TeamManager {
 	}
 
 	async dispose(): Promise<void> {
+		this.disposed = true;
+		this.plan?.stop();
+		this.plan = undefined;
 		for (const flow of this.reviews.values()) flow.stopWithoutCascade();
 		this.reviews.clear();
 		this.activeRefreshes.clear();
@@ -1016,6 +1141,7 @@ export class TeamManager {
 			if (result) removed.push(result);
 		}
 		if (removed.length > 0) {
+			this.plan?.schedule();
 			this.events.emit("state_change", this.snapshot());
 		}
 		return removed;

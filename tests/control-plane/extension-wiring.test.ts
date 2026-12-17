@@ -253,7 +253,7 @@ test("extension registers control-plane tools and operator commands", () => {
 	for (const tool of tools) assertStrictFunctionSchema(tool);
 
 	const optionalParameters: Record<string, string[]> = {
-		delegate_task: ["cwd", "reviewerProfile", "acceptanceCriteria", "requiredChecks", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
+		delegate_task: ["plan", "cwd", "reviewerProfile", "acceptanceCriteria", "requiredChecks", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
 		agent_status: ["workerId"],
 		agent_message: ["delivery", "relayId", "writeScopeOverride"],
 		ping_agents: ["workerIds", "mode"],
@@ -343,6 +343,41 @@ test("Pi toolResult history never copies live briefs from any team tool", async 
 		assert.doesNotMatch(JSON.stringify(session.getBranch()), /private-/, tool.name);
 	}
 	assert.equal(worker.currentTask.requiredChecks[0], "private-check");
+});
+
+test("delegate_task plan opens local confirmation, rejects RPC and returns no draft data", async t => {
+	const tools: RegisteredTool[] = [];
+	const handlers = new Map<string, (...args: any[]) => Promise<void>>();
+	extension({ registerTool(tool: RegisteredTool) { tools.push(tool); }, registerCommand() {},
+		on(name: string, handler: (...args: any[]) => Promise<void>) { handlers.set(name, handler); }, appendEntry() {}, sendMessage() {} } as any);
+	const delegate = tools.find(tool => tool.name === "delegate_task")!;
+	const args = { plan: true, title: "Inspect", goal: "Inspect", profileName: "reviewer", expectedOutput: "Summary" };
+	const start = t.mock.method(TeamManager.prototype, "startPlan", () => { });
+	const stop = t.mock.method(TeamManager.prototype, "stopPlan", () => { });
+	await assert.rejects(() => delegate.execute!("call", args, undefined, undefined, { hasUI: true, mode: "rpc" }), /interactive/);
+	for (const confirm of [false, true]) {
+		const ctx = { cwd: process.cwd(), hasUI: true, mode: "tui", ui: { custom: async (factory: (...args: any[]) => any) => {
+			let closed = false;
+			const component = factory({ terminal: { rows: 35, columns: 110 }, requestRender() {} }, undefined, {}, () => { closed = true; });
+			try {
+				await new Promise(resolve => setImmediate(resolve));
+				assert.match(component.render(110).join("\n"), /New plan/);
+				const plan = { parallelism: 2, steps: [{ id: "localOnly", needs: [], brief: { title: "Inspect", goal: "private-goal", profileName: "reviewer", expectedOutput: "Summary" } }] };
+				component.handleInput(`\x1b[200~${JSON.stringify(plan)}\x1b[201~`);
+				component.handleInput("\r");
+				assert.match(component.render(110).join("\n"), /localOnly/);
+				assert.equal(start.mock.callCount(), 0);
+				component.handleInput(confirm ? "y" : "\x1b");
+				assert.ok(closed);
+			} finally { component.dispose(); }
+		} } };
+		const result = await delegate.execute!("call", args, undefined, undefined, ctx);
+		assert.deepEqual(result.details, { started: confirm });
+		assert.doesNotMatch(JSON.stringify(result), /private-goal|localOnly/);
+	}
+	assert.equal(start.mock.callCount(), 1);
+	await handlers.get("agent_settled")!({ aborted: true }, { hasUI: false });
+	assert.equal(stop.mock.callCount(), 1);
 });
 
 test("tool review requires a TUI confirmation and result receipts stay out of details", async t => {

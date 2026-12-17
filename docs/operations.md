@@ -75,6 +75,25 @@ Tree navigation retries pending data on the origin branch before moving. Cancell
 
 Restore replays recognized records from the active branch only. Compact records are deduplicated by record ID; malformed and future-version entries are ignored. Legacy v1 snapshots remain readable, but only their compact allowlisted fields are recovered. Restored live or reusable workers are marked `exited` because no RPC process is attached; their compact summary and authoritative usage remain.
 
+## Run a dependency plan
+
+In `/team` press `l` (lowercase L), then `n` if an earlier plan is showing. Paste JSON locally; a bracketed paste replaces the whole draft (32,768 characters max). Replace the example roles with configured ones. When explicitly requested, `delegate_task` with `plan: true` and ordinary title, goal, profileName and expectedOutput opens this editor seeded with one step. Do not send the graph through chat or tool arguments: Pi records those independently.
+
+```json
+{"parallelism":2,"steps":[
+  {"id":"map","needs":[],"brief":{"title":"Map tests","goal":"Identify coverage gaps","profileName":"explorer","expectedOutput":"Gaps by module"}},
+  {"id":"audit","needs":["map"],"brief":{"title":"Audit tests","goal":"Inspect failure cases","profileName":"reviewer","expectedOutput":"Prioritized findings"}}
+]}
+```
+
+Enter previews roles, scopes, prerequisites and owners. Scroll with arrows, `e` edits, Esc discards, `y` authorizes the plan. Changed ownership requires another look. IDs start with an ASCII letter, then letters, digits, `_` or `-` (32 characters total). Give each of 1–16 steps a unique ID and an explicit `needs` array. Use parallelism 1–4. Declaration order breaks ties; active write owners defer overlaps. No override, reuse or per-step cwd. Steps get their own brief, not earlier workers’ permissions or output. Refer to shared artifacts in the goals when needed.
+
+For writers add `"pathScope":{"roots":["src"],"allowWrite":true,"allowReadOutsideRoots":false}`. Ordinary `deliverable: ready` plus a substantive headline is a worker claim, not proof. For independent acceptance add `reviewerProfile` and optionally `requiredChecks` to a scoped writer. Confirmation authorizes sharing scoped before/after text including deletions, one repair and a fresh recheck. Checks still require separate operator approval. A review chain holds one slot. Changes to reviewed content, reuse, pruning, open relays or failed settlement can block handoff. Inspect each result before relying on it.
+
+An ordinary step needs exactly one `<final_answer>…</final_answer>` block with no surrounding prose. Waking the worker with a new prompt invalidates the original step and its retry, even if its task ID stays the same. Stopping scheduling while a prompt is being acknowledged does not release a live writer. Cancelling a reviewed step targets its active worker, which may be the implementation, reviewer, repair or recheck. The slot stays occupied while that worker shuts down, even though the row already shows cancellation. If cancellation reports an RPC error but confirms process termination, the cancelled step stays blocked and independent work can use its slot.
+
+Reopen `l` to see slot usage, owners and reasons. Select with arrows, `x` cancels a step, `r` retries a missing/invalid ordinary deliverable once on a fresh worker. Confirm either with `y`; Esc backs out. Retry can repeat side effects: inspect the previous work first. Cancelled steps never restart. Accepted predecessors are not rerun. Cancel unreachable steps to finish a blocked plan before starting another. Plan reviews cannot use standalone `--retry`. Solo, orchestrator abort, cancel-all and session teardown stop scheduling; already dispatched work may still need `/team-stop`. No graph survives restore. Inspect workers normally with `agent_status`, `wait_for_agents` and `agent_result`; waits cover their targeted workers, not future steps.
+
 ## Inspect the team
 
 ```text

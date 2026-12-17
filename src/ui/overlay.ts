@@ -12,6 +12,8 @@ import type { AssistantChunk, WorkerActivityEvent, WorkerConsoleEvent } from "..
 import { extractFinalAnswer, parseFinalAnswerSummaryFields } from "../runtime/final-answer.js";
 import { type PersistedTeamState, type WorkerRuntimeState, type WorkerStatus } from "../types.js";
 import { aggregateWorkerUsage, hasWorkerUsage } from "../usage.js";
+import { PlanPanel } from "./plan-panel.js";
+import type { WorkflowPlan } from "../types.js";
 import { TaskComposer } from "./task-composer.js";
 import { copyToClipboard } from "../util/clipboard.js";
 import { buildCopyPayload } from "./copy-payload.js";
@@ -1026,6 +1028,7 @@ const ACTION_BAR_KEYS: Array<{ key: string; label: string }> = [
 	{ key: "s", label: "teer" },
 	{ key: "m", label: "sg" },
 	{ key: "n", label: "ew" },
+	{ key: "l", label: "plan" },
 	{ key: "c", label: "lose" },
 	{ key: "x", label: "cancel" },
 	{ key: "p", label: "rune" },
@@ -1073,7 +1076,7 @@ function colorForWorker(worker: WorkerRuntimeState): (text: string) => string {
 	return getWorkerAttentionColor(getWorkerAttentionPriority(worker), currentPalette);
 }
 
-interface OverlayTeamManager {
+interface OverlayTeamManager extends Partial<Pick<TeamManager, "planView" | "startPlan" | "previewPlan" | "planAction">> {
 	snapshot(): PersistedTeamState;
 	pingWorkers(options?: { mode?: "passive" | "active" }): Promise<unknown>;
 	getWorkerTranscript(workerId: string): string | undefined;
@@ -1098,6 +1101,7 @@ interface OverlayTeamManager {
 export const TEAM_DASHBOARD_INITIAL_REFRESH_TIMEOUT_MS = 5_000;
 
 export interface OpenTeamDashboardOptions {
+	planDraft?: { seed: WorkflowPlan; signal?: AbortSignal; started(): void };
 	launchDefaults?: () => Pick<DelegateTaskRequest, "projectTrusted" | "projectTrustRoot" | "orchestratorModel" | "orchestratorThinkingLevel">;
 	initialWorkerId?: string;
 	cwd?: string;
@@ -1143,6 +1147,7 @@ export function createTeamDashboardOverlayComponent(
 		costScroll: 0,
 	};
 	let composer: TaskComposer | undefined;
+	let panel: PlanPanel | undefined;
 	let statusMessage: string | undefined;
 	let statusExpires = 0;
 	let lastRenderMetrics: RenderMetrics = { listPageSize: 8, bodyPageSize: 10 };
@@ -1197,12 +1202,14 @@ export function createTeamDashboardOverlayComponent(
 	});
 	let receipt: ReturnType<TeamManager["reviewReceipt"]>;
 	const offReview = teamManager.onStateChange?.(() => {
-		if (receipt?.state === "pending" && state.tab === "inspect") requestRender();
+		if (panel || (receipt?.state === "pending" && state.tab === "inspect")) requestRender();
 	});
 	let disposed = false;
 	const dispose = () => {
 		if (disposed) return;
 		disposed = true;
+		panel = undefined;
+		options.planDraft?.signal?.removeEventListener("abort", finish);
 		composer = undefined;
 		updateConsoleAnimation(false);
 		offChunk?.();
@@ -1213,6 +1220,36 @@ export function createTeamDashboardOverlayComponent(
 		dispose();
 		done();
 	};
+
+	const openPlan = () => {
+		if (!teamManager.planView || !teamManager.previewPlan || !teamManager.startPlan || !teamManager.planAction) return;
+		const draft = options.planDraft;
+		const context = () => {
+			if (disposed || teamManager.routingMode === "solo") throw new Error("Team routing unavailable.");
+			return { cwd: options.cwd ?? process.cwd(), ...options.launchDefaults?.() };
+		};
+		try {
+			if (draft || !teamManager.planView()) context();
+			panel = new PlanPanel(teamManager as TeamManager, context, started => {
+				panel = undefined;
+				if (draft) {
+					if (started) draft.started();
+					finish();
+				} else if (started) setStatus("Plan started · [l] plan");
+			}, draft?.seed, draft?.signal);
+			updateConsoleAnimation(false);
+		} catch (error) {
+			if (draft) { finish(); return; }
+			setStatus(String(error));
+		}
+	};
+	if (options.planDraft) {
+		if (options.planDraft.signal?.aborted) finish();
+		else {
+			options.planDraft.signal?.addEventListener("abort", finish, { once: true });
+			openPlan();
+		}
+	}
 
 	const ensureSelectedWorker = () => {
 		const ids = getAttentionOrderedWorkerIds(snapshot);
@@ -1528,6 +1565,7 @@ export function createTeamDashboardOverlayComponent(
 			const cap = Math.min(width, Math.max(1, tui.terminal.columns));
 			const innerWidth = Math.max(1, cap - 4); // outer frame: │ + space + content + space + │
 			const totalRows = computeOverlayRows(tui.terminal.rows);
+			if (panel) return panel.render(cap, totalRows, currentPalette);
 			if (composer) return composer.render(cap, totalRows, teamManager.listWriteOwners?.() ?? [], currentPalette);
 			const routingMode = teamManager.routingMode ?? "team";
 			const status = activeStatus();
@@ -1583,7 +1621,7 @@ export function createTeamDashboardOverlayComponent(
 			if (state.tab === "console") rLabel = state.consoleMode === "activity" ? "raw" : "activity";
 			if (state.helpExpanded) footerLines.push(...wrapLines(buildActionBar({ r: rLabel }) + "  [?]less", innerWidth));
 			else footerLines.push(firstFitting(innerWidth, [
-				`[s]teer  [n]ew  [r]${rLabel}  [y]copy  [?]help  [q]uit`,
+				`[s]teer  [n]ew  [l]plan  [r]${rLabel}  [y]copy  [?]help  [q]uit`,
 				`[s]teer  [r]${rLabel}  [?]help  [q]uit`,
 				`[r]${rLabel}  [?]help  [q]uit`,
 			]));
@@ -1613,6 +1651,10 @@ export function createTeamDashboardOverlayComponent(
 		},
 		handleInput(data: string) {
 			if (disposed) return;
+			if (panel) {
+				void panel.handleInput(data).then(() => { if (!disposed) requestRender(); });
+				return;
+			}
 			if (composer) {
 				const pending = composer.handleInput(data);
 				if (pending === "dismiss") return finish();
@@ -1625,6 +1667,7 @@ export function createTeamDashboardOverlayComponent(
 				return;
 			}
 
+			if (data === "l") { openPlan(); requestRender(); return; }
 			if (data === "?") {
 				state.helpExpanded = !state.helpExpanded;
 				requestRender();

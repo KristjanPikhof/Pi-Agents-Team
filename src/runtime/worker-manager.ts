@@ -206,6 +206,7 @@ interface WorkerRuntimeRecord extends ManagedWorkerRecord {
 	// Only textBuffer is eligible for current summaries and answer discovery.
 	priorPromptText: string;
 	promptGeneration: number;
+	planPromptGeneration?: number;
 	verification?: { id: string; answer: string };
 	usageRevision: number;
 	usageDirty?: boolean;
@@ -806,7 +807,12 @@ export class WorkerManager {
 		record.lateWake = undefined;
 	}
 
-	async promptWorker(workerId: string, message: string, signal?: AbortSignal): Promise<void> {
+	isPlanPromptCurrent(workerId: string): boolean {
+		const record = this.workers.get(workerId);
+		return !!record && !record.closing && record.planPromptGeneration === record.promptGeneration;
+	}
+
+	async promptWorker(workerId: string, message: string, signal?: AbortSignal, planPrompt = false): Promise<void> {
 		if (signal?.aborted) throw signal.reason;
 		const record = this.requireMessageableWorker(workerId);
 		const wasAwaitingSettlement = record.awaitingSettlement;
@@ -819,6 +825,8 @@ export class WorkerManager {
 			record.finalSummaryKeys.clear();
 			record.verification = undefined;
 			record.promptGeneration++;
+			// Bind before emitting running: settlement listeners can wake this task again before the scheduler runs.
+			if (planPrompt) record.planPromptGeneration = record.promptGeneration;
 			record.usageRevision++;
 			record.relayReferences.clear();
 			record.finalAnswerStreamOpen = false;
@@ -1422,7 +1430,8 @@ export class WorkerManager {
 				const assistantText = extractAssistantText(event.message);
 				if (assistantText) {
 					const finalAnswer = extractFinalAnswer(assistantText);
-					const canonicalResult = !record.state.currentTask?.reviewStep || (assistantText.trim().startsWith("<final_answer>")
+					const requireCanonical = record.state.currentTask?.reviewStep || record.planPromptGeneration === record.promptGeneration;
+					const canonicalResult = !requireCanonical || (assistantText.trim().startsWith("<final_answer>")
 						&& assistantText.trim().endsWith("</final_answer>") && assistantText.match(/<\/?final[_\s-]?answer>/gi)?.length === 2);
 					if (record.awaitingSettlement && canonicalResult && finalAnswer && finalAnswer.length <= 65536 && !record.assistantFailure && reason !== "toolUse") {
 						record.verification = { id: randomUUID(), answer: finalAnswer };
