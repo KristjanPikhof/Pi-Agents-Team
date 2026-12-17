@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { Usage } from "@earendil-works/pi-ai";
 import type { RpcEvent, RpcSessionState } from "./rpc-client.js";
 import { sanitizeTerminalText } from "../ui/theme.js";
 import type { ThinkingLevel } from "../types.js";
@@ -176,6 +178,64 @@ function asStringArray(value: unknown): string[] {
 
 function asFiniteNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export interface WorkerCharge {
+	identity: string;
+	provider: string;
+	model: string;
+	usage: Usage;
+}
+
+function identifier(value: unknown): value is string {
+	return typeof value === "string" && value.length <= 512 && !/[\s\p{Cc}\p{Cf}]/u.test(value)
+		&& !/^(?:unknown|undefined|null|n\/a|default|pending|-)$/i.test(value) && value.length > 0;
+}
+
+function completeUsage(value: unknown): Usage | undefined {
+	const raw = asRecord(value);
+	const cost = asRecord(raw.cost);
+	const counters = ["input", "output", "cacheRead", "cacheWrite"] as const;
+	const optional = ["cacheWrite1h", "reasoning", "imageOutput"] as const;
+	const tokens: Record<string, number> = {};
+	const prices: Record<string, number> = {};
+	for (const key of [...counters, "totalTokens", ...optional]) {
+		const count = raw[key];
+		if (count === undefined && optional.some(name => name === key)) continue;
+		if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return;
+		tokens[key] = count;
+	}
+	for (const key of [...counters, "total"]) {
+		const amount = asFiniteNumber(cost[key]);
+		if (amount === undefined || amount < 0) return;
+		prices[key] = amount;
+	}
+	if (cost.totalFromProvider !== undefined && typeof cost.totalFromProvider !== "boolean") return;
+	// Never forward arbitrary provider fields or derive total from its components.
+	return { ...tokens, cost: { ...prices, ...(cost.totalFromProvider !== undefined && { totalFromProvider: cost.totalFromProvider }) } } as Usage;
+}
+
+export function responseIdentity(provider: string, id: string): string {
+	return createHash("sha256").update(JSON.stringify(["response", provider, id])).digest("hex");
+}
+
+// Only these two authoritative event shapes carry an unambiguous model and ID.
+// A message's requested model may be a router, not the model that responded.
+export function extractWorkerCharge(event: RpcEvent, sessionId: string): WorkerCharge | undefined {
+	const assistant = event.type === "message_end";
+	if (!assistant && event.type !== "entry_appended") return;
+	const source = asRecord(assistant ? event.message : event.entry);
+	if (assistant ? source.role !== "assistant" || source.stopReason === "pending"
+		: source.type !== "usage" || !identifier(sessionId) || !identifier(source.kind)) return;
+	const { provider } = source;
+	const model = assistant ? source.responseModel : source.model;
+	const id = assistant ? source.responseId : source.id;
+	if (!identifier(provider) || !identifier(model) || !identifier(id)) return;
+	const usage = completeUsage(source.usage);
+	if (!usage) return;
+	const identity = assistant ? responseIdentity(provider, id)
+		: createHash("sha256").update(JSON.stringify(["entry", sessionId, id])).digest("hex");
+	return { identity, provider, model, usage };
 }
 
 export function normalizeRpcEvent(event: RpcEvent): NormalizedWorkerEvent[] {

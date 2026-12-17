@@ -1,6 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeRpcEvent } from "../../src/runtime/event-normalizer";
+import { extractWorkerCharge, normalizeRpcEvent } from "../../src/runtime/event-normalizer";
+
+test("charges require a concrete response identity and complete Pi counters and prices", () => {
+	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.000123456789, totalFromProvider: true };
+	const usage = { input: 1, output: 2, reasoning: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost };
+	const message = { role: "assistant", model: "alias", provider: "p", responseModel: "real", responseId: "private-id",
+		stopReason: "stop", content: "private", usage: { ...usage, extra: "private", cost: { ...cost, extra: "private" } } };
+	const extract = (patch: Record<string, unknown>) => extractWorkerCharge({ type: "message_end", message: { ...message, ...patch } }, "s");
+	const charge = extract({});
+	assert.ok(charge);
+	assert.match(charge.identity, /^[a-f0-9]{64}$/);
+	assert.deepEqual(charge, { identity: charge.identity, provider: "p", model: "real", usage });
+	for (const patch of [{ role: "toolResult" }, { stopReason: "pending" }, { provider: "unknown" }, { provider: "a\nb" },
+		{ responseModel: undefined }, { responseId: "" }, { usage: { ...usage, input: -1 } }, { usage: { ...usage, cacheRead: undefined } },
+		{ usage: { ...usage, cost: { total: 1 } } }, { usage: { ...usage, cost: { ...cost, total: Infinity } } }]) {
+		assert.equal(extract(patch), undefined);
+	}
+	const entry = { type: "usage", id: "e", provider: "p", model: "real", kind: "cache_warm", usage };
+	const appended = { type: "entry_appended", entry };
+	assert.notEqual(extractWorkerCharge(appended, "s")?.identity, extractWorkerCharge(appended, "s2")?.identity);
+	assert.equal(extractWorkerCharge(appended, ""), undefined);
+	assert.equal(extractWorkerCharge({ ...appended, entry: { ...entry, id: undefined } }, "s"), undefined);
+	assert.equal(extractWorkerCharge({ ...appended, entry: { ...entry, type: "message", message } }, "s"), undefined);
+});
 
 test("normalizeRpcEvent maps streaming and tool events", () => {
 	const textEvents = normalizeRpcEvent({

@@ -4,6 +4,8 @@ import {
 	createThinkingClampedEvent,
 	createWorkerExitEvent,
 	createWorkerStateEvent,
+	extractWorkerCharge,
+	type WorkerCharge,
 	normalizeRpcEvent,
 	type NormalizedWorkerEvent,
 } from "./event-normalizer.js";
@@ -452,6 +454,12 @@ export class WorkerManager {
 	private readonly workers = new Map<string, WorkerRuntimeRecord>();
 	private readonly pendingLaunches = new Map<string, PendingWorkerLaunch>();
 	private readonly emitter = new EventEmitter();
+	private readonly chargeIds = new Set<string>();
+
+	onWorkerCharge(listener: (charge: WorkerCharge) => void): () => void {
+		this.emitter.on("worker_charge", listener);
+		return () => this.emitter.off("worker_charge", listener);
+	}
 	private readonly probeVersion: ProbeWorkerPiVersion;
 	private readonly abortTimeoutMs: number;
 	private readonly statsTimeoutMs: number;
@@ -608,6 +616,7 @@ export class WorkerManager {
 		this.workers.set(options.workerId, record);
 
 		let launchCommitted = false;
+		let sessionId = "";
 		let lostBeforeCommit = false;
 		const watchdog = new AbortController();
 		const initialSignal = AbortSignal.any([launchSignal, watchdog.signal]);
@@ -619,6 +628,16 @@ export class WorkerManager {
 				// cancellation cannot unblock that case; repeated dialogs must not reset the clock.
 				if (!launchCommitted && !dialogTimer && event.type === "extension_dialog_cancelled") {
 					dialogTimer = setTimeout(() => watchdog.abort(), STARTUP_DIALOG_TIMEOUT_MS);
+				}
+				// Reserve before dispatch, including on uncertain writes. Never evict
+				// identities: saturation drops new reports rather than replaying old ones.
+				if (launchCommitted && !this.disposed && !record.exited && this.emitter.listenerCount("worker_charge")
+					&& this.chargeIds.size < 4096) {
+					const charge = extractWorkerCharge(event, sessionId);
+					if (charge && !this.chargeIds.has(charge.identity)) {
+						this.chargeIds.add(charge.identity);
+						this.emitter.emit("worker_charge", charge);
+					}
 				}
 				for (const normalizedEvent of normalizeRpcEvent(event)) {
 					this.applyNormalizedEvent(record, normalizedEvent);
@@ -661,6 +680,7 @@ export class WorkerManager {
 			]), initialSignal, () => launchAbortError(options.workerId));
 			throwIfLaunchAborted(options.workerId, initialSignal);
 			if (lostBeforeCommit) throw new Error("Worker transport lost before launch completed");
+			sessionId = state.sessionId;
 			launchCommitted = true;
 			const diagnostic = handle.stderrBuffer.trim();
 			if (diagnostic) {

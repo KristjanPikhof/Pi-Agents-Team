@@ -219,6 +219,7 @@ export interface TeamProjectConfigFile {
 	routingMode?: "team" | "solo";
 	workerAccess?: TeamProjectWorkerAccessConfig;
 	display?: TeamProjectDisplayConfig;
+	nativeUsage?: boolean;
 	roles?: PartialRawProjectRoleConfigMap;
 }
 
@@ -281,6 +282,7 @@ export interface LoadedTeamProjectConfig {
 	persistedRoutingMode?: "team" | "solo";
 	/** Whether to show cost in the UI. Defaults to true when absent. Read via `config.display?.cost ?? true`. */
 	displayCost: boolean;
+	nativeUsage?: boolean;
 }
 
 export interface DelegatedTaskInput {

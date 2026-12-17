@@ -8,6 +8,7 @@ import { buildWorkerTaskPrompt } from "../prompts/contracts.js";
 import { WorkerManager, type AssistantChunk, type ManagedWorkerRecord, type WorkerActivityEvent, type WorkerConsoleEvent } from "../runtime/worker-manager.js";
 import { applyLaunchPolicy } from "../safety/launch-policy.js";
 import { isPathWithinProjectRoot } from "../safety/path-scope.js";
+import type { WorkerCharge } from "../runtime/event-normalizer.js";
 import { aggregateWorkerUsage } from "../usage.js";
 import type {
 	DelegatedTaskInput,
@@ -395,6 +396,10 @@ export class TeamManager {
 
 	getAssistantTail(workerId: string, fromIndex?: number): AssistantChunk[] {
 		return this.workerManager.getAssistantTail(workerId, fromIndex);
+	}
+
+	onWorkerCharge(listener: (charge: WorkerCharge) => void): () => void {
+		return this.workerManager.onWorkerCharge(listener);
 	}
 
 	onAssistantChunk(listener: (workerId: string, chunk: AssistantChunk) => void): () => void {

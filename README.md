@@ -99,6 +99,8 @@ Roles can also declare `access.extensions` when a worker needs a custom provider
 
 The chat preview puts questions and failures before active workers, with up to eight worker rows. Finished workers appear only as a count, so they cannot hide running agents. Routine rows show the task and elapsed time once; questions and failures add a short detail. `/team` keeps the full registry. Both views use the Pi theme's accent for work in progress, warning for questions, error for recovery, and dim text for finished workers. When every worker has finished successfully, the preview shows `All agents finished` and a `/team-result <id>` shortcut. Agent usage totals remain below the preview when cost display is enabled.
 
+To include attributable worker charges in Pi’s own session totals, set `"nativeUsage": true` in `agents-team.json` and `/reload` (off by default, Pi 1.8+). Coverage is partial. An uncertain write pauses native reporting for that session across `/reload` and branch changes. Team `Σ` still counts only agents; **do not add it to Pi’s combined total**. See [cost reporting](docs/operations.md#see-aggregate-token-usage-and-cost).
+
 The seven team tools request Pi's preferred strict JSON-schema sampling, so supporting providers produce schema-valid arguments while other models keep the normal tool-calling fallback. Worker launches inherit Pi's current effective thinking level unless the tool or role overrides it.
 
 Startup warnings and extension notifications appear in Console, not in worker answers. Headless workers cancel extension dialogs rather than approving them. Launch errors omit private worker output. If Pi cannot read the cancellation during startup, the team stops the worker after one second.
