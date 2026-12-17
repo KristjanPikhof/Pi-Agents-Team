@@ -68,8 +68,9 @@ lanes. Idle cleanup via `/team-stop` and pruning are operator actions.
   before doing anything else. Never reuse a worker with pending decisions.
 - A timeout, cancelled wait or `no_workers` is not proof of completion. Check
   status once if needed. Use `agent_cancel` for unrecoverable work.
-- On `reason=all_terminal`, call `agent_result` once per worker. Terminal means
-  `idle`, `completed`, `aborted`, `error` or `exited`, not necessarily success.
+- On `reason=all_terminal`, read `agent_result` once per worker. Resolve open
+  decisions or report what still needs user input before claiming success.
+  `idle`, `completed`, `aborted`, `error` and `exited` are terminal for waits.
   `starting`, `running` and `waiting_followup` are not done.
 
 ## Integrate results
