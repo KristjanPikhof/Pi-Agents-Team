@@ -2,7 +2,7 @@ import { relative, resolve } from "node:path";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { validateBrief, WriteConflictError, type DelegateTaskRequest, type PlanContext } from "../control-plane/team-manager.js";
 import type { WriteOwner } from "../control-plane/task-registry.js";
-import { physicalPath, writeRootKind } from "../safety/path-scope.js";
+import { physicalPath, resolveScopeRoot, writeRootKind } from "../safety/path-scope.js";
 import type { TaskBrief, TeamProfileSpec } from "../types.js";
 import type { previewIsolatedTask } from "./isolated-task.js";
 import { TaskEditor } from "./task-editor.js";
@@ -33,10 +33,10 @@ const quote = (path: string) => JSON.stringify(path).replace(/[\s\x7f-\x9f\u200b
 function editPaths({ cwd, pathScope }: TaskBrief, isolation?: Isolation) {
 	if (!pathScope?.allowWrite) return [];
 	return pathScope.roots.map(root => {
-		const path = resolve(cwd, root);
+		const path = resolveScopeRoot(cwd, root);
 		const target = physicalPath(path);
 		const kind = writeRootKind(path);
-		const display = isolation || root.split(/[\\/]/).includes("..") ? relative(cwd, path) || "." : root;
+		const display = root.startsWith("~") ? path : isolation || root.split(/[\\/]/).includes("..") ? relative(cwd, path) || "." : root;
 		return `${kind}: ${quote(display)}${path !== target ? ` → ${quote(target)}` : ""}`;
 	});
 }
