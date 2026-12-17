@@ -1,39 +1,39 @@
 # Pi Agents Team changelog
 
-## Unreleased
+## 2026.12.17
 
 ### Starting a task
 
 Open `/team`, press `n` and describe the job. Press Enter to preview the suggested agent and the files it can edit.
 
 - **Quick** runs one agent. This is the default.
-- **Verified** adds an independent reviewer for edits. You approve each local check separately. The reviewer can request one round of fixes and a fresh review.
+- **Verified** adds an independent reviewer for edits. You approve each local check separately. If the reviewer finds a problem, the team can make one round of fixes and check again.
 - If two agents need to edit the same files, you can narrow the file list, wait or explicitly approve the overlap.
 
 ### Dashboard and plans
 
 - `/team` lists questions and errors first. Select a task to see what the agent did most recently.
 - Press `p` to remove idle and stopped agents. If you could lose pending questions, reviews or required checks, press `P` to confirm or Esc to cancel.
-- Press `l` (lowercase L) to plan tasks that depend on each other. You can reuse templates and set rules for which model handles each type of task.
-- Run a task or plan in a separate Git worktree to keep edits out of your checkout. Nothing merges automatically. Merge and verify the changes yourself before removing the worktree with `/team worktrees`.
+- Press `l` (lowercase L) to plan tasks that depend on each other or start from a template. You can also configure which model handles each type of task.
+- Git isolation keeps edits in a separate worktree. It works for single tasks and plans. You decide what to merge. Verify your changes before removing the worktree with `/team worktrees`.
 
 ### Costs
 
 - The team total updates when agents finish and before you remove them. Idle agents can still incur cache warming charges.
 - Budget alerts warn you but don't stop spending.
-- If you turn on cost reporting to Pi, its total includes some agent charges. Don't add the team total to it or you'll count those charges twice.
+- Optional reporting sends some agent costs to Pi. Adding the team total to Pi's total would count those charges twice.
 
 ### Fixes
 
-- Reusing an agent no longer mixes answers from different tasks. A changed question now wakes the waiting orchestrator.
+- Reused agents keep answers separate for each task. If an agent replaces a pending question, the orchestrator now sees the new one right away.
 - Broadcasts distinguish **Failed** from **Uncertain**. If delivery is uncertain, check the agent before resending.
-- The dashboard now handles cached rows correctly and distinguishes saved summaries from live results.
+- The dashboard can reuse rows that Pi has already drawn. It labels saved summaries separately from live results.
 
 ### Upgrading Pi
 
-Pi 1.10.0 is the development target. The host and all agents still support Pi 1.1.0 or later.
+We test against Pi 1.10.0. The minimum version for both the host and agents is still 1.1.0.
 
-- Check `pi --version` and any custom `rpc.command`. Restart Pi and open `/team`. Saved summaries return, but you'll need to restart any agents you still need.
-- Windows version checks and launches now use a patched `cross-spawn`. Update Pi itself to get the host dependency fixes too.
+- Check `pi --version` and any custom `rpc.command`. Restart Pi and open `/team`. Saved summaries return, but agents don't restart automatically.
+- On Windows, the extension now uses a patched `cross-spawn` to check versions and start agents. Update Pi itself to get the same fix for the host.
 
 Offline tests ran on POSIX. Native Windows remains unverified. [Live smoke tests](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#authorized-live-smoke-checks) are separate and can cost money.
