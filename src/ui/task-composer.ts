@@ -1,179 +1,195 @@
-import { Input, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { validateBrief, WriteConflictError, type DelegateTaskRequest } from "../control-plane/team-manager.js";
+import { relative, resolve } from "node:path";
+import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { validateBrief, WriteConflictError, type DelegateTaskRequest, type PlanContext } from "../control-plane/team-manager.js";
 import type { WriteOwner } from "../control-plane/task-registry.js";
-import type { TeamProfileSpec } from "../types.js";
+import { physicalPath, writeRootKind } from "../safety/path-scope.js";
+import type { TaskBrief, TeamProfileSpec } from "../types.js";
+import type { previewIsolatedTask } from "./isolated-task.js";
+import { TaskEditor } from "./task-editor.js";
 import { sanitizeTerminalText, type ThemedPalette } from "./theme.js";
 
-const labels = ["Goal", "Root", "Criterion", "Check", "Context", "Cwd"] as const;
-type Label = typeof labels[number];
-type Role = Pick<TeamProfileSpec, "name" | "writePolicy">;
-const clean = (text: string) => sanitizeTerminalText(text).replace(/[\n\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ");
+type Isolation = ReturnType<typeof previewIsolatedTask>;
+interface Actions {
+	context(): PlanContext;
+	models?(request: DelegateTaskRequest): string;
+	isolate(request: TaskBrief, context: PlanContext): Isolation;
+	launch(request: DelegateTaskRequest, context: PlanContext, isolation?: Isolation): Promise<void>;
+	cancel(): void;
+}
+interface Preview {
+	request: TaskBrief;
+	suggested: boolean;
+	models?: string;
+	isolation?: Isolation;
+	paths: string[];
+}
+
+const clean = (text: string) => sanitizeTerminalText(text).replace(/[\n\u2028-\u202e\u2066-\u2069]/g, " ");
+// JSON escapes preserve spaces even when a path wraps at a word boundary.
+const quote = (path: string) => JSON.stringify(path).replace(/[\s\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+	c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+// Pin what the operator saw, including symlink targets and file-to-directory changes.
+function editPaths({ cwd, pathScope }: TaskBrief, isolation?: Isolation) {
+	if (!pathScope?.allowWrite) return [];
+	return pathScope.roots.map(root => {
+		const path = resolve(cwd, root);
+		const target = physicalPath(path);
+		const kind = writeRootKind(path);
+		const display = isolation || root.split(/[\\/]/).includes("..") ? relative(cwd, path) || "." : root;
+		return `${kind}: ${quote(display)}${path !== target ? ` → ${quote(target)}` : ""}`;
+	});
+}
 
 export class TaskComposer {
-	private fields = labels.map(label => ({ label, input: new Input() }));
-	private focus = 0;
-	private roleIndex: number;
-	private reviewerProfile?: string;
-	private mode: "edit" | "preview" | "conflict" | "override" | "sending" = "edit";
+	private editor: TaskEditor;
+	private preview?: Preview;
+	private mode: "preview" | "conflict" | "override" | "sending" = "preview";
 	private offset = 0;
+	private seen = 0;
+	private width = 0;
+	private canConfirm = false;
 	private notice = "";
 	private conflict?: WriteConflictError;
 	private paste?: string;
-	private models?: string;
 
-	constructor(private roles: Role[], selected: string | undefined, cwd: string,
-		private launch: (request: DelegateTaskRequest) => Promise<void>, private cancel: () => void,
-		private preview?: (request: DelegateTaskRequest) => string) {
-		this.roleIndex = Math.max(0, roles.findIndex(role => role.name === selected));
-		if (clean(cwd) === cwd) this.fields.at(-1)!.input.setValue(cwd);
-		else this.notice = "Enter a plain working directory.";
+	constructor(roles: TeamProfileSpec[], cwd: string, private actions: Actions) {
+		this.editor = new TaskEditor(roles, cwd);
 	}
 
-	private get role() { return this.roles[this.roleIndex]!; }
-	private values(label: Label) {
-		return this.fields.filter(field => field.label === label).map(field => field.input.getValue()).filter(Boolean);
+	private resetView() {
+		this.offset = this.seen = 0;
+		this.canConfirm = false;
 	}
 
-	private request(): DelegateTaskRequest {
-		const goal = this.values("Goal")[0]?.trim();
-		const cwd = this.values("Cwd")[0];
-		const roots = this.values("Root");
-		const allowWrite = this.role.writePolicy === "scoped-write";
-		if (!goal) throw new Error("Enter a goal.");
-		if (!cwd?.trim()) throw new Error("Enter a working directory.");
-		if (allowWrite && !roots.length) throw new Error("Add an explicit writable root.");
-		return {
-			reviewerProfile: this.reviewerProfile,
-			goal, title: clean(truncateToWidth(goal, 60)), profileName: this.role.name, cwd,
-			acceptanceCriteria: this.values("Criterion"), requiredChecks: this.values("Check"), contextHints: this.values("Context"),
-			pathScope: roots.length ? { roots, allowWrite, allowReadOutsideRoots: false } : undefined,
-		};
+	private prepare() {
+		try {
+			const { request, suggested } = this.editor.brief();
+			validateBrief(request);
+			const context = this.actions.context();
+			const models = this.actions.models?.({ ...context, ...request });
+			const isolation = this.editor.isolated ? this.actions.isolate(request, context) : undefined;
+			this.preview = { request, suggested, models, isolation, paths: editPaths(request, isolation) };
+			this.mode = "preview";
+			this.notice = this.editor.notice = "";
+			this.resetView();
+		} catch (error) { this.editor.notice = error instanceof Error ? error.message : String(error); }
 	}
 
-	private async submit() {
+	private async submit(preview: Preview) {
 		const writeScopeOverride = this.mode === "override" ? this.conflict?.token : undefined;
 		this.mode = "sending";
+		this.resetView();
 		this.notice = "";
-		this.offset = 0;
 		try {
-			const request = this.request();
-			const models = this.preview?.(request);
-			if (models !== this.models) {
-				this.models = models;
-				throw new Error("Model changed. Review again.");
-			}
-			await this.launch({ ...request, writeScopeOverride });
+			const { request, isolation } = preview;
+			const context = this.actions.context();
+			const current = { ...context, ...request, writeScopeOverride };
+			if (this.actions.models?.(current) !== preview.models) throw new Error("Model changed. Preview again.");
+			if (JSON.stringify(editPaths(request, isolation)) !== JSON.stringify(preview.paths)) throw new Error("Edit paths changed. Preview again.");
+			await this.actions.launch(current, context, isolation);
 		} catch (error) {
 			this.conflict = error instanceof WriteConflictError ? error : undefined;
-			this.mode = this.conflict ? "conflict" : "preview";
-			this.notice = this.conflict ? `Overlap: ${this.conflict.owners}` : String(error);
+			if (this.conflict) {
+				this.mode = "conflict";
+				this.notice = `Overlap: ${this.conflict.owners}`;
+			} else {
+				this.preview = undefined;
+				this.editor.notice = error instanceof Error ? error.message : String(error);
+			}
 		}
 	}
 
 	handleInput(data: string): void | "dismiss" | Promise<void> {
-		const field = this.fields[this.focus]!;
 		// Consume a whole bracketed paste before interpreting any shortcuts.
 		if (this.paste !== undefined || data.startsWith("\x1b[200~")) {
 			const text = this.paste === undefined ? data.substring(6) : this.paste + data;
 			const end = text.indexOf("\x1b[201~");
 			if (end < 0) { this.paste = text.substring(0, 32769); return; }
 			this.paste = undefined;
-			if (this.mode !== "edit") return;
-			const value = text.substring(0, end);
-			if (clean(value) !== value || field.input.getValue().length + value.length > 32768) {
-				this.notice = "Paste one plain line (max 32768).";
-				return;
-			}
-			field.input.handleInput(`\x1b[200~${value}\x1b[201~`);
-			this.notice = "";
+			if (!this.preview) this.editor.paste(text.substring(0, end));
+			return;
+		}
+		if (!this.preview) {
+			if (matchesKey(data, "escape")) this.actions.cancel();
+			else if (matchesKey(data, "enter") || data === "\n") this.prepare();
+			else this.editor.handleInput(data);
 			return;
 		}
 		if (this.mode === "sending") {
 			if (data === "q" || matchesKey(data, "escape")) return "dismiss";
 			return;
 		}
-		if (this.mode !== "edit") {
-			if (matchesKey(data, "up")) this.offset = Math.max(0, this.offset - 1);
-			if (matchesKey(data, "down")) this.offset++;
-			if (matchesKey(data, "escape") || data === "e" || (this.mode === "conflict" && data === "n")) {
-				if (this.mode === "conflict") this.focus = 1;
-				this.mode = "edit";
-				this.conflict = undefined;
-				this.notice = "";
-			} else if (this.mode === "conflict") {
-				if (data === "o") this.mode = "override";
-				if (data === "d") {
-					this.mode = "preview";
-					this.notice = "Deferred. Retry manually when free.";
-					this.conflict = undefined;
-				}
-			} else if (data === "y") return this.submit();
-			return;
-		}
-		this.notice = "";
-		if (matchesKey(data, "escape")) return this.cancel();
-		if (matchesKey(data, "enter") || data === "\n") {
-			try {
-				validateBrief(this.request());
-				this.models = this.preview?.(this.request());
+		const paths = data === "p" || (this.mode === "conflict" && data === "n");
+		if (matchesKey(data, "up")) this.offset = Math.max(0, this.offset - 1);
+		else if (matchesKey(data, "down")) this.offset++;
+		else if (matchesKey(data, "escape") || data === "e" || paths) {
+			if (paths) this.editor.editPaths(this.preview.request.pathScope?.roots);
+			this.preview = this.conflict = undefined;
+		} else if (this.mode === "conflict") {
+			if (data === "o" && this.canConfirm) { this.mode = "override"; this.resetView(); }
+			if (data === "d") {
 				this.mode = "preview";
-				this.offset = 0;
-			} catch (error) { this.notice = String(error); }
-		} else if (matchesKey(data, "ctrl+r")) {
-			this.roleIndex = (this.roleIndex + 1) % this.roles.length;
-			this.reviewerProfile = undefined;
-		} else if (matchesKey(data, "ctrl+v")) {
-			const names = this.roles.filter(role => role.writePolicy === "read-only").map(role => role.name);
-			if (this.role.writePolicy !== "scoped-write" || !names.length) this.notice = "Select a writer with a read-only reviewer available.";
-			else this.reviewerProfile = names[names.indexOf(this.reviewerProfile ?? "") + 1];
-		}
-		else if (matchesKey(data, "tab") || matchesKey(data, "down")) this.focus = (this.focus + 1) % this.fields.length;
-		else if (matchesKey(data, "shift+tab") || matchesKey(data, "up")) this.focus = (this.focus + this.fields.length - 1) % this.fields.length;
-		else if (matchesKey(data, "ctrl+n")) {
-			if (field.label !== "Goal" && field.label !== "Cwd" && this.fields.filter(f => f.label === field.label).length < 128) {
-				this.fields.splice(++this.focus, 0, { label: field.label, input: new Input() });
+				this.notice = "Deferred. Retry manually when free.";
+				this.conflict = undefined;
+				this.resetView();
 			}
-		} else {
-			const before = field.input.getValue();
-			field.input.handleInput(data);
-			const value = field.input.getValue();
-			if (clean(value) !== value || value.length > 32768) {
-				field.input.setValue(before);
-				this.notice = "Use plain single-line text.";
-			}
-		}
+		} else if (data === (this.preview.isolation ? "I" : "y") && this.canConfirm) return this.submit(this.preview);
 	}
 
 	render(width: number, rows: number, owners: WriteOwner[], palette: ThemedPalette): string[] {
-		const edit = this.mode === "edit";
-		const policy = this.role.writePolicy === "scoped-write" ? "write" : "read-only";
-		const header = palette.accentBold(edit ? `New task (${clean(this.role.name)}): ${policy}` : `Fresh task · ${policy}`);
-		const hints = edit ? ["Tab field · ^R role · ^N add", "Enter preview · Esc cancel"]
-			: this.mode === "conflict" ? ["[n]arrow [d]efer [o]verride"]
-			: this.mode === "sending" ? ["Launching… Esc/q close dashboard"]
-			: [this.mode === "override" ? "[y] Override overlap + launch" : "[y] Launch fresh", "[e] Edit · ↑↓ scroll"];
-		const lines = this.fields.flatMap(({ label, input }, index) => {
-			if (edit && index === this.focus) {
-				input.focused = true;
-				return [palette.accent(`> ${label}`), ...input.render(width)];
-			}
-			const text = clean(input.getValue());
-			const value = `${label}: ${text && !edit && (label === "Root" || label === "Cwd") ? JSON.stringify(text) : text || "-"}`;
-			return edit ? [value] : wrapTextWithAnsi(value, width);
-		});
-		if (policy === "write") {
-			const review = `^V review: ${clean(this.reviewerProfile ?? "off")}`;
-			if (edit) hints.unshift(review);
-			else lines.unshift(...wrapTextWithAnsi(this.reviewerProfile ? `${review} · share scoped before/after text including deletions · allow one scoped repair + recheck` : review, width));
+		if (width < 24 || rows < 7) {
+			this.resetView();
+			return [truncateToWidth("Enlarge terminal · Esc back", width)].slice(0, rows);
 		}
-		if (!edit && this.models) lines.unshift(...wrapTextWithAnsi(clean(`Model: ${this.models}`), width));
-		if (!edit) lines.unshift(...wrapTextWithAnsi(`Role: ${clean(this.role.name)}`, width));
-		for (const owner of owners) lines.push(...wrapTextWithAnsi(clean(`Owner ${owner.workerId}/${owner.taskId}: ${JSON.stringify(owner.roots)}`), width));
-		if (!edit && this.notice) lines.unshift(...wrapTextWithAnsi(clean(this.notice).substring(0, 32768), width).map(line => palette.warning(line)));
-		if (edit && this.notice) hints.unshift(palette.warning(clean(this.notice)));
-		const count = Math.max(1, rows - hints.length - 1);
-		const start = Math.max(0, Math.min(lines.length - count, edit ? this.focus - Math.floor((count - 2) / 2) : this.offset));
-		if (!edit) this.offset = start;
-		return [header, ...lines.slice(start, start + count), ...hints].slice(0, rows).map(line => truncateToWidth(line, width));
+		if (!this.preview) return this.editor.render(width, rows, palette).slice(0, rows).map(line => truncateToWidth(line, width));
+		if (this.mode === "sending") return [palette.accent("Launching…"), truncateToWidth("Esc/q closes the dashboard only", width)];
+		const { request, models, paths, isolation, suggested } = this.preview;
+		const { goal, profileName, reviewerProfile, cwd } = request;
+		const lines: string[] = [];
+		const add = (text: string, style?: (s: string) => string) => {
+			for (const line of wrapTextWithAnsi(clean(text), width)) lines.push(style ? style(line) : line);
+		};
+		if (this.notice) add(this.notice, palette.warning);
+		add(`Agent: ${profileName}${paths.length ? "" : " · read-only"}`);
+		if (models) add(`Model: ${models}`, palette.muted);
+		if (reviewerProfile !== undefined) {
+			add(`Independent review: ${reviewerProfile}`);
+			add("Share before/after text including deletions. Allow one scoped repair and recheck.", palette.warning);
+		}
+		if (isolation) {
+			add(`Source: ${quote(isolation.source)}`);
+			add(`Base: ${isolation.base}`);
+			add(`New checkout: ${quote(isolation.cwd)}`);
+			add("Changes stay there. No automatic merge.", palette.warning);
+		} else add(`Directory: ${quote(resolve(cwd))}`);
+		if (paths.length) {
+			add(suggested ? "Suggested edits · confirm paths" : "Allowed edits", palette.accentBold);
+			for (const path of paths) add(path);
+			add("Paths are instructions, not a sandbox.", palette.muted);
+		} else {
+			add("Edits: none");
+			for (const path of request.pathScope?.roots ?? []) add(`Read: ${quote(path)}`);
+		}
+		const required = lines.length;
+		add(`Goal: ${goal}`);
+		for (const value of request.acceptanceCriteria ?? []) add(`Criterion: ${value}`);
+		for (const value of request.requiredChecks ?? []) add(`Check: ${value}`);
+		for (const value of request.contextHints ?? []) add(`Context: ${value}`);
+		if (!isolation) for (const owner of owners) add(`Owner ${owner.workerId}/${owner.taskId}: ${JSON.stringify(owner.roots)}`, palette.muted);
+
+		// Never arm confirmation for a clipped or unseen permission, even on a resize.
+		if (this.width !== width) { this.resetView(); this.width = width; }
+		const room = rows - 3;
+		this.offset = Math.min(this.offset, this.seen, Math.max(0, lines.length - room));
+		this.seen = Math.max(this.seen, this.offset + room);
+		this.canConfirm = this.seen >= required;
+		const action = !this.canConfirm ? "↓ Review before launch"
+			: this.mode === "conflict" ? "[n]arrow [d]efer [o]verride"
+			: this.mode === "override" ? "[y] Override overlap + launch"
+			: isolation ? "[I] Create checkout + launch" : paths.length ? "[y] Approve edits + launch" : "[y] Launch";
+		const header = `${reviewerProfile !== undefined ? "Verified" : "Quick"} · ${isolation ? "Git isolation" : "Preview"}`;
+		return [palette.accentBold(header), ...lines.slice(this.offset, this.offset + room), palette.accentBold(action),
+			palette.muted(width < 36 ? "e edit · p paths · ↑↓" : "[e] Edit · [p] Paths · ↑↓ scroll")].map(line => truncateToWidth(line, width));
 	}
 }

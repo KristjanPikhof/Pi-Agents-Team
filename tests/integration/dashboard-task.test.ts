@@ -26,13 +26,12 @@ test("offline dashboard: compose, settle and inspect a scoped task at 56 and 112
 	};
 	const key = (input: string) => overlay.handleInput(input);
 	key("n");
-	for (let i = 0; i < team.config.profiles.length; i++) {
-		if (screen().includes("(fixer)")) break;
-		key("\x12");
-	}
-	assert.match(screen(), /\(fixer\): write/);
-	for (const input of ["Fix a", "\t", "a", "\t", "a contains fixed", "\t", "read a", "\r"]) key(input);
-	assert.match(screen(), /Root: "a"[\s\S]*Criterion: a contains fixed[\s\S]*Check: read a/);
+	assert.match(screen(), /What should the agent do\?[\s\S]*Quick/);
+	key("Fix a");
+	key("\r");
+	assert.match(screen(), /What can the agent edit/);
+	for (const input of ["a", "\t", " ", "\t", "\t", "a contains fixed", "\t", "read a", "\r"]) key(input);
+	assert.match(screen(), /Agent: fixer[\s\S]*File: "a"[\s\S]*Criterion: a contains fixed[\s\S]*Check: read a/);
 	assert.equal(team.listWorkers().length, 0);
 	key("y");
 	await waitForMicrotasks();

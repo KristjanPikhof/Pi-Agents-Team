@@ -199,7 +199,7 @@ function makeFakeManager(options: FakeManagerOptions): TeamManager {
 		},
 		routingMode: options.routingMode ?? "team",
 		displayCost: options.displayCost !== false,
-		config: { profiles: (options.profiles ?? ["reviewer", "fixer"]).map((name) => ({ name })) },
+		config: { profiles: (options.profiles ?? ["reviewer", "fixer"]).map(name => DEFAULT_TEAM_CONFIG.profiles.find(role => role.name === name)!) },
 	} as unknown as TeamManager;
 }
 
@@ -806,7 +806,7 @@ test("[n]ew is refused while routingMode is solo", async () => {
 	const { component, calls } = makeComponent({ state, rows: 28, cols: 100, initialWorkerId: "w1", routingMode: "solo" });
 	component.handleInput("n");
 	const lines = renderPlain(component, 100);
-	assert.ok(!lines.some((line) => line.includes("New task (")), "modal must not open in solo");
+	assert.ok(!lines.some((line) => line.includes("New task")), "modal must not open in solo");
 	assert.ok(lines.some((line) => line.includes("Team routing off")), "expected solo guard tip");
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(calls.delegates.length, 0);
@@ -1521,15 +1521,17 @@ test("inline modal normalizes pasted multiline input to one rendered line", asyn
 
 test("new task modal calls delegateTask fresh (never reuses the selected worker)", async () => {
 	const state = makeState(1);
-	state.activeWorkers.w1!.profileName = "reviewer";
+	state.activeWorkers.w1!.profileName = "fixer";
 	state.activeWorkers.w1!.status = "idle";
 	const { component, calls } = makeComponent({ state, rows: 28, cols: 100, initialWorkerId: "w1" });
 
 	component.handleInput("n");
-	let lines = renderPlain(component, 100);
-	assert.ok(lines.some((line) => line.includes("New task (reviewer):")));
+	const initial = renderPlain(component, 100).join("\n");
+	assert.match(initial, /What should the agent do\?[\s\S]*Quick[\s\S]*Git isolation\s+Off[\s\S]*Advanced\s+Show/);
+	assert.doesNotMatch(initial, /Criterion|Check|Directory|Context|Role|Reviewer|Path/);
 	for (const ch of "ship the doc") component.handleInput(ch);
 	component.handleInput("\r");
+	assert.match(renderPlain(component, 100).join("\n"), /Quick[\s\S]*reviewer · read-only[\s\S]*Edits: none/);
 	assert.equal(calls.delegates.length, 0);
 	component.handleInput("y");
 	await new Promise((resolve) => setImmediate(resolve));
@@ -1555,7 +1557,10 @@ test("pending launches allow dashboard dismissal without resubmission or late re
 		};
 		const tui = { terminal: { rows: 24, columns: 32 }, requestRender() { renders++; } };
 		const component = createTeamDashboardOverlayComponent(tui, manager, state, () => { closed++; });
-		for (const ch of "nRead\ryy") component.handleInput(ch);
+		for (const ch of "nRead\r") component.handleInput(ch);
+		assert.match(renderPlain(component, 32).join("\n"), /\[y\] Launch/);
+		component.handleInput("y");
+		component.handleInput("y");
 		component.handleInput("\x1b[200~");
 		component.handleInput(key);
 		component.handleInput("\x1b[201~");
@@ -1582,7 +1587,9 @@ test("long composer goals produce plain width-limited task titles", async () => 
 		submittedGoal = request.goal;
 		return delegate(request);
 	};
-	for (const ch of `n${goal}\ry`) component.handleInput(ch);
+	for (const ch of `n${goal}\r`) component.handleInput(ch);
+	renderPlain(component, 100);
+	component.handleInput("y");
 	await new Promise(resolve => setImmediate(resolve));
 	assert.equal(submittedGoal, goal);
 	assert.match(title, /^界+/);
@@ -1729,26 +1736,31 @@ test("compose fixer work with live owners, retain rejected input and require exp
 	t.after(() => component.dispose());
 	const send = (keys: string) => { for (const key of keys) component.handleInput(key); };
 	const tick = () => new Promise(resolve => setImmediate(resolve));
-	send("n界 fix\r");
-	assert.match(renderPlain(component, 100).join("\n"), /explicit writable root/);
-	send("\tsrc/ui\x0etests/ui\tWorks\tnpm test\tKeep API\r");
+	send("nFix 界\r");
+	const missing = renderPlain(component, 100).join("\n");
+	assert.match(missing, /> Path[\s\S]*What can the agent edit/);
+	assert.doesNotMatch(missing, /Criterion/);
+	send("src/ui\x0etests/ui\t \t\tWorks\tnpm test\tKeep API\r");
 	for (const width of [32, 140]) {
 		const frame = component.render(width);
 		assert.ok(frame.every(line => visibleWidth(line) <= width));
 		assert.ok(frame.length <= 21);
-		assert.match(plainLines(frame).join("\n"), /Owner w1\/t1/);
+		if (width === 140) assert.match(plainLines(frame).join("\n"), /Owner w1\/t1/);
 	}
 	send("yy");
 	await tick();
 	assert.match(renderPlain(component, 100).join("\n"), /Overlap: w1\/t1[\s\S]*n\]arrow.*d\]efer.*o\]verride/);
 	send("n");
-	assert.match(renderPlain(component, 100).join("\n"), /界 fix[\s\S]*> Root[\s\S]*npm test/);
-	send("\ry");
+	assert.match(renderPlain(component, 100).join("\n"), /Fix 界[\s\S]*> Path[\s\S]*npm test/);
+	send("\r");
+	renderPlain(component, 100);
+	send("y");
 	await tick();
 	send("d");
 	assert.match(renderPlain(component, 100).join("\n"), /Deferred/);
 	send("y");
 	await tick();
+	renderPlain(component, 100);
 	send("o");
 	assert.equal(transports.length, 1);
 	assert.match(renderPlain(component, 100).join("\n"), /Override overlap/);
@@ -1785,9 +1797,12 @@ test("Inspect shows a width-safe review snapshot without expanding transcripts a
 
 test("composer requires explicit choice of a configured review role", async () => {
 	const { component, manager, calls } = makeComponent({ state: makeState(0) });
-	Object.assign(manager, { config: { profiles: [{ name: "builder", writePolicy: "scoped-write" }, { name: "audit", writePolicy: "read-only" }] } });
-	for (const key of "nEdit\tsrc\x16\r") component.handleInput(key);
-	assert.match(renderPlain(component, 100).join("\n"), /review: audit/);
+	Object.assign(manager, { config: { profiles: [
+		{ name: "builder", writePolicy: "scoped-write", tools: ["edit"] },
+		{ name: "audit", writePolicy: "read-only", tools: ["read"] },
+	] } });
+	for (const key of "nEdit src/\x16\r") component.handleInput(key);
+	assert.match(renderPlain(component, 100).join("\n"), /Verified[\s\S]*review: audit[\s\S]*including deletions[\s\S]*one scoped repair/);
 	component.handleInput("y");
 	await new Promise(resolve => setImmediate(resolve));
 	assert.equal(calls.delegates[0]!.reviewerProfile, "audit");
@@ -1804,10 +1819,11 @@ test("composer cycles configured roles, rejects hostile paste and respects solo,
 	assert.doesNotMatch(component.render(32).join(""), /52;bad/);
 	component.handleInput("\x1b");
 	for (const key of "nRead\r") component.handleInput(key);
+	assert.match(renderPlain(component, 32).join("\n"), /\[y\] Launch/);
 	Object.assign(manager, { routingMode: "solo" });
 	component.handleInput("y");
 	await new Promise(resolve => setImmediate(resolve));
-	assert.match(renderPlain(component, 32).join("\n"), /Team routing off[\s\S]*Read/);
+	assert.match(renderPlain(component, 32).join("\n"), /Read[\s\S]*Team routing off/);
 	Object.assign(manager, { routingMode: "team" });
 	component.dispose();
 	component.handleInput("y");
