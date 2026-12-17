@@ -1,7 +1,7 @@
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { PersistedTeamState, WorkerRuntimeState } from "../types.js";
 import { buildRosterSections } from "./dashboard.js";
-import { getWorkerAttentionColor, getWorkerAttentionPriority } from "./display-grammar.js";
+import { getWorkerAttentionColor, getWorkerAttentionPriority, prioritizedRelays, relayOwnerLabel } from "./display-grammar.js";
 import type { recentTools } from "./recent-tools.js";
 import { FRAME, sanitizeTerminalText, type ThemedPalette } from "./theme.js";
 
@@ -37,9 +37,19 @@ function elapsed(worker: WorkerRuntimeState, now: number): string {
 	return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
 }
 
+export function canReply(worker: WorkerRuntimeState): boolean {
+	return !worker.detached && ["running", "idle", "waiting_followup", "starting"].includes(worker.status)
+		&& worker.pendingRelayQuestions.some(q => q.relayId?.trim());
+}
+
+export function decisionStatus(worker: WorkerRuntimeState): string {
+	if (!canReply(worker)) return "Saved decision";
+	return relayOwnerLabel(prioritizedRelays(worker)[0]!);
+}
+
 function stateLabel(worker: WorkerRuntimeState, isolated: boolean): string {
 	if (worker.detached) return "Saved only";
-	if (worker.pendingRelayQuestions.length) return "Needs reply";
+	if (worker.pendingRelayQuestions.length) return decisionStatus(worker);
 	if (worker.error && worker.status !== "error" && worker.status !== "aborted" && worker.status !== "exited") return "Needs attention";
 	switch (worker.status) {
 		case "created": return "Queued";
@@ -66,7 +76,7 @@ function toolLine(tool: Tools[number], width: number, palette: ThemedPalette): s
 
 function focusRows(worker: WorkerRuntimeState, tools: Tools, width: number, rows: number, showCost: boolean, palette: ThemedPalette): string[] {
 	const result: string[] = [];
-	const question = worker.pendingRelayQuestions[0];
+	const question = prioritizedRelays(worker)[0];
 	const group = getWorkerAttentionPriority(worker);
 	const problem = worker.error || worker.refreshWarning;
 	const summary = singleLine(worker.lastSummary?.headline ?? "");
@@ -77,7 +87,7 @@ function focusRows(worker: WorkerRuntimeState, tools: Tools, width: number, rows
 		heading = "Saved session";
 		note ||= "This agent is no longer connected.";
 	} else if (question) {
-		heading = "Your decision";
+		heading = decisionStatus(worker);
 		note = singleLine(question.question);
 	} else if (problem || group === "needs_recovery") {
 		heading = "Needs attention";
@@ -98,7 +108,9 @@ function focusRows(worker: WorkerRuntimeState, tools: Tools, width: number, rows
 		if (wrapped.length > limit) wrapped[limit - 1] = truncateToWidth(wrapped[limit - 1]!, width - 1, "") + "…";
 		result.push(...wrapped.slice(0, limit));
 	}
-	if (question && !worker.detached && rows > result.length + (hasTools ? 2 : 0)) result.push(palette.muted("Enter  View details"));
+	if (question && canReply(worker) && rows > result.length + (hasTools ? 2 : 0)) {
+		result.push(palette.muted(worker.pendingRelayQuestions.length > 1 ? "Enter  Choose decision" : "Enter  Reply directly"));
+	}
 	if (hasTools) {
 		if (note && result.length + tools.length + 2 <= rows) result.push("");
 		if (note && result.length + 2 <= rows) result.push(palette.bold("Recent tools"));

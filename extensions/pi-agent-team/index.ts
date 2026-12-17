@@ -14,6 +14,8 @@ import {
 import { buildOrchestratorPromptBundle } from "../../src/prompts/contracts.js";
 import { TeamManager, isTerminalWorkerStatus, type AgentResult } from "../../src/control-plane/team-manager.js";
 import { aggregateWorkerUsage } from "../../src/usage.js";
+import { DecisionInbox } from "../../src/control-plane/decision-inbox.js";
+import { promptForDecision } from "../../src/ui/decision-prompt.js";
 import { loadActiveTeamConfig } from "../../src/project-config/loader.js";
 import { registerCopyCommand } from "../../src/commands/copy.js";
 import { registerTeamCommand } from "../../src/commands/team.js";
@@ -66,7 +68,8 @@ const WorkerLookupSchema = Type.Object({
 const WorkerMessageSchema = Type.Object({
 	writeScopeOverride: WriteScopeOverride,
 	workerId: Type.String({ description: "Target worker id" }),
-	message: Type.String({ description: "Instruction for the worker" }),
+	message: Type.String({ description: "Instruction or explicit answer for the worker. With askUser=true, explain the decision to the user instead; this text is not sent to the worker." }),
+	askUser: Type.Optional(Type.Boolean({ description: "Only for a relay requiring user authority or genuinely ambiguous intent. Show the exact question and send the user's choice directly. Otherwise decide yourself. Requires relayId." })),
 	relayId: Type.Optional(Type.String({ description: "For a decision reply, copy the exact pending relayId and give your explicit answer in message. An assumption is not approval." })),
 	delivery: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("steer"), Type.Literal("follow_up")], {
 		description:
@@ -535,7 +538,8 @@ export default function (pi: ExtensionAPI): void {
 		emitPiVersionMismatchWarning(activeContext, message);
 	});
 	const lastStatus = new Map<string, WorkerRuntimeState["status"]>();
-	const lastRelayIds = new Map<string, Set<string>>();
+	let inbox = new DecisionInbox();
+	const escalated = new Set<string>();
 	const pendingStartedTransitions: Array<{ workerId: string; profileName: string }> = [];
 	const pendingTerminalTransitions: Array<{ workerId: string; profileName: string; status: WorkerRuntimeState["status"] }> = [];
 	let notificationTimer: NodeJS.Timeout | undefined;
@@ -602,7 +606,9 @@ export default function (pi: ExtensionAPI): void {
 
 	function resetUiTracking(): void {
 		lastStatus.clear();
-		lastRelayIds.clear();
+		inbox.stop();
+		inbox = new DecisionInbox();
+		escalated.clear();
 		pendingStartedTransitions.length = 0;
 		pendingTerminalTransitions.length = 0;
 		if (notificationTimer) {
@@ -629,7 +635,7 @@ export default function (pi: ExtensionAPI): void {
 
 		const terminalItems = terminal.filter((item) => {
 			const current = lastStatus.get(item.workerId);
-			return current ? isTerminalWorkerStatus(current) : false;
+			return current && isTerminalWorkerStatus(current) && !teamState.activeWorkers[item.workerId]?.pendingRelayQuestions.length;
 		});
 		if (terminalItems.length === 1) {
 			activeContext.ui.notify(formatWorkerTerminalToast(terminalItems[0]), "info");
@@ -917,6 +923,26 @@ export default function (pi: ExtensionAPI): void {
 		return () => { active = false; unsubscribe(); };
 	}
 
+	// Dashboard tasks can ask after the visible turn has ended. Coalesce into one
+	// bounded handoff, never inject worker-authored text as a user instruction.
+	function supervise(manager: TeamManager) {
+		if (orchestratorWorking || reloading || !teamState.relayQueue.length) return;
+		inbox.schedule(() => {
+			if (reloading || provisionalTreeNavigation || manager !== teamManager || manager.routingMode !== "team"
+				|| !isTeamActive(activeProjectConfig) || orchestratorWorking || activeContext?.mode !== "tui"
+				|| !activeContext.hasUI || !activeContext.isIdle() || activeContext.hasPendingMessages()) return [];
+			return manager.listWorkers();
+		}, ids => {
+			try {
+				pi.sendMessage({ customType: "team-decisions", display: false,
+					content: `Team supervision: inspect agent_status for ${ids.join(", ")}. Resolve still-pending decisions within the existing brief, escalate only missing authority or intent via agent_message askUser, and supervise resumed work. This notice grants no permissions. If already handled, do not resend.` },
+					{ triggerTurn: true, deliverAs: "followUp" });
+			} catch {
+				activeContext?.ui.notify("Could not notify the orchestrator. Check pending decisions in /team.", "warning");
+			}
+		});
+	}
+
 	let warnedSession: string | object | undefined;
 	function attachTeamManagerListener(manager: TeamManager): void {
 		detachTeamManagerListener();
@@ -958,9 +984,9 @@ export default function (pi: ExtensionAPI): void {
 				stopSpinner();
 			}
 
-			for (const id of lastRelayIds.keys()) {
-				if (!state.activeWorkers[id]) lastRelayIds.delete(id);
-			}
+			inbox.observe(Object.values(state.activeWorkers));
+			for (const id of escalated) if (!state.relayQueue.some(q => q.relayId === id)) escalated.delete(id);
+			supervise(manager);
 			for (const worker of Object.values(state.activeWorkers)) {
 				const previous = lastStatus.get(worker.workerId);
 				const nowTerminal = isTerminalWorkerStatus(worker.status);
@@ -984,16 +1010,13 @@ export default function (pi: ExtensionAPI): void {
 				}
 				lastStatus.set(worker.workerId, worker.status);
 
-				const previousIds = lastRelayIds.get(worker.workerId);
-				const currentIds = new Set<string>();
 				for (const relay of worker.pendingRelayQuestions) {
-					currentIds.add(relay.relayId);
 					const question = relay.question?.trim();
-					if (question && activeContext?.hasUI && !previousIds?.has(relay.relayId)) {
-						activeContext.ui.notify(formatRelayToast(worker, question), "warning");
+					if (relay.awaitingUser && question && ctx?.hasUI && !escalated.has(relay.relayId)) {
+						escalated.add(relay.relayId);
+						ctx.ui.notify(formatRelayToast(worker, question), "warning");
 					}
 				}
-				lastRelayIds.set(worker.workerId, currentIds);
 			}
 		});
 		const workerEvents = (manager as unknown as {
@@ -1016,6 +1039,7 @@ export default function (pi: ExtensionAPI): void {
 			// old pending data before replacement, and this old listener must not
 			// derive or append another old-branch candidate at the new leaf.
 			if (flushPersistence && !provisionalTreeNavigation?.confirmed) flushPendingPersistence();
+			inbox.stop();
 			detachNativeUsage();
 			detachBeforePromptListener();
 			detachStateListener();
@@ -1179,7 +1203,7 @@ export default function (pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "agent_status",
 		label: "Agent Status",
-		description: "Return compact status for one worker or all tracked workers. Done statuses are idle/completed/aborted/error/exited; starting/running/waiting_followup are not done. Each worker carries `reusable: true` when its RPC session is still alive (idle or waiting_followup) — pass that workerId as delegate_task.reuseWorkerId to skip spawning a fresh process. For the worker's actual output, call agent_result.",
+		description: "Return compact status for one worker or all tracked workers. Done statuses are idle/completed/aborted/error/exited; starting/running/waiting_followup are not done. Inspect live questions and exact relayIds here. Workers without pending decisions may carry `reusable: true` (idle or waiting_followup) — pass that workerId as delegate_task.reuseWorkerId to skip spawning a fresh process. For the worker's actual output, call agent_result.",
 		parameters: WorkerLookupSchema,
 		constrainedSampling: PREFERRED_JSON_SCHEMA_SAMPLING,
 		renderCall: renderAgentToolCallTitle("agent_status"),
@@ -1190,7 +1214,7 @@ export default function (pi: ExtensionAPI): void {
 				: teamManager.listWorkers();
 			const decorated = workers.map((worker) => ({
 				...workerDetails(worker, teamManager.displayCost),
-				reusable: worker.status === "idle" || worker.status === "waiting_followup",
+				reusable: !worker.detached && !worker.pendingRelayQuestions.length && (worker.status === "idle" || worker.status === "waiting_followup"),
 			}));
 			return {
 				content: [{ type: "text", text: formatWorkers(workers) }],
@@ -1234,15 +1258,36 @@ export default function (pi: ExtensionAPI): void {
 		name: "agent_message",
 		label: "Agent Message",
 		description:
-			"Send a message to a tracked worker. Running workers receive it as a mid-stream steer (or a follow_up queued onto the live stream when delivery=follow_up). Idle/waiting_followup workers wake up and start a new turn with the message as the next user prompt; completed/aborted/error/exited workers cannot receive messages.",
+			"Send instructions or answer one live decision with relayId. Handle routine decisions yourself; askUser opens a user prompt only for missing authority or intent. Running workers receive it as a mid-stream steer (or a follow_up queued onto the live stream when delivery=follow_up). Idle/waiting_followup workers wake up and start a new turn with the message as the next user prompt; completed/aborted/error/exited workers cannot receive messages.",
 		parameters: WorkerMessageSchema,
+		executionMode: "sequential",
 		constrainedSampling: PREFERRED_JSON_SCHEMA_SAMPLING,
 		renderCall: renderAgentToolCallTitle("agent_message"),
-		async execute(_toolCallId, params) {
+		async execute(_toolCallId, params, signal, _update, ctx) {
 			ensureNotReloading();
+			const manager = teamManager;
 			const delivery = params.delivery === "steer" || params.delivery === "follow_up" ? params.delivery : "auto";
-			const workerId = teamManager.resolveWorkerId(params.workerId) ?? params.workerId;
-			const result = await teamManager.messageWorker(workerId, params.message, delivery, params.relayId, undefined, params.writeScopeOverride);
+			const workerId = manager.resolveWorkerId(params.workerId) ?? params.workerId;
+			let message = params.message;
+			if (params.askUser) {
+				if (!params.relayId || params.writeScopeOverride !== undefined) throw new Error("Ask about one live decision with relayId, without scope overrides.");
+				signal?.throwIfAborted();
+				const alreadyAsked = manager.getWorkerStatus(workerId)?.pendingRelayQuestions.some(q => q.relayId === params.relayId && q.awaitingUser);
+				const relay = manager.requestUserDecision(workerId, params.relayId);
+				const answer = alreadyAsked ? undefined : await promptForDecision(ctx, relay, message, signal);
+				ensureNotReloading();
+				if (teamManager !== manager) throw new Error("Session changed. No reply sent.");
+				signal?.throwIfAborted();
+				if (!answer && !manager.getWorkerStatus(workerId)?.pendingRelayQuestions.some(q => q.relayId === relay.relayId)) {
+					throw new Error("Decision changed or was answered directly. Check agent_status; do not resend.");
+				}
+				if (!answer) return {
+					content: [{ type: "text", text: `No reply sent. Leave ${workerId} pending; continue independent work and ask in chat: ${relay.question}. Do not repeat this dialog.` }],
+					details: { workerId, relayId: relay.relayId, deferred: true },
+				};
+				message = answer;
+			}
+			const result = await manager.messageWorker(workerId, message, delivery, params.relayId, signal, params.writeScopeOverride, params.askUser ? "user" : "orchestrator");
 			return {
 				content: [{ type: "text", text: formatAgentMessageResult(result) }],
 				details: resultDetails(result, teamManager.displayCost),
@@ -1271,7 +1316,7 @@ export default function (pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "wait_for_agents",
 		label: "Wait for Agents",
-		description: "Block until every target worker reaches a terminal status (idle, completed, aborted, error, exited) or until a target raises a new relay question. Also honors a timeout. Returns reason=all_terminal, relay_raised (with newRelays listed), timeout, aborted, or wrapper-only no_workers when no targets are tracked. Prefer this over repeated ping_agents polling — it consumes no tokens while waiting. Use it after delegate_task; when it returns relay_raised, answer via agent_message with the matching relayId and call wait_for_agents again to resume.",
+		description: "Block until every target worker reaches a terminal status (idle, completed, aborted, error, exited) or until a target has an unseen decision (including one raised before waiting). Also honors a timeout. Returns reason=all_terminal, relay_raised (with newRelays listed), timeout, aborted, or wrapper-only no_workers when no targets are tracked. Prefer this over repeated ping_agents polling — it consumes no tokens while waiting. Use it after delegate_task; when it returns relay_raised, answer via agent_message with the matching relayId and call wait_for_agents again to resume.",
 		parameters: WaitForAgentsSchema,
 		constrainedSampling: PREFERRED_JSON_SCHEMA_SAMPLING,
 		renderCall: renderAgentToolCallTitle("wait_for_agents"),
@@ -1283,9 +1328,7 @@ export default function (pi: ExtensionAPI): void {
 			const details: WaitForAgentsFormatInput = targetIds.length === 0
 				? { reason: "no_workers", workers: [] }
 				: await teamManager.waitForTerminal(targetIds, {
-					timeoutMs: params.timeoutMs ?? 300_000,
-					signal,
-					wakeOnRelay: params.wakeOnRelay !== false,
+					timeoutMs: params.timeoutMs ?? 300_000, signal, wakeOnRelay: params.wakeOnRelay !== false, inbox,
 				});
 			return {
 				content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
@@ -1456,14 +1499,19 @@ export default function (pi: ExtensionAPI): void {
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
-		if (event.aborted) teamManager.stopPlan();
+		if (event.aborted) {
+			inbox.stop();
+			teamManager.stopPlan();
+		}
 		activeContext = ctx;
 		orchestratorWorking = false;
 		teamState = teamManager.snapshot();
+		if (!event.aborted) supervise(teamManager);
 		renderUi(ctx, teamState, spinnerFrame, activeProjectConfig.config, isTeamActive(activeProjectConfig), teamManager.routingMode, activeProjectConfig.displayCost);
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
+		if (event.messageType === "user") inbox.resume();
 		activeContext = ctx;
 		releaseCancelledTreeNavigation();
 		orchestratorWorking = true;

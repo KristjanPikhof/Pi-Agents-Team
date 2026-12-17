@@ -500,11 +500,11 @@ test("Workers shows the selected decision and a next step alongside the task lis
 	component.handleInput("1");
 	const lines = renderPlain(component, 96);
 	const body = lines.join("\n");
-	assert.match(body, /4 agents .*1 awaiting reply .*1 to check .*1 working .*1 done/);
+	assert.match(body, /4 agents .*1 awaiting orchestrator .*1 to check .*1 working .*1 done/);
 	assert.match(body, /> Task 1.*│ Need deployment approval\?/);
-	assert.match(body, /w1 reviewer.*Needs reply.*│ Enter  View details/);
+	assert.match(body, /w1 reviewer.*Awaiting orchestrator.*│ Enter  Reply directly/);
 	assert.doesNotMatch(body, /Answer relay|scroll 1-/);
-	assert.match(body, /Needs reply \(1\)/);
+	assert.match(body, /Decisions \(1\)/);
 	assert.match(body, /Needs attention \(1\)/);
 	assert.match(body, /Done \(1\)/);
 	assert.equal(lines.length, Math.floor(34 * 0.9));
@@ -617,6 +617,120 @@ test("compact tabs preserve the active name and keep short actions intact withou
 	component.dispose();
 });
 
+function decisionFixture(multiple = false) {
+	const state = makeState(2);
+	const worker = state.activeWorkers.w1!;
+	worker.status = "waiting_followup";
+	worker.pendingRelayQuestions = (multiple ? ["a", "b"] : ["a"]).map(id => ({
+		relayId: `r-${id}`, workerId: "w1", taskId: "t1", question: `Select ${id}?`,
+		urgency: "high", choices: ["Proceed", "Hold"], assumption: `wait-${id}`, createdAt: 1,
+	}));
+	worker.pendingRelayQuestions[0]!.awaitingUser = true;
+	const { component, manager } = makeComponent({ state });
+	const sent: unknown[][] = [];
+	manager.messageWorker = async (...args) => {
+		sent.push(args);
+		if (args[3] && !worker.pendingRelayQuestions.some(q => q.relayId === args[3])) throw new Error("Stale decision");
+		return { worker, delivery: "prompt", previousStatus: worker.status, relayId: args[3] };
+	};
+	const screen = (width = 96) => renderPlain(component, width).join("\n");
+	return { component, worker, state, sent, screen };
+}
+
+test("Workers selects a specific decision, then requires an explicit answer and sends once", async () => {
+	const { component, worker, sent, screen } = decisionFixture(true);
+	assert.match(screen(), /1 awaiting you · 1 awaiting orchestrator/);
+	component.handleInput("\r");
+	assert.match(screen(), /Select a\?[\s\S]*Select b\?/);
+	component.handleInput("\x1b[B");
+	assert.match(screen(), /Awaiting orchestrator[\s\S]*r-b/);
+	component.handleInput("\r");
+	assert.match(screen(), /Direct reply · w1[\s\S]*wait-b[\s\S]*Normal chat → orchestrator/);
+	component.handleInput("\r");
+	assert.deepEqual(sent, []);
+	worker.pendingRelayQuestions.reverse();
+	component.handleInput("\x1b[B");
+	assert.match(screen(), /> Proceed/);
+	component.handleInput("\x1b[B");
+	assert.match(screen(), /> Hold/);
+	component.handleInput("\r");
+	component.handleInput("\r");
+	assert.deepEqual(sent, [["w1", "Hold", "auto", "r-b", undefined, undefined, "user"]]);
+	await Promise.resolve();
+	assert.match(screen(), /Reply sent to w1/);
+	component.dispose();
+});
+
+test("Inspect keeps a stale direct reply draft and never retargets the replacement worker or decision", async () => {
+	const { component, worker, state, sent, screen } = decisionFixture();
+	component.handleInput("d");
+	component.handleInput("d");
+	assert.match(screen(), /d Less/);
+	component.handleInput("\r");
+	assert.match(screen(), /Awaiting you/);
+	for (const key of "custom 123") component.handleInput(key);
+	worker.pendingRelayQuestions[0]!.relayId = "replacement";
+	delete state.activeWorkers.w1;
+	assert.match(screen(), /r-a/);
+	component.handleInput("\r");
+	await Promise.resolve();
+	assert.deepEqual(sent, [["w1", "custom 123", "auto", "r-a", undefined, undefined, "user"]]);
+	assert.match(screen(), /custom 123[\s\S]*Stale decision/);
+	component.handleInput("\x1b");
+	assert.doesNotMatch(screen(), /Direct reply/);
+	component.dispose();
+});
+
+test("direct reply accepts a custom answer without choices and does not submit pasted shortcuts", async () => {
+	const { component, worker, sent, screen } = decisionFixture();
+	delete worker.pendingRelayQuestions[0]!.choices;
+	component.handleInput("\r");
+	assert.match(screen(), /Custom reply/);
+	component.handleInput("\x1b[200~use");
+	component.handleInput("\r");
+	component.handleInput("\x1b[2Jstaging\x1b[201~");
+	assert.deepEqual(sent, []);
+	assert.doesNotMatch(screen(), /\x1b\[2J/);
+	component.handleInput("\r");
+	await Promise.resolve();
+	assert.deepEqual(sent, [["w1", "use staging", "auto", "r-a", undefined, undefined, "user"]]);
+	component.dispose();
+});
+
+test("Esc leaves decisions pending and m/s never acknowledge one", async () => {
+	const { component, worker, sent, screen } = decisionFixture();
+	component.handleInput("\r");
+	assert.match(screen(), /Direct reply/);
+	component.handleInput("x");
+	component.handleInput("\x1b");
+	for (const key of ["m", "s"]) {
+		component.handleInput(key);
+		component.handleInput("x");
+		component.handleInput("\r");
+		await Promise.resolve();
+	}
+	assert.deepEqual(sent, [["w1", "x", "auto"], ["w1", "x", "steer"]]);
+	assert.equal(worker.pendingRelayQuestions.length, 1);
+	worker.detached = true;
+	component.handleInput("\r");
+	assert.doesNotMatch(screen(), /Direct reply|Enter Reply/);
+	component.dispose();
+});
+
+test("direct reply keeps hostile fields inert and narrow actions within the frame", () => {
+	const { component, worker, screen } = decisionFixture();
+	const hostile = "界\r\n\x1b]0;bad\x07\x1b[2J\u202e";
+	Object.assign(worker.pendingRelayQuestions[0]!, { question: hostile, assumption: hostile, choices: [hostile], relayId: hostile });
+	assert.match(screen(32), /Enter Reply/);
+	component.handleInput("\r");
+	for (const width of [20, 32, 48, 96]) {
+		const lines = component.render(width);
+		assert.ok(lines.every(line => visibleWidth(line) <= width && !/[\r\n\u202e]|\x1b\[2J|bad/.test(line)));
+		assert.match(plainLines(lines).join("\n"), /Enter Send[\s\S]*Esc Cancel/);
+	}
+	component.dispose();
+});
+
 test("Inspect shows each decision reference, choices and assumption safely", () => {
 	const state = makeState(1);
 	state.activeWorkers.w1!.pendingRelayQuestions = ["a", "b"].map(id => ({
@@ -681,7 +795,7 @@ test("inspect tab renders structured readable sections with styled headers", () 
 	const rawLines = component.render(100);
 	const lines = plainLines(rawLines);
 	const body = lines.join("\n");
-	for (const section of ["Status", "Task", "Needs operator", "Summary", "Final answer", "Latest assistant text"]) {
+	for (const section of ["Status", "Task", "Decisions", "Summary", "Final answer", "Latest assistant text"]) {
 		assert.ok(body.includes(section), `expected Inspect section ${section}`);
 	}
 	assert.ok(lines.some((line) => line.includes("Status [running]")), "expected plain Status section");

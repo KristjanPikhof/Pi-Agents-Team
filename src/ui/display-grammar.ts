@@ -1,5 +1,6 @@
-import { compareWorkerIds, type PersistedTeamState, type WorkerRuntimeState, type WorkerStatus } from "../types.js";
-import type { ThemedPalette } from "./theme.js";
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import { compareWorkerIds, type PersistedTeamState, type RelayQuestion, type WorkerRuntimeState, type WorkerStatus } from "../types.js";
+import { sanitizeTerminalText, stripAnsi, type ThemedPalette } from "./theme.js";
 
 export type WorkerAttentionPriority = "needs_reply" | "needs_recovery" | "in_progress" | "completed_or_idle";
 
@@ -30,7 +31,7 @@ const STATUS_DISPLAY: Record<WorkerStatus, Omit<WorkerStatusDisplay, "status">> 
 };
 
 const ATTENTION_DISPLAY: Record<WorkerAttentionPriority, Omit<WorkerAttentionDisplay, "key">> = {
-	needs_reply: { rank: 0, label: "Needs reply", primaryAction: "Answer relay" },
+	needs_reply: { rank: 0, label: "Decisions", primaryAction: "Awaiting orchestrator" },
 	needs_recovery: { rank: 1, label: "Needs recovery", primaryAction: "Recover or delegate fresh" },
 	in_progress: { rank: 2, label: "Working", primaryAction: "Monitor progress" },
 	completed_or_idle: { rank: 3, label: "Done", primaryAction: "Review, reuse, or close" },
@@ -98,9 +99,21 @@ export function formatWorkerToolLabel(worker: Pick<WorkerRuntimeState, "workerId
 	return `${worker.workerId} (${formatProfileLabel(worker.profileName)})`;
 }
 
-export function formatWorkerStatusLabel(worker: Pick<WorkerRuntimeState, "status" | "finalAnswer"> | WorkerStatus): string {
+export const RELAY_REPLY_HINT = "Reply in chat or /team";
+
+export function relayOwnerLabel(relay: RelayQuestion): string {
+	return relay.awaitingUser === true ? "Awaiting you" : ATTENTION_DISPLAY.needs_reply.primaryAction;
+}
+
+export function prioritizedRelays(worker: Pick<WorkerRuntimeState, "pendingRelayQuestions">): RelayQuestion[] {
+	return worker.pendingRelayQuestions.slice().sort((a, b) => Number(b.awaitingUser === true) - Number(a.awaitingUser === true));
+}
+
+type StatusWorker = Pick<WorkerRuntimeState, "status" | "finalAnswer"> & Partial<Pick<WorkerRuntimeState, "pendingRelayQuestions">>;
+
+export function formatWorkerStatusLabel(worker: StatusWorker | WorkerStatus): string {
 	const status = typeof worker === "string" ? worker : worker.status;
-	if (typeof worker !== "string" && status === "idle" && worker.finalAnswer) return "Done (idle)";
+	if (typeof worker !== "string" && status === "idle" && worker.finalAnswer && !worker.pendingRelayQuestions?.length) return "Done (idle)";
 	return STATUS_DISPLAY[status].label;
 }
 
@@ -108,7 +121,8 @@ export function getWorkerStatusDisplay(status: WorkerStatus): WorkerStatusDispla
 	return { status, ...STATUS_DISPLAY[status] };
 }
 
-export function getWorkerStatusGlyph(worker: Pick<WorkerRuntimeState, "status" | "finalAnswer">): string {
+export function getWorkerStatusGlyph(worker: StatusWorker): string {
+	if (worker.status === "idle" && worker.pendingRelayQuestions?.length) return "?";
 	if (worker.status === "idle" && worker.finalAnswer) return "✓";
 	return STATUS_DISPLAY[worker.status].glyph;
 }
@@ -145,6 +159,7 @@ export function areAllWorkersFinished(state: PersistedTeamState): boolean {
 }
 
 export function getWorkerPrimaryAction(worker: Pick<WorkerRuntimeState, "status" | "error" | "finalAnswer" | "pendingRelayQuestions">): string {
+	if (worker.pendingRelayQuestions.some(q => q.awaitingUser === true)) return RELAY_REPLY_HINT;
 	if (worker.pendingRelayQuestions.length > 0) return ATTENTION_DISPLAY.needs_reply.primaryAction;
 	if (worker.error) return ATTENTION_DISPLAY.needs_recovery.primaryAction;
 	if (worker.status === "idle" && worker.finalAnswer) return "Review result";
@@ -184,8 +199,10 @@ export function formatWorkersTerminalToast(workers: readonly Pick<WorkerRuntimeS
 }
 
 export function formatRelayToast(worker: Pick<WorkerRuntimeState, "workerId" | "profileName">, question: string): string {
-	const preview = question.replace(/\s+/g, " ").trim().slice(0, 120);
-	return `Reply to ${worker.workerId} (${formatProfileLabel(worker.profileName)}): ${preview}`;
+	const clean = (value: string) => sanitizeTerminalText(value).replace(/\s+/g, " ").trim();
+	const identity = `${clean(worker.workerId)} (${formatProfileLabel(clean(worker.profileName))})`;
+	const preview = stripAnsi(truncateToWidth(clean(question), 120, "…"));
+	return `Awaiting you · ${identity}: ${preview} · ${RELAY_REPLY_HINT}`;
 }
 
 export function formatCommandWarning(message: string): string {

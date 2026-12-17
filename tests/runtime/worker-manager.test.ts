@@ -1325,6 +1325,21 @@ test("reuseWorker resets per-task state, sends a fresh prompt, and emits a state
 	assert.ok((transports[0]?.commands.length ?? 0) > firstCommandCount);
 });
 
+test("runtime reuse cannot discard an unresolved decision on an idle worker", async t => {
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+	const manager = await launchRuntimeTestWorker("blocked", transport);
+	t.after(() => manager.dispose());
+	await manager.promptWorker("blocked", "first");
+	transport.completePrompt("relay_question: Proceed?");
+	transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	const before = manager.getWorker("blocked")!.state;
+	assert.equal(before.status, "idle");
+	await assert.rejects(manager.reuseWorker("blocked", "second", taskInput("next", "Next")), /pending decision/);
+	assert.deepEqual(manager.getWorker("blocked")!.state.pendingRelayQuestions, before.pendingRelayQuestions);
+	assert.equal(transport.commands.filter(c => c.type === "prompt").length, 1);
+});
+
 test("reuseWorker rejects targets that are not idle or waiting_followup", async () => {
 	const manager = new WorkerManager(() => new MockWorkerHandle(new MockWorkerTransport({ autoCompletePrompt: false })));
 	await manager.launchWorker({

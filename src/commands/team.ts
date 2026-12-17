@@ -1,5 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { openTeamDashboardOverlay } from "../ui/overlay.js";
+import { pendingDecisions } from "../control-plane/decision-inbox.js";
+import { promptForDecision } from "../ui/decision-prompt.js";
 import { buildTeamDashboardText } from "../ui/dashboard.js";
 import { sanitizeTerminalText } from "../ui/theme.js";
 import { formatCommandWarning } from "../ui/display-grammar.js";
@@ -14,17 +16,21 @@ export interface CommandRegistrationContext {
 
 export function registerTeamCommand(pi: ExtensionAPI, dependencies: CommandRegistrationContext): void {
 	pi.registerCommand("team", {
-		description: "Open the Pi Agents Team dashboard: /team, /team <worker-id> or /team worktrees",
+		description: "Open the team dashboard: /team, /team <worker-id>, /team reply or /team worktrees",
 		getArgumentCompletions: (prefix) => {
 			if (/\s/.test(prefix)) return [];
-			return dependencies.teamManager
-				.listWorkers()
+			const workers = dependencies.teamManager.listWorkers();
+			const items = workers
 				.filter((worker) => worker.workerId.startsWith(prefix))
 				.map((worker) => ({
 					value: worker.workerId,
 					label: worker.workerId,
 					description: `${worker.profileName} · ${worker.status}${worker.currentTask?.title ? ` · ${worker.currentTask.title}` : ""}`,
 				}));
+			if ("reply".startsWith(prefix) && pendingDecisions(workers).length) {
+				items.unshift({ value: "reply", label: "reply", description: "Answer a pending decision directly" });
+			}
+			return items;
 		},
 		handler: async (args, ctx) => {
 			const input = args.trim();
@@ -42,6 +48,20 @@ export function registerTeamCommand(pi: ExtensionAPI, dependencies: CommandRegis
 			if (!input) {
 				if (ctx.mode === "tui") await openTeamDashboardOverlay(ctx, manager, { launchDefaults });
 				else await emitDashboardText();
+				return;
+			}
+			if (input === "reply") {
+				const questions = pendingDecisions(manager.listWorkers());
+				if (!questions.length) return dependencies.emitText(ctx, "No live decisions pending.");
+				if (!ctx.hasUI) return dependencies.emitText(ctx, "Reply in chat or open /team in interactive mode.");
+				const labels = questions.map((q, i) => `${i + 1}. ${q.workerId}: ${sanitizeTerminalText(q.question)}`);
+				const target = questions.length === 1 ? questions[0] : questions[labels.indexOf(await ctx.ui.select("Reply to which question?", labels) ?? "")];
+				if (!target) return;
+				const answer = await promptForDecision(ctx, target, "");
+				if (!answer) return;
+				if (manager !== dependencies.teamManager) throw new Error("Session changed. No reply sent.");
+				const result = await manager.messageWorker(target.workerId, answer, "auto", target.relayId, undefined, undefined, "user");
+				ctx.ui.notify(result.refreshWarning ?? `Reply sent to ${target.workerId}.`, result.refreshWarning ? "warning" : "info");
 				return;
 			}
 			if (input === "worktrees") {

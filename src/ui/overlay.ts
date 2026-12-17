@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { Component, Focusable, OverlayOptions, TUI } from "@earendil-works/pi-tui";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent";
-import { isTerminalWorkerStatus, type AgentMessageResult, type DelegateTaskRequest, type TeamManager } from "../control-plane/team-manager.js";
+import { isTerminalWorkerStatus, type DelegateTaskRequest, type TeamManager } from "../control-plane/team-manager.js";
 import type { AssistantChunk, WorkerActivityEvent, WorkerConsoleEvent } from "../runtime/worker-manager.js";
 import { extractFinalAnswer, parseFinalAnswerSummaryFields } from "../runtime/final-answer.js";
 import { type PersistedTeamState, type WorkerRuntimeState, type WorkerStatus } from "../types.js";
@@ -17,14 +17,14 @@ import { PlanPanel } from "./plan-panel.js";
 import type { WorkflowPlan } from "../types.js";
 import { TaskComposer } from "./task-composer.js";
 import { recentTools } from "./recent-tools.js";
-import { formatDuration, reportedCost, singleLine, teamOverview, withTrailing } from "./team-overview.js";
+import { canReply, decisionStatus, formatDuration, reportedCost, singleLine, teamOverview, withTrailing } from "./team-overview.js";
 import { previewIsolatedTask } from "./isolated-task.js";
 import { copyToClipboard } from "../util/clipboard.js";
 import { buildCopyPayload } from "./copy-payload.js";
-import { buildRosterSections, buildTeamDashboardText, type WorkerAttentionGroup } from "./dashboard.js";
+import { buildRosterSections, buildTeamDashboardText } from "./dashboard.js";
 import { formatRetainedTranscript } from "./transcript-retention.js";
 import { formatCompactTokenCount } from "./usage-format.js";
-import { areAllWorkersFinished, formatWorkerLabel, formatWorkerStatusLabel, getWorkerAttentionColor, getWorkerAttentionPriority } from "./display-grammar.js";
+import { prioritizedRelays, relayOwnerLabel, areAllWorkersFinished, formatWorkerLabel, formatWorkerStatusLabel, getWorkerAttentionColor, getWorkerAttentionPriority } from "./display-grammar.js";
 import { formatAgentMessageResult, formatReviewReceipt } from "./tool-formatters.js";
 import { FRAME, stripAnsi, sanitizeTerminalText, fallbackPalette, themedPalette, type ThemedPalette } from "./theme.js";
 
@@ -183,9 +183,14 @@ function alignedRow(cells: string[], widths: number[], rightAligned: number[] = 
 function teamSummaryLine(snapshot: PersistedTeamState, width: number): string {
 	if (areAllWorkersFinished(snapshot)) return success(firstFitting(width, ["✓ All agents finished", "✓ All done"]));
 	const sections = buildRosterSections(snapshot);
-	const labels: Record<WorkerAttentionGroup, string> = { needs_reply: "awaiting reply", needs_recovery: "to check", in_progress: "working", completed_or_idle: "done" };
-	const parts = sections.filter(section => section.workers.length).map(section =>
-		getWorkerAttentionColor(section.key, currentPalette)(`${section.workers.length} ${labels[section.key]}`));
+	const labels = { needs_recovery: "to check", in_progress: "working", completed_or_idle: "done" };
+	const parts = sections.filter(section => section.workers.length).map(({ key, workers }) => {
+		if (key !== "needs_reply") return getWorkerAttentionColor(key, currentPalette)(`${workers.length} ${labels[key]}`);
+		const questions = workers.filter(canReply).flatMap(w => w.pendingRelayQuestions);
+		const you = questions.filter(q => q.awaitingUser).length;
+		const other = questions.length - you;
+		return warning([you && `${you} awaiting you`, other && `${other} awaiting orchestrator`].filter(Boolean).join(" · ") || "Saved decisions");
+	});
 	const count = Object.keys(snapshot.activeWorkers).length;
 	const total = muted(`${count} ${count === 1 ? "agent" : "agents"}`);
 	return firstFitting(width, [[total, ...parts].join(" · "), parts.join(" · "), [total, parts[0]].join(" · "), parts[0] ?? total]);
@@ -283,17 +288,19 @@ function buildInspectText(worker: WorkerRuntimeState, transcript: string | undef
 	], palette);
 	if (receipt) pushInspectBlock(lines, "Review snapshot · r to refresh", formatReviewReceipt(receipt), palette);
 
+	const detailKey = canReply(worker) ? "d" : "enter";
 	const operatorBody: string[] = [];
 	if (worker.error) operatorBody.push(palette.danger(sanitizeTerminalText(worker.error)));
 	if (worker.detached) operatorBody.push(palette.warning("Detached snapshot · no live worker control"));
 	if (worker.refreshWarning) operatorBody.push(palette.warning(sanitizeTerminalText(worker.refreshWarning)));
-	for (const relay of worker.pendingRelayQuestions) {
-		operatorBody.push(`${warningBold(`[${relay.urgency}]`)} ${sanitizeTerminalText(relay.question)}`);
-		if (relay.relayId) operatorBody.push(fieldLine("relayId", sanitizeTerminalText(relay.relayId)));
-		if (relay.choices?.length) operatorBody.push(fieldLine("Choices", relay.choices.map(sanitizeTerminalText).join(", ")));
-		operatorBody.push(fieldLine("Assumption", sanitizeTerminalText(relay.assumption)));
+	for (const relay of prioritizedRelays(worker)) {
+		const owner = canReply(worker) ? relayOwnerLabel(relay) : "Saved decision";
+		operatorBody.push(`${warningBold(owner)} [${singleLine(relay.urgency)}] ${singleLine(relay.question)}`);
+		if (relay.relayId) operatorBody.push(fieldLine("relayId", singleLine(relay.relayId)));
+		if (relay.choices?.length) operatorBody.push(fieldLine("Choices", relay.choices.map(singleLine).join(", ")));
+		operatorBody.push(fieldLine("Assumption", singleLine(relay.assumption)));
 	}
-	if (operatorBody.length > 0) pushInspectBlock(lines, "Needs operator", operatorBody, palette, "attention");
+	if (operatorBody.length > 0) pushInspectBlock(lines, worker.pendingRelayQuestions.length ? "Decisions" : "Needs operator", operatorBody, palette, "attention");
 
 	if (worker.lastSummary) {
 		const summary = worker.lastSummary;
@@ -304,7 +311,7 @@ function buildInspectText(worker: WorkerRuntimeState, transcript: string | undef
 			pushInspectList(summaryBody, "Read files:", summary.readFiles.map(sanitizeTerminalText), palette);
 			pushInspectList(summaryBody, "Changed files:", summary.changedFiles.map(sanitizeTerminalText), palette);
 		} else if (summary.readFiles.length || summary.changedFiles.length) {
-			summaryBody.push(palette.muted(`${summary.readFiles.length} files read · ${summary.changedFiles.length} changed · enter for details`));
+			summaryBody.push(palette.muted(`${summary.readFiles.length} files read · ${summary.changedFiles.length} changed · ${detailKey} for details`));
 		}
 		pushInspectBlock(lines, worker.detached ? "Saved summary" : "Summary", summaryBody, palette);
 	}
@@ -324,11 +331,11 @@ function buildInspectText(worker: WorkerRuntimeState, transcript: string | undef
 		pushInspectList(taskBody, "Required checks:", (worker.currentTask.requiredChecks ?? []).map(sanitizeTerminalText), palette);
 		pushInspectList(taskBody, "Context:", worker.currentTask.contextHints.map(sanitizeTerminalText), palette);
 		if (worker.currentTask.pathScope) pushInspectList(taskBody, "Path scope:", worker.currentTask.pathScope.roots.map(sanitizeTerminalText), palette);
-	} else taskBody.push(palette.muted("Full instructions hidden · enter to show details."));
+	} else taskBody.push(palette.muted(`Full instructions hidden · ${detailKey} to show details.`));
 	pushInspectBlock(lines, "Task", taskBody, palette, showDetails ? "details" : "collapsed");
 
 	const assistantText = showDetails ? formatRetainedTranscript(transcript) : "";
-	const assistantBody = showDetails ? (assistantText || "No assistant text captured.").split("\n") : [palette.muted("Retained assistant text hidden · enter to show details.")];
+	const assistantBody = showDetails ? (assistantText || "No assistant text captured.").split("\n") : [palette.muted(`Retained assistant text hidden · ${detailKey} to show details.`)];
 	pushInspectBlock(lines, "Latest assistant text", assistantBody, palette, showDetails ? "tail" : "collapsed", { structured: true });
 	return lines.join("\n");
 }
@@ -871,6 +878,114 @@ class LabeledInput implements Component, Focusable {
 	}
 }
 
+// Keep the target and choices independent of live roster updates. Only the
+// manager can decide whether the captured relay is still pending at delivery.
+class DecisionPanel {
+	private readonly workerId: string;
+	private readonly questions: WorkerRuntimeState["pendingRelayQuestions"];
+	private readonly input = new LabeledInput("Reply: ");
+	private picking: boolean;
+	private index = 0;
+	private choice = 0; // Always start on the empty custom reply, never an approval.
+	private sending = false;
+	private shown = false;
+	private error = "";
+	private paste?: string;
+
+	constructor(worker: WorkerRuntimeState, private send: TeamManager["messageWorker"], private close: (status: string) => void, private redraw: () => void) {
+		this.workerId = worker.workerId;
+		this.questions = structuredClone(prioritizedRelays(worker));
+		this.picking = this.questions.length > 1;
+		this.input.focused = true;
+	}
+
+	handleInput(data: string): void {
+		if (this.sending) return;
+		// A split bracketed paste can contain Enter, arrows or terminal controls.
+		if (this.paste !== undefined || data.startsWith("\x1b[200~")) {
+			const text = this.paste === undefined ? data.substring(6) : this.paste + data;
+			const end = text.indexOf("\x1b[201~");
+			if (end < 0) { this.paste = text.substring(0, 32769); return; }
+			this.paste = undefined;
+			if (!this.picking && !this.choice) {
+				const clean = singleLine(text.substring(0, end).replace(/\r/g, " "));
+				this.input.handleInput(`\x1b[200~${clean}\x1b[201~`);
+			}
+			return;
+		}
+		if (matchesKey(data, "escape")) return this.close("No reply sent");
+		const q = this.questions[this.index]!;
+		const step = matchesKey(data, "up") ? -1 : matchesKey(data, "down") ? 1 : 0;
+		if (step) {
+			if (this.picking) this.index = clamp(this.index + step, 0, this.questions.length - 1);
+			else this.choice = clamp(this.choice + step, 0, q.choices?.length ?? 0);
+			this.shown = false;
+			this.error = "";
+		} else if (matchesKey(data, "enter")) {
+			if (!this.shown) return;
+			if (this.picking) {
+				this.picking = false;
+				this.shown = false;
+				return;
+			}
+			const answer = this.choice ? singleLine(q.choices![this.choice - 1]!) : this.input.getValue().trim();
+			if (!answer) this.error = "Type a reply or select a choice";
+			else if (!q.relayId?.trim()) this.error = "Missing decision ID";
+			else void this.submit(q.relayId, answer);
+		} else if (!this.picking && !this.choice) {
+			this.input.handleInput(data);
+			this.error = "";
+		}
+	}
+
+	private async submit(relayId: string, answer: string) {
+		this.sending = true;
+		try {
+			const result = await this.send(this.workerId, answer, "auto", relayId, undefined, undefined, "user");
+			this.close(result.refreshWarning ?? `Reply sent to ${singleLine(this.workerId)}`);
+		} catch (error) {
+			this.sending = false;
+			this.error = singleLine(error instanceof Error ? error.message : String(error));
+			this.redraw();
+		}
+	}
+
+	render(width: number, rows: number): string[] {
+		const room = Math.max(1, width - 4);
+		const q = this.questions[this.index]!;
+		const owner = relayOwnerLabel(q);
+		const title = `Direct reply · ${singleLine(this.workerId)}`;
+		const footer = this.sending ? [accent("Sending…")] : shortcutRows([
+			...(this.picking || q.choices?.length ? [shortcut("↑↓", this.picking ? "Decision" : "Choice")] : []),
+			shortcut("Enter", this.picking ? "Select" : "Send"), shortcut("Esc", "Cancel"),
+		], room);
+		if (this.error && !this.sending) footer.unshift(danger(this.error));
+		const content = [warningBold(`${owner} · ${singleLine(q.urgency)}`), muted(singleLine(q.relayId ?? ""))];
+		const labels = this.picking ? this.questions.map(item => singleLine(item.question))
+			: ["Custom reply", ...(q.choices ?? []).map(singleLine)];
+		const selected = this.picking ? this.index : this.choice;
+		if (!this.picking) {
+			content.push(...wrapTextWithAnsi(singleLine(q.question), room).map(bold), muted(`Assumption: ${singleLine(q.assumption)}`));
+			if (!this.choice) footer.unshift(...this.input.render(room));
+		}
+		const budget = rows - 2 - footer.length;
+		const hint = room >= 26 ? "Normal chat → orchestrator" : "Chat → orchestrator";
+		if (content.length + 1 < budget) footer.unshift(muted(hint));
+		const available = rows - 2 - footer.length - content.length;
+		this.shown = available > 0 && room >= 16;
+		if (!this.shown) return [truncateToWidth("Enlarge terminal · Esc back", width)];
+		const start = clamp(selected - Math.floor(available / 2), 0, Math.max(0, labels.length - available));
+		for (const [i, label] of labels.slice(start, start + available).entries()) {
+			content.push(selectedRow(label, room, start + i === selected));
+		}
+		if (this.choice && visibleWidth(labels[selected]!) + 2 > room) {
+			this.shown = false;
+			footer.splice(0, 1, warning("Widen or type reply"));
+		}
+		return dashboardFrame(width, rows, content, footer, title);
+	}
+}
+
 function computeOverlayRows(termRows: number): number {
 	// Match the overlay's maxHeight so the returned line count fits the panel
 	// rectangle exactly. Without this, pi-tui truncates our output and the
@@ -987,7 +1102,10 @@ function dashboardActions(state: DashboardState, worker: WorkerRuntimeState | un
 	const navigation: string[] = [];
 	if (worker || state.tab === "cost") {
 		navigation.push(shortcut("↑↓", roster ? "Choose" : activity ? "Select" : "Scroll"));
-		if (roster || activity || inspect) navigation.push(shortcut("Enter", inspect && state.inspectDetailsExpanded ? "Less" : "Details"));
+		const reply = (roster || inspect) && worker && canReply(worker);
+		const detail = inspect && state.inspectDetailsExpanded ? "Less" : "Details";
+		if (reply) navigation.unshift(shortcut("Enter", "Reply"), shortcut("d", detail));
+		else if (roster || activity || inspect) navigation.push(shortcut("Enter", detail));
 		if (roster || inspect) navigation.push(shortcut("3", state.consoleMode === "activity" ? "Activity" : "Raw console"));
 		if (consoleTab || inspect) navigation.push(shortcut("f", (consoleTab ? state.consoleFollow : state.inspectFollow) ? "Pause" : "Follow"));
 	}
@@ -1028,7 +1146,7 @@ function firstFitting(width: number, candidates: string[]): string {
 
 function buildSelectedWorkerHeader(worker: WorkerRuntimeState, width: number): string {
 	const title = singleLine(worker.currentTask?.title ?? "");
-	const status = worker.detached ? "Saved only" : worker.pendingRelayQuestions.length ? "Needs reply" : formatWorkerStatusLabel(worker);
+	const status = worker.detached ? "Saved only" : worker.pendingRelayQuestions.length ? decisionStatus(worker) : formatWorkerStatusLabel(worker);
 	const identity = workerIdentity(worker);
 	return withTrailing(title ? `${identity}  ${bold(title)}` : identity, colorForWorker(worker)(status), width);
 }
@@ -1056,7 +1174,7 @@ interface OverlayTeamManager extends Partial<Pick<TeamManager, "previewModels" |
 	getAssistantTail(workerId: string, fromIndex?: number): AssistantChunk[];
 	onAssistantChunk?(listener: (workerId: string, chunk: AssistantChunk) => void): () => void;
 	onActivityEvent?(listener: (workerId: string, event: WorkerActivityEvent) => void): () => void;
-	messageWorker?(workerId: string, message: string, delivery?: "auto" | "steer" | "follow_up"): Promise<AgentMessageResult>;
+	messageWorker?: TeamManager["messageWorker"];
 	closeWorker?(workerId: string, reason?: string): Promise<unknown>;
 	cancelWorker?(workerId: string): Promise<unknown>;
 	pruneTerminalWorkers?(): Promise<unknown[]>;
@@ -1119,6 +1237,7 @@ export function createTeamDashboardOverlayComponent(
 		helpExpanded: false,
 		costScroll: 0,
 	};
+	let decision: DecisionPanel | undefined;
 	let composer: TaskComposer | undefined;
 	let panel: PlanPanel | undefined;
 	let pruneWarning: { targets: string; shown: boolean } | undefined;
@@ -1180,7 +1299,7 @@ export function createTeamDashboardOverlayComponent(
 	});
 	let receipt: ReturnType<TeamManager["reviewReceipt"]>;
 	const offReview = teamManager.onStateChange?.(() => {
-		if (panel || composer || pruneWarning || state.tab === "workers" || (receipt?.state === "pending" && state.tab === "inspect")) requestRender();
+		if (panel || composer || pruneWarning || state.tab === "workers" || state.tab === "inspect") requestRender();
 	});
 	let disposed = false;
 	const dispose = () => {
@@ -1572,6 +1691,7 @@ export function createTeamDashboardOverlayComponent(
 			const innerWidth = Math.max(1, cap - 4); // outer frame: │ + space + content + space + │
 			const totalRows = computeOverlayRows(tui.terminal.rows);
 			if (panel) return panel.render(cap, totalRows, currentPalette);
+			if (decision) return decision.render(cap, totalRows);
 			const title = innerWidth >= 22 ? "Pi Agents Team · /team" : "Team";
 			if (composer) {
 				// Text input owns the keyboard. Show the return destination, not inactive tab shortcuts.
@@ -1653,6 +1773,11 @@ export function createTeamDashboardOverlayComponent(
 		},
 		handleInput(data: string) {
 			if (disposed) return;
+			if (decision) {
+				decision.handleInput(data);
+				requestRender();
+				return;
+			}
 			if (panel) {
 				void panel.handleInput(data).then(() => { if (!disposed) requestRender(); });
 				return;
@@ -1708,9 +1833,17 @@ export function createTeamDashboardOverlayComponent(
 				return;
 			}
 
-			// Legacy `o` / `d` aliases land you on Inspect (the merged Overview/Deliverable view).
-			// `c` is no longer the Console alias — it's the action-bar close hotkey.
-			if (data === "o" || data === "d") {
+			const worker = currentWorker();
+			if ((state.tab === "workers" || state.tab === "inspect") && worker && canReply(worker) && matchesKey(data, "enter")) {
+				if (!teamManager.messageWorker) return setStatus("Direct replies unavailable");
+				decision = new DecisionPanel(worker, teamManager.messageWorker.bind(teamManager), message => {
+					decision = undefined;
+					if (!disposed) setStatus(message);
+				}, () => { if (!disposed) requestRender(); });
+				requestRender();
+				return;
+			}
+			if (data === "o" || (data === "d" && state.tab !== "inspect")) {
 				state.tab = "inspect";
 				requestRender();
 				return;
@@ -1796,7 +1929,7 @@ export function createTeamDashboardOverlayComponent(
 			}
 
 			if (state.tab === "inspect") {
-				if (matchesKey(data, "enter")) {
+				if (data === "d" || matchesKey(data, "enter")) {
 					state.inspectDetailsExpanded = !state.inspectDetailsExpanded;
 					state.inspectScroll = 0;
 					state.inspectFollow = false;

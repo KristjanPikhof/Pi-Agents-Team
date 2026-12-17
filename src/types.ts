@@ -358,6 +358,7 @@ export interface WorkerUsageAggregate {
 
 export interface RelayQuestion {
 	relayId: string;
+	awaitingUser?: boolean;
 	workerId: string;
 	taskId: string;
 	question: string;

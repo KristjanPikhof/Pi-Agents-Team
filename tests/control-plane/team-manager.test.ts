@@ -600,6 +600,88 @@ for (const delivery of ["steer", "follow_up"] as const) {
 	});
 }
 
+test("user decisions reopen, survive sibling replies and replay, and attribute only accepted answers", async t => {
+	const { team, workerId, transport, options, pending, a, b } = await openRelayPair();
+	t.after(() => team.dispose());
+	let notified = false;
+	team.onStateChange(state => {
+		notified ||= state.relayQueue.some(q => q.relayId === a.relayId && q.awaitingUser);
+	});
+	const receipts = () => team.getWorkerActivity(workerId)!.filter(event => event.sourceEvent === "relay_answered");
+	const first = team.requestUserDecision(workerId, a.relayId);
+	assert.ok(notified);
+	assert.deepEqual(first, { ...a, awaitingUser: true });
+	assert.deepEqual(team.requestUserDecision(workerId, a.relayId), first);
+	assert.deepEqual(pending(), [first, b]);
+	const second = team.requestUserDecision(workerId, b.relayId);
+	options.queueDisposition = "handled";
+	await assert.rejects(team.messageWorker(workerId, "private", "steer", b.relayId, undefined, undefined, "user"), /handled/i);
+	assert.deepEqual(pending(), [first, second]);
+	assert.deepEqual(receipts(), []);
+	options.queueDisposition = "queued";
+	await settleTransport(transport);
+	const reply = team.messageWorker(workerId, "private", "auto", b.relayId, undefined, undefined, "user");
+	assert.throws(() => team.requestUserDecision(workerId, b.relayId), /in flight/);
+	assert.equal((await reply).delivery, "prompt");
+	assert.throws(() => team.requestUserDecision(workerId, b.relayId), /stale/);
+	transport.completePrompt("relay_question: Allow A?\nrelay_question: Allow B?");
+	await waitForMicrotasks();
+	assert.deepEqual(pending(), [first]);
+	await team.messageWorker(workerId, "another private answer", "steer", a.relayId);
+	assert.deepEqual(pending(), []);
+	assert.deepEqual(receipts().map(event => event.summary), [`Answered by user · ${b.relayId}`, `Answered by orchestrator · ${a.relayId}`]);
+	assert.doesNotMatch(JSON.stringify([receipts(), team.snapshot()]), /private/);
+});
+
+test("routed targeted wake rejects a decision replaced during model preflight", async t => {
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+	transport.setState({ model: { provider: "custom", id: "chat" } });
+	const workerManager = new WorkerManager(() => new MockWorkerHandle(transport));
+	const team = new TeamManager({ workerManager, config: {
+		...DEFAULT_TEAM_CONFIG, modelRouting: { enabled: true, rules: { inspect: "custom/chat" } },
+	} });
+	t.after(() => team.dispose());
+	await team.delegateTask({ title: "inspect", goal: "inspect", profileName: "reviewer", cwd: process.cwd(), taskClass: "inspect" });
+	transport.completePrompt("relay_question: First?");
+	await settleTransport(transport);
+	const original = team.getWorkerStatus("w1")!.pendingRelayQuestions[0]!;
+	const verify = workerManager.verifyReuseModel.bind(workerManager);
+	t.mock.method(workerManager, "verifyReuseModel", async () => {
+		const current = await verify("w1");
+		transport.completePrompt("relay_question: Replacement?");
+		await waitForMicrotasks();
+		return current;
+	});
+	await assert.rejects(team.messageWorker("w1", "yes", "auto", original.relayId), /stale/);
+	assert.equal(transport.commands.filter(c => c.type === "prompt").length, 1);
+	assert.equal(team.getWorkerStatus("w1")!.pendingRelayQuestions[0]?.question, "Replacement?");
+	assert.throws(() => team.requestUserDecision("w1", original.relayId), /stale/);
+});
+
+test("reuse refuses pending decisions before stats and when they arrive during refresh", async t => {
+	const { workerManager, transports } = createMockWorkerManager({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager });
+	t.after(() => team.dispose());
+	const task = { title: "Inspect", goal: "inspect", profileName: "reviewer", cwd: process.cwd() };
+	const { worker } = await team.delegateTask(task);
+	const transport = transports[0]!;
+	await settleTransport(transport);
+	const refresh = t.mock.method(workerManager, "refreshStats", async () => {
+		transport.completePrompt("relay_question: Proceed?");
+		await waitForMicrotasks();
+	});
+	const reuse = () => team.delegateTask({ ...task, reuseWorkerId: worker.workerId });
+	await assert.rejects(reuse(), /pending decision/);
+	const question = team.getWorkerStatus(worker.workerId)!.pendingRelayQuestions[0]!;
+	team.requestUserDecision(worker.workerId, question.relayId);
+	await assert.rejects(reuse(), /pending decision/);
+	assert.equal(refresh.mock.callCount(), 1);
+	assert.equal(transport.commands.filter(c => c.type === "prompt").length, 1);
+	assert.equal(team.getWorkerStatus(worker.workerId)!.currentTask?.taskId, worker.currentTask?.taskId);
+	await team.closeWorker(worker.workerId);
+	assert.throws(() => team.requestUserDecision(worker.workerId, question.relayId), /exited/);
+});
+
 test("duplicate-only relay replays do not replace unrelated pending decisions", async () => {
 	const { team, workerId, transport, pending, a, b } = await openRelayPair();
 	await team.messageWorker(workerId, "no", "steer", b.relayId);

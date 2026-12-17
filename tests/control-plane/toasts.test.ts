@@ -29,7 +29,7 @@ test("notification wording helpers use compact/action-oriented copy", () => {
 	assert.equal(formatWorkerTerminalToast({ workerId: "w2", profileName: "reviewer", status: "aborted" }), "w2 (reviewer) cancelled");
 	assert.equal(formatWorkerTerminalToast({ workerId: "w3", profileName: "oracle", status: "error" }), "w3 (oracle) failed");
 	assert.equal(formatWorkersTerminalToast([{ workerId: "w3", status: "error" }, { workerId: "w1", status: "completed" }]), "2 workers done: w1 complete, w3 failed");
-	assert.equal(formatRelayToast({ workerId: "w4", profileName: "reviewer" }, "Should I proceed?"), "Reply to w4 (reviewer): Should I proceed?");
+	assert.equal(formatRelayToast({ workerId: "w4", profileName: "reviewer" }, "Should I proceed?"), "Awaiting you · w4 (reviewer): Should I proceed? · Reply in chat or /team");
 	assert.equal(formatCommandWarning("Unknown worker: w99"), "Warning — Unknown worker: w99");
 });
 
