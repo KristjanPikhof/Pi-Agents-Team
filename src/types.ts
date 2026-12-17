@@ -213,6 +213,7 @@ export interface TeamProjectDisplayConfig {
 }
 
 export interface TeamProjectConfigFile {
+	templates?: WorkflowTemplate[];
 	workerBudgetUsd?: number;
 	modelRouting?: { enabled: boolean; rules: Record<string, string> };
 	schemaVersion: typeof TEAM_PROJECT_SCHEMA_VERSION;
@@ -306,6 +307,13 @@ export interface WorkflowStep {
 	id: string;
 	needs: string[];
 	brief: Omit<TaskBrief, "cwd"> & { expectedOutput: string };
+}
+
+export interface WorkflowTemplate {
+	name: string;
+	inputs: Record<string, string>;
+	workspace: "session" | "worktree";
+	plan: WorkflowPlan;
 }
 
 export interface WorkflowPlan {
@@ -441,6 +449,7 @@ export interface TeamUiState {
 }
 
 export interface TeamConfig {
+	templates?: WorkflowTemplate[];
 	workerBudgetUsd?: number;
 	modelRouting?: TeamProjectConfigFile["modelRouting"];
 	version: typeof TEAM_STATE_VERSION;

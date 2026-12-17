@@ -1095,7 +1095,7 @@ interface OverlayTeamManager extends Partial<Pick<TeamManager, "previewModels" |
 	pruneTerminalWorkers?(): Promise<unknown[]>;
 	delegateTask?(request: DelegateTaskRequest): Promise<unknown>;
 	routingMode?: "team" | "solo";
-	config?: Pick<TeamManager["config"], "profiles">;
+	config?: Pick<TeamManager["config"], "profiles" | "templates">;
 	listWriteOwners?: TeamManager["listWriteOwners"];
 	reviewReceipt?: TeamManager["reviewReceipt"];
 	listWorktrees?: TeamManager["listWorktrees"];
@@ -1242,7 +1242,7 @@ export function createTeamDashboardOverlayComponent(
 					if (started) draft.started();
 					finish();
 				} else if (started) setStatus("Plan started · [l] plan");
-			}, draft?.seed, draft?.signal);
+			}, draft?.seed, draft?.signal, draft ? undefined : teamManager.config?.templates);
 			updateConsoleAnimation(false);
 		} catch (error) {
 			if (draft) { finish(); return; }

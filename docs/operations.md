@@ -96,6 +96,12 @@ Set `reviewerProfile` on the writer for fresh independent review, optional repai
 
 ## Run a dependency plan
 
+Define reusable [workflow templates](profiles.md#workflow-templates) in the active `agents-team.json` and reload. Invalid definitions disable delegation; correct the file rather than regenerating it. Template check names are requests for evidence, not commands or consent.
+
+In a positively trusted TUI session open `/team` → `l` (then `n` if monitoring a plan). Ctrl+T cycles configured templates and the blank editor, **replacing the draft**. This option is absent from tool-seeded drafts. Edit the JSON input values and press Enter. Scroll through the expanded steps, scopes, routes, dependencies, checks and workspace. `b` edits the goals by step ID, `e` returns to inputs and discards goal overrides. Neither can change roles or opt-ins. Press Enter to revalidate. Esc cancels without launching.
+
+For templates requesting review, `v` allows sharing changes (including deletions), one scoped repair and recheck per reviewed step. This does not start work. Then `y` launches in the session checkout or `i` previews isolation and uppercase `I` creates and launches. A `worktree` template requires `i` then `I`; `y` cannot substitute. Edits and changed previews clear approvals. Trust, team mode, model and scope are checked again on submission. Local check commands still require separate approval. See the [seven-step example](profiles.md#example-reviewed-parser-change).
+
 In `/team` press `l` (lowercase L), then `n` if an earlier plan is showing. Paste JSON locally; a bracketed paste replaces the whole draft (32,768 characters max). Replace the example roles with configured ones. When explicitly requested, `delegate_task` with `plan: true` and ordinary title, goal, profileName and expectedOutput opens this editor seeded with one step. Do not send the graph through chat or tool arguments: Pi records those independently.
 
 ```json

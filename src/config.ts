@@ -112,7 +112,30 @@ const ModelRoutingSchema = Type.Object({
 		{ additionalProperties: false, maxProperties: 64 }),
 }, { additionalProperties: false });
 
+const identifier = Type.String({ pattern: "^[a-zA-Z][\\w-]{0,31}$" });
+const templateList = Type.Array(Type.String(), { maxItems: 128 });
+const templates = Type.Optional(Type.Array(Type.Object({
+	name: identifier,
+	inputs: Type.Record(identifier, Type.String({ maxLength: 256 }), { additionalProperties: false, maxProperties: 16 }),
+	workspace: Type.Union([Type.Literal("session"), Type.Literal("worktree")]),
+	plan: Type.Object({
+		parallelism: Type.Integer({ minimum: 1, maximum: 4 }),
+		steps: Type.Array(Type.Object({
+			id: identifier, needs: Type.Array(identifier, { maxItems: 15 }),
+			brief: Type.Object({
+				profileName: Type.String(), reviewerProfile: Type.Optional(Type.String()), taskClass: Type.Optional(identifier),
+				title: Type.String(), goal: Type.String(), expectedOutput: Type.String(),
+				acceptanceCriteria: Type.Optional(templateList), requiredChecks: Type.Optional(templateList), contextHints: Type.Optional(templateList),
+				pathScope: Type.Optional(Type.Object({
+					roots: templateList, allowWrite: Type.Boolean(), allowReadOutsideRoots: Type.Literal(false),
+				}, { additionalProperties: false })),
+			}, { additionalProperties: false }),
+		}, { additionalProperties: false }), { minItems: 1, maxItems: 16 }),
+	}, { additionalProperties: false }),
+}, { additionalProperties: false }), { maxItems: 16 }));
+
 export const TeamProjectConfigSchema = Type.Object({
+	templates,
 	workerBudgetUsd: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: Number.MAX_VALUE })),
 	modelRouting: Type.Optional(ModelRoutingSchema),
 	schemaVersion: Type.Optional(Type.Number()),
@@ -236,6 +259,7 @@ export const TeamUiStateSchema = Type.Object({
 });
 
 export const TeamConfigSchema = Type.Object({
+	templates,
 	workerBudgetUsd: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: Number.MAX_VALUE })),
 	modelRouting: Type.Optional(ModelRoutingSchema),
 	version: Type.Literal(TEAM_STATE_VERSION),

@@ -1666,6 +1666,34 @@ test("plan retry confirmation rechecks live owners and prerequisite run identity
 	}
 });
 
+test("template edits cannot inject authority, bypass trust or dispatch in solo mode", async t => {
+	const brief = { title: "Read", goal: "Inspect {{part}}", expectedOutput: "Notes", profileName: "explorer" };
+	const config = structuredClone(DEFAULT_TEAM_CONFIG);
+	config.templates = [{ name: "scan", inputs: { part: "parser" }, workspace: "session",
+		plan: { parallelism: 1, steps: [{ id: "read", needs: [], brief }] } }];
+	const team = new TeamManager({ config, workerManager: new WorkerManager(() => new MockWorkerHandle(new MockWorkerTransport({ autoCompletePrompt: false }))) });
+	t.after(() => team.dispose());
+	let trusted = true;
+	const component = createTeamDashboardOverlayComponent({ terminal: { rows: 35, columns: 120 } }, team, team.snapshot(), () => {},
+		{ launchDefaults: () => ({ projectTrusted: trusted }) });
+	t.after(() => component.dispose());
+	const show = () => renderPlain(component, 110).join("\n");
+	const send = (keys: string) => { for (const key of keys) component.handleInput(key); };
+	const paste = (input: unknown) => component.handleInput(`\x1b[200~${JSON.stringify(input)}\x1b[201~`);
+	send("l\x14\r"); assert.match(show(), /Inspect parser/);
+	send("b"); assert.match(show(), /edit goals/);
+	for (const goals of [{ read: "{{bad}}" }, { read: "x", profileName: "fixer" }, { read: "$(id)" }]) {
+		paste(goals); send("\r"); assert.match(show(), /Error:/);
+	}
+	paste({ read: "Trace the lexer" }); send("\ry"); assert.match(show(), /Trace the lexer/);
+	trusted = false; send("y"); assert.match(show(), /trusted team/);
+	trusted = true; team.setRoutingMode("solo"); send("y"); assert.match(show(), /routing unavailable/);
+	assert.equal(team.planView(), undefined);
+	team.setRoutingMode("team"); send("y"); await new Promise(resolve => setImmediate(resolve));
+	assert.equal(team.listWorkers()[0]?.currentTask?.goal, "Trace the lexer");
+	assert.equal(brief.goal, "Inspect {{part}}");
+});
+
 test("plan confirmation detects a new write owner and solo before dispatch", async t => {
 	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(new MockWorkerTransport({ autoCompletePrompt: false }))) });
 	t.after(() => team.dispose());

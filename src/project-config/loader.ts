@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve, relative } from "node:path";
 import { Value } from "typebox/value";
+import { expandTemplate } from "../control-plane/workflow-template.js";
 import { CURRENT_SCAFFOLD_VERSION, DEFAULT_TEAM_CONFIG, TeamProjectConfigSchema } from "../config.js";
 import {
 	DEFAULT_MODEL_SENTINEL,
@@ -56,6 +57,7 @@ function cloneProfile(profile: TeamProfileSpec): TeamProfileSpec {
 function cloneTeamConfig(config: TeamConfig): TeamConfig {
 	return {
 		...config,
+		templates: undefined,
 		orchestration: {
 			...config.orchestration,
 			systemPromptNotes: [...config.orchestration.systemPromptNotes],
@@ -946,6 +948,18 @@ export function loadActiveTeamConfig(options: LoadActiveTeamConfigOptions = { cw
 		});
 	}
 
+	const templates = winningLayer?.parsed.templates;
+	const names = new Set<string>();
+	for (const template of templates ?? []) {
+		try {
+			if (names.has(template.name)) throw new Error("Duplicate template name.");
+			names.add(template.name);
+			expandTemplate(template, template.inputs, profiles, options.cwd);
+		} catch {
+			diagnostics.push(makeDiagnostic("error", "invalid_template", `Invalid workflow template: ${template.name}. Check names, inputs, graph and role scopes.`, "templates"));
+		}
+	}
+
 	if (diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
 		// Include non-winning fatal diagnostics so the user sees both broken
 		// layers in the error report.
@@ -1016,6 +1030,7 @@ export function loadActiveTeamConfig(options: LoadActiveTeamConfigOptions = { cw
 		status: "project",
 		config: {
 			...baseConfig,
+			templates,
 			modelRouting: routing?.enabled ? routing : undefined,
 			workerBudgetUsd: winningLayer.parsed.workerBudgetUsd,
 			safety: {

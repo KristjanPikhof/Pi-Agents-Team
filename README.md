@@ -75,6 +75,8 @@ In TUI sessions that support editor autocomplete, type `@` to complete tracked w
 
 ### Dependency plans (TUI, opt in)
 
+Optional [workflow templates](docs/profiles.md#workflow-templates) live alongside roles in the winning trusted configuration. They are data, never startup actions. In a trusted `/team` → `l` draft, Ctrl+T cycles templates. Edit inputs, press Enter to preview, then `b` to edit goals. Confirm review with `v` if requested and launch with `y` or `i` then `I` for isolation. Keep inputs free of secrets. [Seven-step example](docs/profiles.md#example-reviewed-parser-change)
+
 Open `/team`, press `l` (lowercase L), paste a [JSON plan](docs/operations.md#run-a-dependency-plan), then Enter to preview and `y` to confirm. `delegate_task` with `plan: true` opens the same local editor seeded with one brief. Never send the graph as a tool argument. Plans run 1–16 fresh steps, up to four at once. Success requires one canonical `<final_answer>` from the original ordinary prompt or a current independent approval. Waking a settled worker cannot complete its old dependency or preserve its retry. Reopen `l` for owners, blockers, cancellation and eligible retries. Cancelling a reviewed step holds its slot until the active writer, reviewer or repair worker finishes cleanup. Plans are session-only and never replayed.
 
 Optional [model routing](docs/profiles.md#task-class-model-routing) previews explicit, role, task-class or live host selection before dispatch. It verifies the selected model before waking a worker, including broadcasts, and never switches providers to rescue an unavailable route.
