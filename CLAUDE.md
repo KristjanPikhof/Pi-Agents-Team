@@ -37,7 +37,15 @@ Single test: `npx tsx --test tests/runtime/worker-manager.test.ts`; avoid `npm t
 
 Commands: `/team`, `/team-steer`, `/team-stop`, `/team-copy`, `/team-result`, `/team-enable`, `/team-init`.
 Tools: `delegate_task`, `agent_status`, `agent_result`, `agent_message`, `ping_agents`, `wait_for_agents`, `agent_cancel`.
-`/team`: Workers/Inspect/Console/Cost tabs; active refresh on open; Console defaults to Activity with auto-follow. Colored, bold tool names lead muted summaries; status/duration align right, selected rows use Pi’s `selectedBg`, running indicators stop on terminal/close; `↑`/`↓` select rows, `enter` toggles details, errors stay expanded. `f`/`G` resumes following; `r` toggles Raw in Console and refreshes elsewhere; `?` shows all footer actions. Workers aligns wide columns and stacks narrow tasks. Inspect `enter` toggles full details (collapsed initially); copies always keep the retained tail. Cost pins totals and adapts tables to labelled blocks.
+
+`/team` refreshes worker state on open. Press `?` for available actions.
+
+- **Workers and Inspect:** Enter replies to a live question if present. Otherwise it opens or toggles details. `d` inspects without replying. `/team reply` selects a pending question across workers. `m` and `s` don't resolve decisions.
+- **Workers:** Align wide columns and stack narrow tasks. **Inspect:** Start with details collapsed. Copies always keep the retained tail.
+- **Console:** Start in Activity with auto-follow. `↑`/`↓` select rows, Enter toggles details and errors stay expanded. `f`/`G` resumes following. `r` toggles Raw here and refreshes elsewhere.
+- **Activity rows:** Use bold, colored tool names, muted summaries, right-aligned status and duration, and Pi's `selectedBg` for selection. Stop running indicators on terminal status or close.
+- **Cost:** Pin totals and switch tables to labelled blocks on narrow screens.
+
 Do not re-add without discussion: `/team-status`, `/agents`, `/ping-agents`, `/team-on`, `/team-off`, `/team-cost`, `/team-prune`, `/team-disable`, `/agent-cancel`, `/agent-close`, `/agent-steer`, `/agent-followup`, `/agent-result`.
 
 ## Load-bearing invariants
@@ -48,16 +56,19 @@ Do not re-add without discussion: `/team-status`, `/agents`, `/ping-agents`, `/t
 - Keep `awaitingSettlement` internal to `WorkerRuntimeRecord`, non-persisted, and absent from `WorkerRuntimeState` and public status/result unions. While set, `get_state` with `isStreaming: false` must not bypass the guard, including compaction, retry, queued-follow-up, and continuation sequences.
 - Terminal precedence: abort, error, prompt rejection, and process exit clear the settlement guard and beat late `agent_settled`. Ignore duplicate settlement/idle events after the first valid transition so waits, results, UI, and toasts observe one completion.
 - Prompt rejection: `promptWorker` marks `running`; rejection marks `error`, emits state, rethrows.
-- Terminal workers reject messages; `idle`/`waiting_followup` accept fresh prompts.
+- `idle` is terminal for waits but can accept a fresh prompt if still attached. `waiting_followup` can also wake. `completed`, `aborted`, `error` and `exited` reject messages.
 - Worker tools use exact names; reject patterns, additive selectors, commas, and whitespace. Exclude unlisted MCP tools. `--no-extensions` disables built-ins too; required built-ins go in explicit worker extensions.
 - Tool Activity keeps finite non-negative Pi `durationMs` in memory; display it ahead of arrival-time estimates and include it in copies.
 - A fresh RPC prompt with disposition `handled` fails promptly; it must not await a nonexistent settlement.
 - Delivery union: `"steer" | "follow_up" | "prompt"`. Idle/waiting `/team-steer`, even `--queue`, upgrades to `prompt`; overlay steer/message must not pre-block idle/waiting.
-- `wait_for_agents`: `all_terminal | relay_raised | timeout | aborted`; prefer wait over polling. `relay_raised` returns new relay questions since the baseline. Between `agent_end` and `agent_settled`, waits must not return `all_terminal`, results/completion notifications stay non-terminal, and reuse stays rejected; settlement unlocks all four.
+- Prefer `wait_for_agents` over polling. With the session inbox, unseen decisions (`relay_raised`) take priority over `all_terminal`, even if raised before waiting. A timeout, cancelled wait (`aborted`) or empty registry (`no_workers`) is not completion. An explicit unknown ID is an error.
+- Until settlement, keep a running worker out of terminal results, completion notifications and reuse. After `all_terminal`, check each result and any pending decisions. Settlement alone doesn't establish success, approval or reuse eligibility.
+- The orchestrator handles routine choices. Only questions escalated to the user trigger decision warnings. Esc or unavailable UI leaves the question open. Don't repeat a deferred prompt or treat silence as consent.
+- Match replies by worker and exact `relayId`. Acknowledge only successful delivery. Don't resend after a refresh warning. Record the actor, not the answer, in Activity. Never persist decision answers or widen permissions via a reply.
 - Keep all relay-placeholder guards: `PLACEHOLDER_RELAY_VALUES`, relay-toast guard, worker prompt wording.
 - `buildWorkerSummaryFromText` aliases are intentional: `read_files`/`changed_files` and `files_read`/`files_changed`.
 - Close/cancel/prune: cancel non-terminal streams/processes; close idle/waiting RPC handles and maps exit to `exited`; prune removes terminal registry entries, disposes handles, folds usage into `prunedWorkerUsageTotals` once. No auto-prune.
-- Reuse: only idle/waiting after `agent_settled`, with the same launch-affecting settings (`profile`, `model`, tools, cwd, prompt path, extension mode, thinking level, skills, trust/extensions). Refresh stats first; reject `contextPercent >= 80` or `contextRemainingTokens <= 32768`.
+- Reuse requires an attached, non-isolated `idle` or `waiting_followup` worker with no pending decisions and the same launch-affecting settings (`profile`, `model`, tools, cwd, prompt path, extension mode, thinking level, skills, trust/extensions). Refresh stats first; reject `contextPercent >= 80` or `contextRemainingTokens <= 32768`.
 - Restore/reload: restored live workers become `exited`; never reattach old RPC processes. `session_start` sets `reloading = true`; tools and `/team-enable` call `ensureNotReloading()`.
 - Broadcasts swallow per-worker errors and return per-worker results.
 
@@ -78,12 +89,12 @@ Do not re-add without discussion: `/team-status`, `/agents`, `/ping-agents`, `/t
 
 ## Config and launch
 
-- Config precedence is file presence. Nearest project `.pi/agent/agents-team.json` beats global `~/.pi/agent/agents-team.json`, even invalid. Active invalid config disables delegation; non-winning fatal parse is diagnostic-only.
+- Config precedence is file presence. Ignore project config until trusted. The nearest trusted project `.pi/agent/agents-team.json` replaces global `~/.pi/agent/agents-team.json`, even if invalid. Active invalid config disables delegation; non-winning fatal parse is diagnostic-only.
 - Freshness toasts inspect only `LoadedTeamProjectConfig.activeConfigFreshness`: project-local, then global, then none. Dedup key = active scope + `scaffoldVersion` or `unknown`, stored via `Symbol.for("pi-agents-team.scaffoldFreshnessToasts")` on `globalThis`.
 - `schemaVersion` and `scaffoldVersion`: `src/project-config/versions.ts`. Schema = parsing contract; scaffold = active-config freshness. Lifecycle, Pi compatibility, thinking `max`, and cost pass-through work do not by themselves change `TEAM_STATE_VERSION`, `TEAM_PROJECT_SCHEMA_VERSION`, or `TEAM_SCAFFOLD_VERSION`.
 - Worker Pi preflight: source the host from Pi's exported `VERSION`; require a parseable worker version `>=1.1.0` before RPC spawn. Cache/coalesce by resolved command plus CLI entrypoint prefix. Old, missing, failed, or malformed probes are fatal; supported host/worker mismatches warn once per session and remain non-fatal. Do not require exact patch equality or add an upper bound.
 - Bad `roles.<name>.thinkingLevel`: drop field, warn, keep role. Launch cascade: explicit request -> role default -> live `pi.getThinkingLevel()` -> `medium`; `max` is accepted but model-dependent, and the existing clamp toast fires if effective differs. Do not change built-in defaults merely to support `max`.
-- Path scope is prompt convention, not OS sandbox. It blocks bad delegations but cannot contain bash/network/subprocesses/worker behavior.
+- Path scope is a launch check and prompt convention, not an OS sandbox. Explicit task roots expand `~` and `~/…`; use `./~` for a literal directory. Configured role roots resolve from the project root or global config directory without tilde expansion.
 - User prompt strings are length-capped, sanitized, fenced, and wrapped in `<!-- BEGIN available-profiles -->` sentinels.
 - Config writes use `src/util/backup.ts#atomicWriteFileSync`; `/team-enable` shallow-merges roles, `enabled`, `workerAccess`, `display`.
 - Team profile names come from active config. Pi skills are separate `delegate_task.skills`; never bake installed skill names into prompts/examples/default roles.

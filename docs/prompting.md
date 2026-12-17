@@ -43,42 +43,46 @@ Provider/model extensions are role config, not prompt routing. Declare them as `
 
 ### Context-aware reuse
 
+For writers, pass the narrowest authorized `delegate_task.pathScopeRoots` with `pathScopeAllowWrite: true`. In explicit task roots, `~` and `~/…` mean the current user's home; `~other` is rejected. In configured role roots, `~` is a literal directory under the config layer root. Neither spelling changes the role's permissions or project containment rules.
+
 For overlapping writers, narrow the request or wait for settlement. Only retry a delegation or wake with the reported `writeScopeOverride` token after explicit approval for that overlap. The token grants no path permissions.
 
-Before non-trivial reuse, the orchestrator should inspect fresh status/usage (`agent_status` or active `ping_agents`). Same-scope reuse is normal below 50% context, cautious from 50-70%, and discouraged above 70%. At or above 80% context, or at/below 32768 remaining tokens, `delegate_task.reuseWorkerId` rejects and tells the orchestrator to delegate fresh. Unknown context is allowed by the runtime but should bias toward fresh workers for long, exploratory, or multi-lane work.
+Reuse only a live `idle` or `waiting_followup` worker with no pending decisions and matching profile and launch settings. Answer open questions on the existing task first; never use `reuseWorkerId` to reply.
+
+Before non-trivial reuse, inspect fresh status/usage (`agent_status` or active `ping_agents`). Same-scope reuse is normal below 50% context, cautious from 50-70%, and discouraged above 70%. At or above 80% context, or at/below 32768 remaining tokens, `delegate_task.reuseWorkerId` rejects and tells the orchestrator to delegate fresh. Unknown context is allowed by the runtime but should bias toward fresh workers for long, exploratory, or multi-lane work.
 
 The prompt also tells the orchestrator not to add more lanes to a saturated worker: independent lanes should fan out as fresh workers rather than being stacked onto one warm session. This preserves context quality without introducing any auto-compact behavior.
 
 ### Wait, don't poll
 
-The loop after `delegate_task`:
+After delegation or a wake, call `wait_for_agents` with the worker IDs. Omit them to target all workers tracked at that moment. Read `details.reason`:
 
-1. Call `wait_for_agents` with the new worker ids. No orchestrator polling is needed. Workers and idle cache warming can still incur charges. Returns on one of four reasons:
-   - `all_terminal`: every target reached a terminal status (`idle`, `completed`, `aborted`, `error`, `exited`).
-   - `relay_raised`: at least one worker has an unseen decision, possibly raised before the wait or just before settlement; other targets may still be running.
-   - `timeout`: default 5 min elapsed.
-   - `aborted`: the wait was cancelled.
-2. If `reason === "relay_raised"`, read `details.newRelays` (each entry includes `workerId`, `profileName`, `taskId`, `relayId`, `question`, `urgency`, `assumption` and optional `choices`), answer each via `agent_message` with the matching `workerId`, `relayId` and an explicit `message` (auto-routed), then call `wait_for_agents` again with the same ids to go back to sleep. Do **not** wait for every worker to finish before answering a mid-flight relay.
-3. If `reason === "all_terminal"`, call `agent_result` once per worker and synthesize.
+| Reason | Next step |
+|---|---|
+| `relay_raised` | Handle `details.newRelays` now, even if the worker is already idle. An unseen decision takes priority over `all_terminal`, including one raised before the first wait. |
+| `all_terminal` | Read `agent_result` once per worker. Check pending questions, diagnostics and the current deliverable before synthesizing. Terminal status alone proves neither success nor readiness for reuse. |
+| `timeout` | Five minutes by default. Wait again for active work or inspect status once. |
+| `aborted` | The wait was cancelled, not necessarily the workers. Check what still needs supervision. |
+| `no_workers` | The tool had no targets. Check delegation; an explicit unknown or removed ID is an error instead. |
 
-`agent_settled.aborted: true` counts as a terminal worker, not a successful result. Inspect `agent_result` for the cancellation diagnostic and any partial output before deciding whether to delegate again. A worker input extension that handles a fresh prompt without starting a run produces an error immediately.
+**Handle each decision, including those from manually launched workers:**
 
-Handle technical choices and recoverable problems within the authorized brief. Only when authority or intent is missing, use `agent_message` with `askUser: true`, the exact worker and relay IDs, and a short explanation in `message`. The explanation is not an answer. If deferred, continue unrelated work and ask in chat rather than opening the same dialog again. Check `agent_status` before forwarding a chat reply: the user may have replied directly. Never infer consent or widen a worker’s scope.
+1. **Decide within the brief.** Resolve technical choices and recoverable blockers from evidence. Send `agent_message` with the exact `workerId`, `relayId` and an explicit answer in `message`. An ordinary steer or follow-up without the ID does not answer a question.
+2. **Escalate only missing authority or unclear intent.** Use the same IDs with `askUser: true` and explain why in `message`. The user’s selection goes directly to the worker, not your explanation. Never infer consent or expand the worker’s scope through a reply.
+3. **If deferred, leave it pending.** Continue independent work and ask in chat. Do not reopen the dialog or wait for that question to wake you again. Before forwarding a clear chat answer, check `agent_status`: the user may have replied directly or the worker may have replaced the question. Use only the current matching ID.
+4. **Resume supervision.** After delivery, wait again for resumed work. A delivery failure does not acknowledge the question; recheck status. Never resend an accepted answer because of a refresh warning.
 
-The extension tracks which pending relay references have already surfaced in waits. A replacement decision wakes even if the count stays unchanged. Already-answered replays do not. Use the new reference; an ordinary message does not acknowledge a decision. A delivery failure leaves the question pending. A refresh warning after delivery is not a reason to resend.
-
-Avoid looping `ping_agents`, sleeping in bash, spawning workers to check on other workers, and treating `interim=` text as a result. Do not duplicate an active assignment. Independent orchestrator work and direct verification are allowed when useful, with clear file ownership.
+Avoid polling `ping_agents`, sleeping in bash or delegating status checks. Active workers and idle cache warming can still incur charges.
 
 ### Reading status
 
-- `running` means not done. `interim=` text is a streaming fragment, not a result.
-- A worker is done only when its status is `idle`, `completed`, `exited`, `aborted`, or `error`. These are terminal states, not a guarantee of success. Unresolved provider failures and output-limit stops settle to `error`; aborted responses settle to `aborted`.
-- Retries and compaction remain active work until Pi settles. Do not duplicate the assignment during a quiet recovery interval.
-- A worker with `status=idle` and an empty `<final_answer>` is "ran but produced no output." Re-delegate, steer, or cancel, don't pretend it succeeded.
+- `starting`, `running` and `waiting_followup` are non-terminal. `agent_end` ends one loop; retries, compaction and queued turns can continue. Do not duplicate quiet work or use `interim=` as a result.
+- `idle`, `completed`, `exited`, `aborted` and `error` are terminal. Successful idle requires `agent_settled`. An abort, unresolved provider failure or output limit can leave partial output. A fresh prompt handled without a run fails immediately.
+- An idle worker may still need a decision. If the current `<final_answer>` is missing or incomplete, request the missing work, narrow the task or verify directly.
 
 ### Worker toasts are UI-only
 
-When workers reach a terminal state, the extension shows transient toasts (`✓ N workers finished: w1, w2…`). These are not part of the orchestrator's conversation. The orchestrator must not reply to them or re-call `agent_result` after it already has the summary.
+Start and terminal toasts are batched. Pending questions suppress the terminal toast; only questions escalated to the user trigger a relay warning. Do not answer toasts or reread results because of them. A separate supervision message is a cue to check `agent_status`, not authorization to act.
 
 ## Dependency handoff
 
@@ -112,7 +116,7 @@ Each role uses short, machine-friendly fields:
 
 Canonical file-list labels are `read_files` and `changed_files`. The summary parser still accepts legacy aliases such as `files_read`, `files_changed`, and display labels like `Read files`, but new prompts and examples should use the canonical labels.
 
-Group each one-line `relay_question:` with its own `assumption:`, optional `urgency:` (`low`, `medium`, `high`) and optional `choices:` bullet list. Send up to three decisions together. An assumption is not approval: ask the user if the decision exceeds the orchestrator's authority. Never reply with a default on the user's behalf. The worker receives the matched question, assumption, urgency and choices as quoted JSON context. Only the separate `Answer:` section conveys the orchestrator's decision.
+Group each one-line `relay_question:` with its own `assumption:`, optional `urgency:` (`low`, `medium`, `high`) and optional `choices:` bullet list. Send up to three decisions together. An assumption is not approval. Leave escalation to the orchestrator; never substitute a default for consent. The worker receives the matched question, assumption, urgency and choices as quoted JSON context. Only the separate `Answer:` section conveys the orchestrator's decision.
 
 A fresh prompt on an idle worker invalidates the previous answer. Do not infer success from a retained tail, an old receipt or a saved summary after reload. A failed or declined required check blocks review even when the worker reports a pass.
 

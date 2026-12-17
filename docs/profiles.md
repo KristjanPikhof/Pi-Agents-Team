@@ -1,8 +1,8 @@
 # Roles (agents-team.json)
 
-**TL;DR.** Pi Agents Team ships with seven default worker roles. Drop a file at `.pi/agent/agents-team.json` to customize them, add new ones, or cut the list down. The orchestrator only delegates to roles that exist in the loaded config, so the file is a direct knob on what your team of workers can do.
+You can use all seven built-in roles without a config file. To customize them, run `/team-init local` in your project, edit `.pi/agent/agents-team.json`, then run `/reload`.
 
-The fastest path: run `/team-init` in a repo, edit the resulting file, run `/reload`. Done.
+**Save any results you need before reloading.** Pi disconnects live workers on reload.
 
 ## When to reach for this
 
@@ -12,7 +12,7 @@ The fastest path: run `/team-init` in a repo, edit the resulting file, run `/rel
 | Tune one role (e.g. pin a model for `oracle`) | `/team-init`, edit that one role block, `/reload`. |
 | Swap the default names for your own vocabulary | Edit the `roles` keys after `/team-init`. |
 | Build a repo-specific team from scratch | `/team-init`, delete every role you don't want, add the ones you do. |
-| Share a config with your team | Commit `.pi/agent/agents-team.json`. Teammates pick it up on next session start. |
+| Share a config with your team | Commit `.pi/agent/agents-team.json`. Teammates must trust the project before Pi loads it. |
 | Apply the same config across every repo | Write `~/.pi/agent/agents-team.json` (or use `/team-init global`). |
 
 ## The seven defaults
@@ -29,9 +29,9 @@ These are what the orchestrator sees when no file is present. `/team-init` stamp
 | `observer` | Screenshots, images, non-code artifacts. | `read`, `grep`, `find`, `ls`, `bash` | low | no |
 | `fixer` | Bounded code changes. Implement a fix, add a test, edit one file. | `read`, `bash`, `edit`, `write` | medium | yes |
 
-Only `fixer` can write by default. Every write-capable role (that is, `access.write: true` OR `access.tools` containing `edit`/`write`) needs an explicit `pathScope` at delegate time. That's enforced by launch-policy, not by role config, so you can't accidentally un-safe it.
+Only `fixer` has `edit` and `write` by default. A worker with write access needs a writable scope before launch. Set one in `access.pathScope` or supply it for the task. A task can narrow the role's scope but can't widen it.
 
-> **Path scope honesty.** `pathScope` is a prompt convention + delegate-time check, not an OS sandbox. Pi does not jail worker processes at the kernel level; `bash` in particular can execute arbitrary shell commands in the worker's cwd. Every built-in read-only role ships with `bash` because git/ls/grep workflows need it. If you include `bash` in a profile, you are trusting the orchestrator LLM + the role prompt to honor the scope. For stricter containment (untrusted configs, unfamiliar repos), stop delegating to write-capable profiles or drop `bash` from the role's tools. See [CLAUDE.md](../CLAUDE.md) "Path scope is a prompt convention" for the full rationale.
+> **A scope is not a sandbox.** Pi checks paths at launch and tells the worker which files it may edit. It doesn't restrict the process at the operating-system level. Even the built-in read-only roles have `bash`, which can change files. Remove shell access from roles that don't need it.
 
 ## Creating or editing roles
 
@@ -121,13 +121,21 @@ Example:
 }
 ```
 
-With this restriction enabled, delegated worker path scopes must stay inside the repo/current cwd. If the field is omitted or set to `true`, the orchestrator can delegate a worker with a path scope like:
+With this setting, delegated paths must stay inside the project. If you omit it or set it to `true`, a task can include outside paths such as `/tmp/my-log-dir` if the role allows them.
 
-```json
-["/tmp/my-log-dir", "src"]
-```
+### How paths resolve
 
-without being forced to stay fully inside the repo root.
+The same relative path can point to different places depending on where you enter it.
+
+| Where you set the path | What `src` means | What `~/docs` means |
+|---|---|---|
+| Editable paths for a task or `delegate_task.pathScopeRoots` | `src` under the worker's working directory | `docs` under your home directory |
+| Project role's `access.pathScope.roots` | `<project>/src` | `<project>/~/docs` (literal `~`) |
+| Global role's `access.pathScope.roots` | `src` beside the global config file | `~/docs` under the config directory (literal `~`) |
+
+For **task paths**, use `./~` for a literal folder named `~`. A bare `~` covers your entire home directory. Named-user paths such as `~alex/docs` are unsupported.
+
+For **role settings**, use a project-relative path like `docs` or an absolute path that the role and project policy allow. The loader doesn't expand `~` in `agents-team.json` role paths. Check the preview before launching. Answering a worker's question never changes its scope.
 
 ### Display options
 
@@ -188,8 +196,8 @@ Pi owns the actual model support matrix. In the installed Pi documentation, see 
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `access.tools` | string[] | `["read", "grep", "find", "ls", "bash"]` | Exact tool names the worker can use. No wildcards or `+name`/`-name` selectors. |
-| `access.write` | boolean | `false` | `true` allows `edit`/`write`. Requires a `pathScope` at delegate time (platform-level safety). |
-| `access.pathScope` | object | omitted | Default path scope for this role. The orchestrator can also pass `pathScopeRoots` at delegate time. |
+| `access.write` | boolean | `false` | `true` allows editing tools. A writable path scope is required at launch. |
+| `access.pathScope` | object | omitted | Default scope and upper limit for the role. See [how paths resolve](#how-paths-resolve). |
 | `access.extensionMode` | string | `"worker-minimal"` | `"worker-minimal"` or `"disable"`. `"inherit"` is rejected to prevent recursive orchestrators. |
 | `access.extensions` | string[] | omitted | Explicit Pi extension sources for this role's workers. Use this for provider/model extensions that must be loaded before the worker model is selected. |
 | `access.canSpawnWorkers` | boolean | `false` | Reserved for role metadata. Workers still run as background RPC peers, not nested user-facing agents. |
@@ -351,7 +359,7 @@ Now the orchestrator delegates via `profileName: "worker"` instead of `"fixer"`.
 }
 ```
 
-The path `prompts/migration-writer.md` is resolved relative to the config file's directory (`.pi/agent/`). Keep the file inside the project root or the loader will reject it with a path-escape error.
+For a project config, put the prompt at `<project>/prompts/migration-writer.md` and the migrations in `<project>/migrations/`. Both paths start at the project root, not `.pi/agent/`. The loader rejects prompt files outside that root.
 
 ## Layering (global vs project)
 
@@ -363,14 +371,10 @@ Two optional files, in precedence order:
 
 The project-local file is only considered after the Pi session reports the project as trusted. Until then, the loader skips `.pi/agent/agents-team.json` and uses the global file or built-ins.
 
-**Project replaces global outright once it is trusted and present.** If both files exist, only the project file's roles are used. Nothing from global leaks through. This is deliberate. Role-level merging across layers is confusing and makes per-repo role sets hard to reason about.
+**A trusted project file replaces the global file.** Pi doesn't merge roles across files. To keep a global role in a project, copy its definition into the project file.
 
-**Precedence is by file presence, not validity.** If a project file exists — valid, schema-mismatched, or fatal-parse — project wins outright. A broken global config does NOT disable a valid project config (a typo in `~/.pi/agent/agents-team.json` used to break delegation machine-wide; the loader now only returns `status: "invalid"` when the WINNING layer's parse fails). A non-winning fatal parse becomes a diagnostic warning.
-
-Two consequences worth knowing:
-
-- If you want a globally-defined role in a specific repo, copy the block into the project file.
-- If a project file exists but has an unsupported `schemaVersion`, the loader falls back to the built-in seven for that repo. It does **not** fall back to global, because doing so could quietly resurface write-capable global roles the project never sanctioned.
+- If the project file has an unsupported `schemaVersion`, Pi falls back to the seven built-in roles, not your global roles.
+- If the active file can't be parsed, delegation stops until you fix it. A broken global file won't disable a valid project file.
 
 ## Version bumps
 

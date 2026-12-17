@@ -2,37 +2,23 @@
 
 ## Quick start
 
-Requires Node `>=22.19.0`. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`. Upgrade both the host Pi and any custom `rpc.command` before using this release. Use npm and `package-lock.json` as the authoritative dependency and lock workflow.
+You need Node `>=22.19.0` and Git. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`.
 
-For development, [install dependencies and prime both npm fixture caches](../CONTRIBUTING.md#local-setup), then run the checks:
+1. Run `pi install npm:pi-agents-team` in your terminal, then start a new Pi session.
+2. Open `/team` and press `n`. Type a goal, such as `Explain how login works without changing any files`.
+3. Press Enter to preview the agent and its permissions. Press `y` to launch or Esc to go back. Running agents can incur provider charges.
+4. Return to `/team` to check progress. Press `d` for details or Enter to answer a pending question.
 
-```bash
-npm run typecheck
-npm test
-```
+| I want to… | Go to |
+|---|---|
+| Choose which files an agent can edit | [Complete a scoped task](#complete-a-scoped-task) |
+| Answer a question or leave it for later | [Answer a decision](#answer-a-decision) |
+| Understand a review or retry | [Review and check approval](#review-and-check-approval) |
+| Check results and costs | [Worker results](#inspect-a-workers-result) · [Usage and cost](#see-aggregate-token-usage-and-cost) |
+| Run the extension from source | [Local verification commands](#local-verification-commands) |
+| Fix a problem | [Troubleshooting](#troubleshooting) |
 
-These checks need no provider. Live smokes are separate; see [authorized live smoke checks](#authorized-live-smoke-checks).
-
-Load the source shim for a local-development check:
-
-```bash
-pi -e ./extensions/index.ts
-```
-
-This command does not validate the compiled or published package entrypoint. Run the focused package checks for that contract:
-
-```bash
-npm run build
-npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts
-```
-
-**Large-session warning:** This release does not repair existing multi-gigabyte legacy sessions. They may be unsafe to resume. Start a genuinely new session instead, or migrate the JSONL offline while Pi is stopped.
-
-Run one test file:
-
-```bash
-tsx --test tests/runtime/worker-manager.test.ts
-```
+**Large-session warning:** Older multi-gigabyte sessions may be unsafe to resume. Start a new session or [migrate the log offline](#manage-persisted-session-growth) while Pi is stopped.
 
 ## Pi 1.10.0 upgrade
 
@@ -75,7 +61,7 @@ Restore replays recognized records from the active branch only. Compact records 
 Open `/team` → `n`, type a goal and press **Enter**. Try `Explain how login works` for a read-only task, or `Update README.md with a setup example` for an edit. Check the agent, model, directory and allowed edits. Press `p` to change paths, `e` to edit the draft, or `y` to approve and launch. On small screens, scroll with ↓ to see all permissions before confirming. Previewing does not start an agent.
 
 - **Quick** (default) runs one fresh agent. Checks are worker reports, not independently observed results.
-- **Verified** is for edits in Git. Tab to Mode and press Space. A separate reviewer receives before/after text, including deletions. You authorize at most one scoped repair and a fresh recheck. Review can still stop or report blockers. See [review and check approval](#dashboard-keys).
+- **Verified** is for edits in Git. Tab to Mode and press Space. A separate reviewer receives before/after text, including deletions. You authorize at most one scoped repair and a fresh recheck. Review can still stop or report blockers. See [review and check approval](#review-and-check-approval).
 - **Git isolation** (default off) works with either mode. Tab to it and press Space. Use repository-relative instructions. Ignored files and empty folders in the source are not copied; choose tracked paths or new paths instead. Check the source, base and new checkout, then press uppercase `I` instead of `y`. An isolated task uses one plan slot; monitor it with `l`. No automatic merge or cleanup. See [worktree safeguards](#worktree-safeguards). Required checks in isolation need Verified.
 
 The suggestion uses configured roles, not the selected worker. Clear edit requests such as `Fix` or `Update` suggest a writer; questions and ambiguous requests default to read-only. Check the choice, especially for goals in other languages. In the session directory the preview looks for explicit existing paths (`src/login.ts`, `src/`) or a unique filename match for a simple request like `Fix the login bug`. The search is local and bounded. If unsure, it asks for a file or folder. It never grants the whole project by default. Paths are instructions, not a sandbox.
@@ -87,7 +73,7 @@ For an offline rehearsal without provider credentials, run `npx tsx --test tests
 1. In a disposable checkout with a tracked text file `a`, open `/team`, press `n`, type `Fix a` and press Enter. Supply `a` when asked what the agent can edit. Optionally Tab to Advanced, press Space and enter Criterion `a contains fixed` and Check `read a`.
 2. Leave Quick selected for an ordinary task. Press Enter, inspect the directory, paths and current owners, then `y` once. If rejected, narrow or defer.
 3. Use `1` for Workers, `2` for Inspect, `3` for Console (`r` switches Activity/Raw), `4` for Cost if enabled. A loop ending is not completion. Wait for settled idle, check unresolved questions, read `/team-result <id>` and independently inspect `git diff -- a` and `git status --short`. Stop on missing output, unexpected paths or incorrect content. Close with `c` when finished; read any receipts before pruning with `p`.
-4. For independent acceptance instead, choose a reviewer **before** preview and follow [the review procedure](#dashboard-keys). If an observed check fails, review stops even if the worker claimed success. Correct the problem and start a fresh reviewed task; `--retry` cannot bypass the check.
+4. For independent acceptance instead, choose a reviewer **before** preview and follow [the review procedure](#review-and-check-approval). If an observed check fails, review stops even if the worker claimed success. Correct the problem and start a fresh reviewed task; `--retry` cannot bypass the check.
 
 ## Preview a worker model
 
@@ -150,7 +136,7 @@ In TUI sessions with Pi's autocomplete provider API, the editor also understands
 Suggestions appear at the start of a token after whitespace. File completion is suppressed inside those `@` / `$` tokens so paths and team references do not fight each other.
 
 - `/team` opens the interactive dashboard overlay in TUI mode, or prints a compact refreshed dashboard summary in RPC/non-TUI mode. Treat it as the full live worker registry: running, queued, idle/reusable, recent terminal, error, and retained-cost state are all reachable there rather than through separate status commands.
-- Top tabs (`1` Workers · `2` Inspect · `3` Console · `4` Cost) are jumped with the number row, or `tab` / `shift+tab` to cycle. The dashboard opens on the right. Choose a task in `Workers`, then use `Enter` for details or `3` for tool activity.
+- Press `1` for Workers, `2` for Inspect, `3` for Console or `4` for Cost. Tab and Shift+Tab cycle through views. In Workers, select a task and press `d` for details. Enter opens a reply if a live question is pending.
 - `/team <worker-id>` skips the roster and opens the overlay on that worker's Inspect tab in TUI mode (tab completion suggests live worker ids). RPC/non-TUI mode stays summary-only; use `/team-result <worker-id>` for the authoritative final deliverable.
 
 Opening the overlay triggers an active RPC refresh so token counts and streaming status are current. Press `r` outside the Console tab to re-ping. In Console, `r` toggles between the default Activity view and the Raw/debug view. Refreshing does not extend the chat preview's five-minute retention for terminal failure rows. The full registry remains available in `/team` until you prune it.
@@ -161,13 +147,19 @@ The chat preview shows one heading with status counts, followed by up to eight w
 
 Both the preview and `/team` use the active Pi theme: accent for work in progress, warning for questions, error for recovery, and dim text for finished workers. Status labels and glyphs remain visible alongside color. A green `All agents finished` appears only when every tracked worker is done and no question or failure remains. Idle workers without a result stay labelled idle. The preview links to `/team-result <id>` when results are available and no worker rows remain. Agent-only `Σ` usage stays below the preview when cost display is enabled, including retained usage after pruning.
 
-Command tips rotate in the bottom orchestrator status line, for example `Orchestrator · Idle · Tip: Use /team to view workers`. The line switches to `Working...` while the visible orchestrator turn is active, and also while worker/relay activity is active.
+The bottom line shows `Working...` during orchestrator, worker or decision activity, otherwise `Idle`, with rotating tips. A request for your input takes priority, even in solo mode: `Awaiting you · Reply in chat or /team reply`.
 
 ### Answer a decision
 
-The orchestrator handles routine choices, including for tasks started from the dashboard. **Awaiting orchestrator** is informational. **Awaiting you** highlights missing permission or intent. Choose an option or type an answer in the main prompt. Esc leaves the question pending. Answer naturally in chat to go through the orchestrator, or run `/team reply` to send a direct response. With several pending questions, select the exact one. Neither the worker’s assumption nor a dismissed prompt is a decision.
+**Awaiting orchestrator** means the orchestrator handles the choice, even for dashboard tasks. **Awaiting you** means it needs permission or clarification. Only escalated questions trigger a decision warning toast. A worker’s assumption is never approval.
 
-In interactive team mode, previously unseen questions can wake the idle orchestrator, at most three automatic starts between user prompts. These turns can incur charges. Questions are grouped and the notice contains worker IDs, not their words. Solo mode, abort, reload and shutdown suppress automatic starts. If the limit is reached, use normal chat or `/team reply`. A targeted reply clears only the selected question after acceptance. Check Activity for who answered. If the status refresh fails after delivery, don't send it again.
+- **In chat:** name the worker and give your answer. The orchestrator matches it to a live question and forwards it. If the match is unclear, it asks for clarification.
+- **Directly:** run exactly `/team reply` (no ID or answer after it). With a UI, pick a question across workers if prompted, then choose an option or **Write a reply**. Without a UI, use chat. Esc or **Answer in chat instead** sends nothing.
+- **In `/team`:** select a worker in Workers or Inspect, press Enter, pick its question if needed, then type or select an answer and press Enter. Esc cancels; `d` inspects without replying. **Saved decision** is not live.
+
+Only an accepted, targeted reply clears that question. Ordinary `/team-steer`, `s`, `m` and `agent_message` without `relayId` do not. Check Activity for who answered. If delivery succeeded but refresh failed, inspect status; do not resend.
+
+In team mode, unseen questions not yet escalated to you can start up to three billable supervision turns between user prompts when the TUI is idle with no queued messages. The grouped notice names worker IDs, not question text; it neither answers nor consumes questions. Solo mode, abort, reload and shutdown suppress automatic starts. At the limit, use chat or `/team reply`.
 
 ### Dashboard keys
 
@@ -178,7 +170,7 @@ Inside the `/team` overlay:
 | `1` / `2` / `3` / `4` | Jump to Workers / Inspect / Console / Cost |
 | `tab` / `shift+tab` | Cycle tabs |
 | `↑` / `↓` (or `j` / `k`) | Select workers or Activity rows; scroll Inspect, Raw Console, or Cost. Manual navigation pauses follow in Inspect / Console |
-| `enter` | Workers and Inspect: reply to a live decision. Pick a question if prompted, type a reply or use ↑↓ to select an option, then Enter to send. Esc cancels. Otherwise open or toggle details. Console Activity: toggle selected row details. |
+| `enter` | Workers and Inspect: [answer a live decision](#answer-a-decision), otherwise open or toggle details. Console Activity: toggle selected row details. |
 | `d` | Open Inspect or toggle full details without replying. |
 | `PgUp` / `PgDn`, `b` / `space`, `ctrl+u` / `ctrl+d` | Page up / page down. The plain-key aliases are Mac-friendly when Page keys are unavailable |
 | `g` / `G` | Top / bottom. In Inspect / Console, `G` also enables follow at the tail |
@@ -195,15 +187,32 @@ Inside the `/team` overlay:
 | `?` | Show/hide extra shortcuts for the current view and selection |
 | `q` / `esc` | Close overlay (`esc` also cancels a modal) |
 
-For independent review of a fresh scoped writer, select Verified. Check the suggested reviewer or choose a different one in Advanced before launch. Alternatively request `delegate_task.reviewerProfile` and confirm that exact role in the TUI. Choose a role with `read` and no extensions. The reviewer gets only read, grep, find and ls from its configured tools. A valid settled implementation in a fingerprintable Git workspace is required. Review captures scoped content before launch. Opt-in shares the complete before/after text and modes of changed files (including deletions) with the reviewer, not the writer’s transcript. The combined encoded evidence must fit 64 KiB across both rounds. Each snapshot holds up to 8 MiB of scoped text. If a necessary image is unavailable, oversized, binary, non-UTF-8 or a changed symlink, review stops rather than sending partial proof. Report every changed path exactly once, including deletions and new files. A no-op, a changed root target, extra or missing paths, or multiple final blocks stops review before any check prompt. Cancelling the original request also stops progression during prompt acknowledgement. Each required check needs a trusted TUI at the same cwd or its explicitly owned isolated checkout: type a JSON array with an absolute executable and arguments, then confirm. Never paste an untrusted command. Skipping or failing a required check stops review. Wait for each worker separately; idle does not mean accepted. Opt-in authorizes at most one fresh writer to address specific blocking findings under the original scope. It must change a file under the same physical roots and report the full set of affected paths from both rounds before a fresh review. Unrelated tracked edits or a new commit alone do not count. Check commands require new consent. A second block needs a decision. Cancellation, switching to solo, shutdown or a failed prerequisite stops progression; switching back or answering a relay never resets the allowance.
+### Review and check approval
 
-Inspect shows a snapshot; press `r` to refresh it after edits. `/team-result <id>` and `agent_result` revalidate the evidence on read. The receipt lists worker IDs, revision fingerprint, reported paths and checks, separately observed checks, verdict, blockers, repair count, worker-only cost coverage and next action. The final block still belongs to the selected worker: after repair, read the implementation ID shown with the revision. Pending means wait; stopped, incomplete, blocked or stale are not acceptance. Until a valid recheck, the “Last reviewed evidence” section shows the pre-repair revision, files, observations, reported checks and blocking verdict. These do not describe the current repair or authorize handoff. Reassess stale content rather than relying on an old verdict. Failed and declined checks also show stale evidence after a change. Refreshing worker usage does not consume or revoke a failed review’s retry.
+**Choose Verified only if you can share the changes.** The reviewer receives the before-and-after text and file modes, including deletions, but not the writer's transcript.
+
+1. **Choose a reviewer.** Start a fresh edit in Git with explicit paths. Check the suggested role under **Advanced** or confirm the exact `delegate_task.reviewerProfile` in the TUI. The role needs `read` and no extensions. Review uses only the configured tools from `read`, `grep`, `find` and `ls`.
+2. **Approve checks separately.** In a trusted TUI, verify the working directory or the team's own isolated checkout. Enter a JSON array containing the absolute executable path and its arguments, then confirm. Never paste an untrusted command. Skipping or failing a required check stops review.
+3. **Wait for the verdict.** Idle means a worker stopped running, not that the reviewer accepted the changes. Verified allows one fresh writer to address blockers within the original physical roots, followed by a fresh review. Approve any check commands again. A second block needs your decision.
+4. **Read the current receipt.** Press `r` in Inspect after edits. `/team-result <id>` and `agent_result` recheck evidence when you read it. After a repair, use the implementation ID shown for that revision. The selected worker's final answer always belongs to that worker.
+
+The receipt separates worker-reported checks from observed results. It also shows worker IDs, revision fingerprint, paths, verdict, blockers, repairs, worker costs and next steps. **Pending** means wait. Stopped, incomplete, blocked and stale reviews do not count as acceptance. **Last reviewed evidence** describes the earlier revision until the recheck succeeds. Don't use it to approve a repair. Changed files also make failed or declined check evidence stale. Refreshing usage doesn't affect retry eligibility.
+
+**Why review can stop:**
+
+- Pi must be able to identify the Git revision and capture the scoped files before launch. Each snapshot can hold 8 MiB of text. Encoded evidence across both rounds must fit 64 KiB. Missing, oversized, binary or non-UTF-8 content and changed symlinks stop review rather than sending incomplete evidence.
+- The writer must settle with one final block and list each changed path once, including additions and deletions. A no-op, changed root target, extra or missing path, or multiple blocks stops review before check approval. A repair must change scoped content and report all affected paths from both rounds. Unrelated edits or a new commit alone don't count.
+- Cancelling the request (even during acknowledgement), switching to solo, shutting down or failing a prerequisite stops progression. Switching back or answering a question doesn't reset the one-repair limit.
 
 If a reviewer failed or returned an invalid verdict, use `/team-result <original-id> --retry` only when offered. This spends one additional reviewer launch for the workflow, requires current successful implementation evidence, and never repeats checks or a repair. A first valid block can still use the original repair allowance. Cancellation, unanswered relays, failed checks and exhausted repairs are not retryable this way. Receipts are live only; read them before pruning or reloading.
+
+### Edit a task before launch
 
 Press `n` to open **New task** inside the dashboard. The **Agent** row shows the suggested role and its edit access as you type. Tab or ↑/↓ moves between fields. On Agent, use ←/→ or Space to change the selection. Space also changes other options or opens **Advanced** for reviewer (Verified), path, criterion, check, context and working directory. Ctrl+R cycles roles. Ctrl+V cycles eligible reviewers, then returns to Quick. Ctrl+N adds a line to a list. Leave an entry empty to omit it. Manual paths take priority over suggestions. Just viewing a suggestion with `p` does not pin it when you change the goal. Writers need at least one path; changing directory requires manual paths. Isolation uses the session directory only.
 
 Enter previews the task. Quoted paths display spaces as `\u0020` so they stay visible across line breaks. Use ↑/↓ to scroll, `p` to edit paths, `e` or Esc to edit the draft and Esc in the editor to discard. If the model or edit destination changes, preview again. While launching, Esc or `q` closes the dashboard without cancelling the request. Check `/team` before retrying. Rejections keep the draft while the dashboard stays open. Cancelling the draft restores the previous dashboard view. A successful ordinary launch selects the new task in Workers. For an isolated task, use `l` to check progress. On overlap, `n` returns to paths to narrow, `d` defers for a manual retry (no scheduled launch), and `o` then `y` explicitly approves that overlap. New owners require a new decision.
+
+### Read the dashboard
 
 **Workers** puts questions and problems above work in progress and finished tasks. Each task shows its title and elapsed time, then the agent, role and status. Time stops at the last observed event when the agent stops. `[reuse]` marks idle or waiting sessions that may be reusable, subject to the normal launch and context checks. Isolated sessions cannot be reused for another task. `>` and a highlighted background mark your selection. Page keys move by the number of agents visible. If there are no tasks, press `n` to start one. In solo mode, close the panel and run `/team-enable on` first.
 
@@ -213,7 +222,7 @@ Use **↑↓** to see a question, error, update or result beside the list, or be
 
 All tabs use your Pi theme. The footer shows common actions; `?` adds navigation and shortcuts for the current selection. A transient `» …` line shows action or refresh feedback.
 
-Inspect starts with the task title and worker settings, then questions or errors, summary, and final answer. Recent activity and labelled usage follow. Full instructions (including requested acceptance criteria and checks), read/changed-file lists, and retained assistant text start collapsed; press `enter` to expand or collapse them. This avoids scrolling through a long delegation prompt to find the result. Details reset when selecting another worker. `f` and `G` still support following expanded assistant text. Inspect reads the retained transcript only while details are expanded; copies always include it.
+Inspect starts with the task title and worker settings, then questions or errors, summary, and final answer. Recent activity and labelled usage follow. Full instructions (including requested acceptance criteria and checks), read/changed-file lists, and retained assistant text start collapsed; press `d` to expand or collapse them without opening a reply. This avoids scrolling through a long delegation prompt to find the result. Details reset when selecting another worker. `f` and `G` still support following expanded assistant text. Inspect reads the retained transcript only while details are expanded; copies always include it.
 
 Worker text is sanitized before display or copy. Report formatting preserves headings, tables, lists, code indentation, and stack traces while wrapping to the available width. All tabs keep their footer and frame within the terminal row budget; their scroll ranges update when the terminal resizes.
 
@@ -276,26 +285,20 @@ Status: waiting_followup (Waiting for follow-up)
 
 Pending relay questions:
 - [high] Retry with smaller scope?
-  assumption: Yes
+  relayId: w1:t1:1:2
+  choices: Yes, No
+  assumption: Wait for approval
+  Awaiting user input. Do not infer consent or repeat the dialog.
 
 Result:
-done
+No final answer block extracted yet.
 ```
 
 With model routing enabled, direct and broadcast wakes first check the worker's current provider and model against its original launch selection. A mismatch or failed check sends no prompt and produces a failed broadcast receipt. Delegate fresh if a different model is intended. Messages steering or queuing an active run do not start a new prompt.
 
 An idle or waiting worker starts a new result on wake, even within the same task. Earlier answers remain in retained history, not in the current result. Queued continuations before settlement stay in the same run.
 
-If no `<final_answer>` block was extracted, the result says so:
-
-```text
-fixer (w1)
-
-Result:
-No final answer block extracted yet.
-```
-
-When the block is missing, do not synthesize from transcript tail alone. Re-delegate, steer the worker to wrap its final deliverable in `<final_answer>…</final_answer>`, or stop and respawn with a clearer brief.
+Before settlement, `agent_result` returns `ready: false`, not a deliverable. After settlement, if the block is missing, ask a reachable worker to wrap its answer in `<final_answer>…</final_answer>` or delegate fresh. Never substitute retained text or a saved summary.
 
 ## Clean up finished workers
 
@@ -362,15 +365,15 @@ Clipboard providers are picked by platform: `pbcopy` on macOS, `clip.exe` on Win
 
 `/team-steer` routes by current worker status:
 
-- **Running workers** (actively streaming): sends a mid-stream steer by default. With `--queue`, queues the message onto the live stream so it runs after the current turn. The confirmation line reads `Steered w1 (…:running)` or `Queued follow-up for w1 (…:running)`.
-- **Idle / waiting_followup workers** (session alive but not streaming): wakes the session with the message as a fresh user prompt, regardless of whether `--queue` was passed. This is the behavior you want — a bare `follow_up` RPC on an idle session just sits in a pending queue and nothing consumes it, so the worker would otherwise appear to "do nothing". The confirmation line reads `Prompted w1 (…:idle)` to make this explicit.
-- **Terminal workers** (`exited`, `aborted`, `error`, `completed`): cannot receive messages and are skipped.
+- **Running:** steer now (`Steered w1 (fixer:running)`) or use `--queue` for the next turn (`Queued follow-up for w1 (fixer:running)`).
+- **Idle / waiting_followup:** start a fresh prompt even with `--queue`. The receipt shows the refreshed status, for example `Prompted w1 (fixer:running)`. Isolated plan workers cannot be woken for another task.
+- **Exited / aborted / error / completed:** direct messages fail; broadcasts skip these workers.
 
 `all` includes idle and waiting workers even with `--queue`. Add `--running-only` to select workers running both at the start of the broadcast and immediately before their send. Each receipt names the worker. **Delivered** means Pi accepted the message, not that the work finished. **Skipped** means nothing was sent. For **Failed**, check the worker and retry only that ID if appropriate. Each recipient has five seconds for delivery and status refresh together before the broadcast moves on. **Uncertain** means the acknowledgement was lost, malformed or timed out, or status refresh failed after acceptance. A timeout does not cancel the worker. A timed-out idle wake keeps its **Uncertain** receipt even if a late rejection or handled input later changes the worker status to **error**. Inspect first; never repeat an accepted message or retry the whole broadcast.
 
 The orchestrator's `agent_message` tool takes `delivery: "auto" | "steer" | "follow_up"` and follows the same rules. Its tool result names the user-visible action: `Steering running agent fixer (w1).`, `Queued follow-up for fixer (w1).`, `Waking idle agent fixer (w1).`, or `Resuming agent fixer (w1).`
 
-Inside the `/team` overlay, `s` steers the selected worker and `m` sends a message — both defer to the same delivery resolver and only block unreachable terminal workers.
+Overlay `s` (steer) and `m` (auto) follow the same rules. To [answer a decision](#answer-a-decision), use Enter instead.
 
 ## Worker recovery and cancellation
 
@@ -415,19 +418,11 @@ Stops one worker or all live and reusable workers, including idle sessions. The 
 
 When the next task is the same role, same scope, and same launch settings as an idle worker, the orchestrator can pass that worker's id as `delegate_task.reuseWorkerId` instead of spawning a fresh process. Reuse re-prompts the existing RPC session, allocates a fresh `taskId`, and resets per-task state (summary, `<final_answer>`, last tool, relay questions). The result: warm role context survives, spawn cost is skipped.
 
-`agent_status` reports `reusable: true` on workers in `idle` or `waiting_followup`. Anything else has either no live session (`completed`/`aborted`/`error`/`exited`) or work in flight (`running`/`starting`); reuse fails fast with a per-status hint. Active pings and status/result views include `ctx=<percent>/<window> rem=<tokens>` when Pi reports context budget.
+Check `agent_status` first. `reusable: true` identifies an attached `idle` or `waiting_followup` candidate with **no pending decisions**. Answer outstanding questions first or delegate fresh. The flag is not approval: isolated workers cannot be reused, and launch, ownership and context checks still apply. Look for `ctx=<percent>/<window> rem=<tokens>` in worker lists when Pi reports context.
 
 Context policy: reuse same-scope work normally below 50% context, cautiously from 50-70%, and prefer a fresh worker above 70%. Reuse is rejected at or above 80% context or when remaining context is at most 32768 tokens. Unknown context does not hard-reject reuse, but the orchestrator prompt tells agents to prefer fresh workers for long, exploratory, or multi-lane work. Do not stack more lanes onto a saturated worker; fan out independent lanes as fresh workers.
 
-What blocks reuse:
-
-| Mismatch | Why |
-|---|---|
-| Different `profileName` | Different role, different prompt; spawn fresh. |
-| Different `model`, `tools`, `cwd`, `systemPromptPath`, `extensionMode`, `thinkingLevel`, or `skills` presence | Baked into the worker process at spawn. The RPC can't change them mid-life. |
-| Status not `idle`/`waiting_followup` | RPC session disposed or busy. |
-
-When reuse rejects, the error spells out which fields differ. The fix is usually to either align the request or drop `reuseWorkerId` and let a fresh worker spawn.
+Match the original profile, model, tools, cwd, prompt path, extension mode and extensions, thinking level, skills enablement, trust and RPC command/arguments. If settings differ, align the request or omit `reuseWorkerId` to launch fresh.
 
 ## Toggle routing without reload
 
@@ -445,7 +440,7 @@ What changes in **solo** mode:
 
 - Fresh task submission and automatic plan progression stop. Switching back does not resume a stopped plan.
 - `delegate_task` rejects with `Team routing off. Run /team-enable on to delegate.`. On the next turn the extension appends only a short direct-work instruction and existing-worker controls, not the team contract or profile catalog. Invalid config still carries a delegation-disabled warning.
-- The widget collapses to a single `Pi Agents Team — solo` line when workers are tracked, or hides entirely when none are. The bottom status line also shows solo routing explicitly, e.g. `Orchestrator · Solo · Working...` or `Orchestrator · Solo · Idle`, plus the current rotating tip.
+- Automatic supervision stops, but pending questions stay visible and `/team reply` still works. Without questions the widget collapses to `Pi Agents Team — solo` or hides if no workers are tracked.
 - `agent_status`, `agent_result`, `agent_message`, `ping_agents`, `wait_for_agents`, and `agent_cancel` stay live so workers spawned earlier can still be inspected, steered, or shut down.
 
 Persistence is explicit:
@@ -478,7 +473,10 @@ The orchestrator may answer directly for trivial, already-known, or tiny bounded
 
 ### Write ownership
 
-Scope roots `~` and `~/…` mean the current home directory. Use `./~` for a literal directory named `~`. Named-user shorthand is unsupported. Role, project and overlap checks still apply to expanded roots. No reply changes a worker's authorized roots.
+- **Launch scope roots:** `~` and `~/…` expand to the current home directory. Use `./~` for a literal `~` directory. `~user` is unsupported.
+- **Configured role `pathScope.roots`:** the loader does not expand `~`. Relative paths, including literal `~/…`, resolve from the project root for local config or the config file’s directory for global config. Use an absolute path for a specific home directory.
+
+Role, project and overlap checks still apply. No reply changes a worker's authorized roots.
 
 A writer reserves its roots before launch, reuse or an idle wake. Equal or nested roots conflict, including aliases through symlinks and differently cased new filenames on case-insensitive volumes. `src` and `src2` are separate. Readers and running workers' steer or queued messages continue normally. Ownership lasts through intermediate `agent_end` events. Cancellation or an uncertain RPC failure keeps roots reserved until the writer stops; a pending shutdown cannot be overridden. A broadcast deadline alone does not stop the worker.
 
@@ -500,7 +498,7 @@ By default, delegated path scopes may include `/tmp`, sibling repos, or other ab
 
 Containment checks resolve symlinks in existing parent directories even for new files. A narrower scope cannot use a link to escape a role root. That setting only restricts delegated worker path-scope containment. The main orchestrator session and worker prompt-file containment are unchanged; prompt files must remain inside the project/current cwd.
 
-The orchestrator should pair every `delegate_task` with a `wait_for_agents` call, then `agent_result` per worker, and synthesize a single answer. It should not loop `ping_agents`, should not sleep in bash, and should not run investigation tools itself while workers are active. Pi's `agent_end` event is only a model-loop boundary. Successful idle, wait completion, result readiness, and reuse occur at `agent_settled`; waits therefore stay active between those events. Worker-complete and escalation toasts are UI-only hints; the tool loop is the authority. A worker with pending decisions cannot be reused even when idle. See [`../prompts/orchestrator.md`](../prompts/orchestrator.md).
+After delegation or a wake, the [orchestrator](../prompts/orchestrator.md) calls `wait_for_agents` for the target IDs (omit for all tracked workers). Do not poll, sleep in bash or duplicate the investigation. `agent_end` ends a loop, not the run. Successful idle requires `agent_settled`. Toasts are UI hints, not results.
 
 ### Orchestrator tool output examples
 
@@ -518,7 +516,17 @@ When the orchestrator intentionally reuses an idle same-scope worker, the tool-c
 w1 · Follow-up fix (t2)
 ```
 
-`wait_for_agents` needs no orchestrator polling. Workers and cache warming may still incur charges. It returns a human-readable `Wait:` outcome plus a `Next:` instruction; follow that instruction instead of polling with `ping_agents` or sleeping in bash. Common outcomes:
+Read `details.reason` and follow `Next:`. Workers and cache warming may still incur charges.
+
+| Reason | Next step |
+|---|---|
+| `relay_raised` | [Handle unseen decisions](#mid-flight-relay-handling). Wait again for resumed work, not for a deferred user decision. |
+| `all_terminal` | Read `agent_result` once per worker. Check failures and pending decisions before synthesizing. Settled does not mean successful or approved. |
+| `timeout` | Wait again or inspect status. The default is five minutes; workers are not cancelled. |
+| `aborted` | The wait was cancelled. Inspect status or cancel unwanted workers. |
+| `no_workers` | Tool wrapper only: `Wait: no agents` means no targets are tracked. Delegate first. An unknown or removed target is an error; check `agent_status`. |
+
+Terminal for waiting: `idle`, `completed`, `aborted`, `error`, `exited`. Not terminal: `starting`, `running`, `waiting_followup`.
 
 ```text
 Wait: all agents finished
@@ -536,8 +544,10 @@ Status: 1 relay question(s) need reply
 
 Pending relay questions:
 1. fixer (w1) [high]
-   question: Need scope?
-   reply: send answer to w1
+   question: Retry with smaller scope?
+   choices: Yes, No
+   assumption: Wait for approval
+   reply: send answer to w1 with relayId=w1:t1:1:2
 Next: answer relay(s), then wait for w1.
 
 Workers:
@@ -545,84 +555,27 @@ Workers:
 ```
 
 ```text
-Wait: timeout
-Status: still waiting for active agent(s)
-Next: wait again for w1 or inspect status.
-
-Workers:
-- w1 (fixer) · Running · Long task
-```
-
-```text
-Wait: aborted
-Status: wait cancelled before all agents finished
-Next: inspect status or cancel unwanted agents.
-
-Workers:
-- w1 (fixer) · Running · Long task
-```
-
-```text
-Wait: no agents
-Status: no agents tracked
-Next: delegate a task first.
-```
-
-For relay questions, answer each relay, then immediately call `wait_for_agents` again with the same worker ids. For timeouts, either wait again or inspect status before taking action; a timeout does not cancel workers. For aborted waits, decide whether to continue supervising, inspect status, or cancel unwanted workers. If there are no agents, delegate first — repeated waits cannot create work.
-
-`agent_result` is the transcript-free synthesis surface for the orchestrator. It shows a compact worker header, pending relay questions, available scan-friendly summary sections, and `Result:` followed by the verbatim `<final_answer>` block. The parsed summary sections are limited to the supported contract fields (`Headline`, `Read files`, `Changed files`, `Risks`, and `Next`); Console Activity only renders parsed final-answer `Headline`, `Risks`, and `Next`. `/team-result` prints the related operator command surface with the same header/relay/result contract, but omits summary metadata sections and may include latest assistant text only when no final answer exists.
-
-```text
-fixer (w1)
-Task: Build seam
-
-Result:
-headline: seam implemented
-changed_files:
-- src/runtime/seam.ts: added guarded adapter
-verification:
-- npm test → passed
-risks:
-- none known
-```
-
-If a worker is still waiting on the operator, pending relays appear before the result:
-
-```text
-fixer (w1)
-Task: Decide scope
-Status: waiting_followup (Waiting for follow-up)
+Wait: agents settled with pending decisions
+Next: resolve outstanding decisions before treating work as finished. Do not re-prompt a deferred user.
+- w1 (fixer) · Idle · Question task · 1 relay
 
 Pending relay questions:
 - [high] Retry with smaller scope?
-  assumption: Yes
-
-Result:
-No final answer block extracted yet.
+  relayId: w1:t1:1:2
+  choices: Yes, No
+  assumption: Wait for approval
+  Awaiting user input. Do not infer consent or repeat the dialog.
 ```
 
-If the `<final_answer>` block is missing, do not synthesize from transcript tail or persisted state. Steer the worker to emit the required block, or re-delegate with a clearer brief.
+Both settled examples return `all_terminal`. For the actual deliverable, [inspect the worker’s result](#inspect-a-workers-result).
 
 ## Mid-flight relay handling
 
-`wait_for_agents` now wakes up early when any target raises a new relay question while others are still running (`wakeOnRelay: true` by default). When that happens the tool returns `reason: "relay_raised"` and `details.newRelays` lists which worker raised what.
+By default `wait_for_agents` surfaces unseen live decisions **before** checking for `all_terminal`, even if raised before the wait. The inbox remembers IDs across waits. Replacements with new IDs can wake it; duplicates and questions already awaiting the user do not. `wakeOnRelay: false` skips early decision returns, not the questions themselves.
 
-Inspect and `details.newRelays` show each question's `relayId`, urgency, optional choices and assumption. The assumption is not approval. Answer a specific decision with `agent_message`, for example `{"workerId":"w1","relayId":"w1:t1:1:2","message":"Use the dev branch."}`. Copy the actual ID from the decision. For identically worded questions, check the choices and assumption before replying. The worker receives those details and urgency as quoted context, separate from your answer. A stale ID or concurrent reply to the same decision is rejected. Failed delivery, including a steer or follow-up consumed by a Pi input handler instead of queued, leaves the decision pending. A `refreshWarning` after acceptance means status is stale, not that delivery failed. Do not resend the answer. Ordinary messages without a reference don't acknowledge decisions.
-
-The orchestrator's pattern:
-
-```
-wait_for_agents          ← orchestrator waiting, workers still active
-  ↑                        returns "relay_raised" + newRelays list
-  │
-  │  agent_message (answer the relay)
-  │
-  └─ wait_for_agents     ← back to sleep
-```
-
-Each call snapshots pending decision references. A replacement question wakes the wait even if the number of questions stays the same. Duplicate updates do not wake it. The orchestrator keeps cycling until every worker reaches a terminal status (`reason: "all_terminal"`).
-
-Pass `wakeOnRelay: false` if you explicitly want the old "wait for everyone" behavior.
+1. Check `details.newRelays` or `agent_status`. Match the worker, exact `relayId`, question, choices and assumption. For routine choices, send an explicit `agent_message`, for example `{"workerId":"w1","relayId":"w1:t1:1:2","message":"Yes, limit the retry to the original file."}`. The worker receives the question details as quoted context, separate from the answer.
+2. Only for missing authority or ambiguous intent, add `askUser: true` and explain why in `message`. Do not include a scope override. The selected or typed answer goes directly to the worker. If `agent_message` returns `details.deferred: true`, nothing was sent. Leave it pending, continue independent work and ask in chat. Do not reopen the dialog or loop on waits for that decision.
+3. After delivery, wait again. Stale or concurrent replies are rejected; recheck `agent_status` in case someone already answered. Failed delivery, including a steer or follow-up intercepted instead of queued, leaves the decision pending. A `refreshWarning` after acceptance means status is stale; do not resend.
 
 ## Troubleshooting
 
@@ -712,7 +665,7 @@ On a warm session start (`reload`, `resume`, `fork`, `new`), a one-line warning 
 
 ### `/team-steer` "seems queued but nothing happens"
 
-Look at the confirmation line: if it says `Prompted w<id> (…:idle)`, the worker was re-prompted and will start streaming again on its next event tick. If it says `Queued follow-up for w<id> (…:running)`, the message is sitting behind the live stream and will run after the current turn. Only terminal workers (`exited`, `aborted`, `error`, `completed`) refuse messages outright. A bare `follow_up` RPC against an idle Pi session only queues without waking it — the router upgrades that case to a full prompt automatically, so you don't need `--queue` for idle workers.
+Check the [delivery receipt](#steer-or-queue-follow-up-work) and refresh `/team`. `Queued follow-up` waits behind the current turn; `Prompted` starts a new one. Neither acknowledges a pending decision. Inspect uncertain deliveries before retrying.
 
 ### A write-capable worker is rejected
 
@@ -724,11 +677,11 @@ Launch policy is doing its job. `fixer` requires an explicit writable `pathScope
 
 ### `agent_result` returns an empty `<final_answer>`
 
-The worker finished but did not follow the contract. Three moves, in order of preference: re-delegate with smaller slices, steer the existing worker with `/team-steer <id> <corrective message>` asking it to re-issue the final answer, or stop and re-spawn with a better brief. Direct verification is also appropriate when it is the smallest useful next step. Do not treat retained text as a successful result.
+Check status and pending decisions before retrying. `ready: false` means the result is not yet available. For a settled worker, follow the [missing result steps](#inspect-a-workers-result).
 
 ### "Worker complete" toast fired, but the worker is still running
 
-Fixed. The `starting → idle` race has a guard in `applyNormalizedEvent` (worker stays `starting` until actually prompted) plus a filter in the batched worker notification flush that drops entries whose status has flipped back off-terminal by flush time. Terminal toasts use user-facing actions (`complete`, `failed`, `cancelled`, `exited`) while preserving internal statuses in `/team` and tool results. If you see this again, it is a real bug: check `src/runtime/worker-manager.ts` and the `onStateChange` listener in the internal implementation entrypoint (`extensions/pi-agent-team/index.ts`).
+Refresh `/team` and check the current task. Batched terminal notifications skip workers that are no longer terminal or still have pending decisions when the batch is sent. A later wake or reuse can start another run. Check `agent_status` and wait for the current run rather than relying on a toast.
 
 ## Authorized live smoke checks
 
@@ -747,7 +700,9 @@ Expect one RPC worker per script. Runtime requests one marker; team requests two
 
 ## Local verification commands
 
-Use the [compatibility runner](../CONTRIBUTING.md#compatibility-runner-no-push-required) for the POSIX matrix: both offline package consumers and all four host/worker combinations of 1.1.0 and 1.10.0. Bootstrap and dependency audit require registry access. Native Windows execution remains unverified; CI configuration is not a result.
+Use the [compatibility runner](../CONTRIBUTING.md#compatibility-runner-no-push-required) for the POSIX matrix: both offline package consumers and all four host/worker combinations of 1.1.0 and 1.10.0. Bootstrap and dependency audit require registry access.
+
+**Known Windows failures:** [CI run 50094722128](https://github.com/KristjanPikhof/Pi-Agents-Team/actions/runs/50094722128) passed on Ubuntu. On Windows, Node `22.19.0` and `24.x` each failed 31 tests, including worktrees, package loading and process cleanup.
 
 Check the source shim during development:
 

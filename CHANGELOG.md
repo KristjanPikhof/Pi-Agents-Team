@@ -12,8 +12,8 @@ Open `/team`, press `n` and describe the job. Press Enter to preview the suggest
 
 ### Answering agent questions
 
-- **Awaiting orchestrator** means the orchestrator handles the decision, including for tasks you start from `/team`. **Awaiting you** means it needs your permission or a choice only you can make.
-- Reply in chat through the orchestrator, or use `/team reply` to answer an agent directly. In `/team`, press Enter on a pending question to reply, `d` to inspect it or Esc to leave it open.
+- **Awaiting orchestrator** means Pi handles the question. **Awaiting you** means Pi needs your permission or a choice only you can make.
+- Reply in chat through the orchestrator, or use `/team reply` to answer an agent directly. In `/team`, press Enter to open a reply or `d` to inspect the question. Esc closes the reply without sending it.
 
 ### Dashboard and plans
 
@@ -32,7 +32,7 @@ Open `/team`, press `n` and describe the job. Press Enter to preview the suggest
 ### Fixes
 
 - The orchestrator now sees questions raised before it started waiting. Agents with unanswered questions can't be reused for another task.
-- Worker scope paths starting with `~/` now resolve from your home directory. A bare `~` means your entire home directory. Use `./~` for a folder literally named `~`. Existing permission checks still apply.
+- When you enter a task's editable paths, `~/docs` now means the `docs` folder in your home directory. A bare `~` means your entire home directory. Role paths in `agents-team.json` still treat `~` as a literal folder name. Permission checks haven't changed.
 - Reused agents keep answers separate for each task. If an agent replaces a pending question, the orchestrator now sees the new one right away.
 - Broadcasts distinguish **Failed** from **Uncertain**. If delivery is uncertain, check the agent before resending.
 - The dashboard can reuse rows that Pi has already drawn. It labels saved summaries separately from live results.
@@ -44,4 +44,6 @@ We test against Pi 1.10.0. The minimum version for both the host and agents is s
 - Check `pi --version` and any custom `rpc.command`. Restart Pi and open `/team`. Saved summaries return, but agents don't restart automatically.
 - On Windows, the extension now uses a patched `cross-spawn` to check versions and start agents. Update Pi itself to get the same fix for the host.
 
-Offline tests ran on POSIX. Native Windows remains unverified. [Live smoke tests](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#authorized-live-smoke-checks) are separate and can cost money.
+### Known Windows issues
+
+The [compatibility checks](https://github.com/KristjanPikhof/Pi-Agents-Team/actions/runs/50094722128) passed on Ubuntu. On native Windows, tests failed for Git worktrees, package loading and worker shutdown on both Node 22.19.0 and 24.x. [Live smoke tests](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#authorized-live-smoke-checks) are separate and can cost money.

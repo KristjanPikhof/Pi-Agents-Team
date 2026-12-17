@@ -1,6 +1,8 @@
 # Pi compatibility review
 
-Reviewed 2026-12-13. The development SDK moved from Pi `1.1.0` (2026-10-07) to [Pi `1.10.0`](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/CHANGELOG.md) (2026-12-11). Node `>=22.19.0` and shared TypeBox `1.3.27` are unchanged.
+Use [Pi `1.10.0`](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/CHANGELOG.md) for development. The minimum host and worker version is `1.1.0`. You need Node `>=22.19.0`. Both test fixtures use TypeBox `1.3.27`.
+
+**Native Windows has known test failures.** See the [platform results](#offline-interoperability-checks) before relying on worktrees or worker cleanup.
 
 | Pi version | Support and evidence |
 |---|---|
@@ -9,9 +11,22 @@ Reviewed 2026-12-13. The development SDK moved from Pi `1.1.0` (2026-10-07) to [
 | `1.10.0` | Development pins for `pi-ai`, `pi-coding-agent` and `pi-tui`. Same installed-package checks with `pi-schema` instead of `chord`, plus source typecheck, tests and build. |
 | Other supported versions | No upper bound or exact match requirement. Different supported host and worker versions warn once per session. Not every pairing has been exercised. |
 
-Both fixtures load their installed CLI and check `get_commands` against `dist/extensions/index.js`, not the source shim. These checks do not exercise paid models or prove Windows behavior. Dashboard rendering forwards cached rows unchanged. Windows probes and launches use the extension’s `cross-spawn` `^7.1.2`; the minimum host can still carry `7.0.6`. Upgrade Pi itself rather than overriding its dependencies.
+Both fixtures run their installed CLI and check `get_commands` against `dist/extensions/index.js`, not the source shim. They don't call a paid model.
+
+On Windows the extension uses `cross-spawn` `^7.1.2` to check versions and launch workers. The minimum Pi host can still include `7.0.6`. Upgrade Pi itself rather than overriding its dependencies.
 
 ## Offline interoperability checks
+
+### 2026.12.17 platform results
+
+| GitHub Actions runner | Node 22.19.0 | Node 24.x |
+|---|---|---|
+| Ubuntu | Passed | Passed |
+| Native Windows | 31 tests failed | 31 tests failed |
+
+The [release notes run](https://github.com/KristjanPikhof/Pi-Agents-Team/actions/runs/50094722128) and [baseline before the worker changes](https://github.com/KristjanPikhof/Pi-Agents-Team/actions/runs/50022827856) reported the same failing test names on each Windows job. Failures include Git worktree isolation, loading the packaged extension and shutting down worker processes. The results don't establish the cause. See [how to reproduce the checks](../CONTRIBUTING.md#compatibility-runner-no-push-required).
+
+### Earlier macOS results
 
 Candidate `81bff25932413e94a3a9b1a78c6000ba7b5ff602` passed `npm run check:matrix` on macOS 27.2.1 (Darwin arm64), Node `22.19.0`, npm `10.9.4`. All 814 tests passed, including both offline tarball imports. The build passed and `npm audit --omit=dev` reported zero vulnerabilities.
 
@@ -20,7 +35,9 @@ Candidate `81bff25932413e94a3a9b1a78c6000ba7b5ff602` passed `npm run check:matri
 | `1.1.0` | Passed, no version warning | Passed, one mismatch warning per session |
 | `1.10.0` | Passed, one mismatch warning per session | Passed, no version warning |
 
-The POSIX tests preserved paths containing spaces during probing and launch. Disposal terminated the worker, child and grandchild. A separate offline Pi `1.10.0` terminal check exercised `/team` at 112 and 224 columns without submitting a task. Native Windows remains unverified. These results do not replace the [live smoke checks](operations.md#authorized-live-smoke-checks).
+The POSIX tests preserved paths containing spaces during probing and launch. Disposal terminated the worker, child and grandchild. A separate offline Pi `1.10.0` terminal check exercised `/team` at 112 and 224 columns without submitting a task. These results do not replace the [live smoke checks](operations.md#authorized-live-smoke-checks).
+
+### Run the focused checks
 
 After [installing both fixtures](../CONTRIBUTING.md#local-setup), keep their `node_modules` directories and run `npx tsx --test tests/integration/*.test.ts tests/runtime/worker-process.test.ts tests/control-plane/extension-wiring.test.ts`. Each fixture’s RPC host launches both worker versions through `WorkerManager` in temporary directories. The checks cover preflight, one warning per mismatched session, state, session statistics, local model selection, exact and empty tool lists, late MCP registration, nested tool visibility and shutdown by RPC EOF. They use no model prompts or real credentials. User and custom turn hooks and argument coercion are exercised separately in extension wiring tests.
 

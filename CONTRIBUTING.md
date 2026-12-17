@@ -1,14 +1,14 @@
 # Contributing
 
-Thanks for helping out. This guide covers local setup, the test discipline, and what to check before opening a PR. Read [`CLAUDE.md`](CLAUDE.md) first for the load-bearing invariants; most bugs in this repo have historically been race conditions on worker status transitions, and the invariants section names them explicitly.
+Start with [local setup](#local-setup). Before changing how workers start, stop or answer questions, read the [worker lifecycle rules](CLAUDE.md#load-bearing-invariants).
 
 ## Local setup
 
 Use Node `>=22.19.0`. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`. npm and `package-lock.json` are the only supported dependency and lock workflow; do not add or regenerate a Bun lock.
 
 ```bash
-git clone git@github.com:KristjanPikhof/pi-agents-team.git
-cd pi-agents-team
+git clone git@github.com:KristjanPikhof/Pi-Agents-Team.git
+cd Pi-Agents-Team
 npm ci
 npm install --prefix tests/fixtures/target-consumer --ignore-scripts --no-package-lock --no-save --no-audit --no-fund
 npm install --prefix tests/fixtures/minimum-consumer --ignore-scripts --no-package-lock --no-save --no-audit --no-fund
@@ -60,11 +60,29 @@ Get-Content ..\windows-matrix.log
 if ($code -ne 0) { throw "Matrix failed: $code" }
 ```
 
-Native Windows execution is unverified for this candidate. For POSIX use `npm run check:matrix` at the same revision. Report the full SHA, OS, Node/npm versions, exit status, test totals, both offline package imports, four host/worker rows, spaced command and worker/child/grandchild cleanup results, build and audit. Redact local paths before sharing logs. A workflow definition, simulated platform or WSL run is not native Windows evidence.
+**Known Windows failures:** The [2026.12.17 matrix](docs/pi-compatibility.md#offline-interoperability-checks) passed on Ubuntu. Both native Windows jobs failed 31 tests each. Compare the failing test names, not just the total. WSL doesn't exercise the native Windows code paths.
+
+To compare platforms, run `npm run check:matrix` on the same commit. In your report, include:
+
+- Commit SHA, OS, Node and npm versions, exit status and test totals.
+- Both offline package imports, the four host/worker combinations and the command with spaces in its path.
+- Cleanup results for the worker, child and grandchild, plus build and audit results. Note any steps that didn't run.
+
+Redact local paths before sharing logs.
 
 ### Offline interactive check
 
-Run `npx tsx --test tests/integration/dashboard-task.test.ts` for an offline scoped edit with simulated RPC. This uses the actual task composer, manager, settlement and dashboard at 56 and 112 columns. Separately, launch `./node_modules/.bin/pi --offline --no-session --no-approve --no-extensions -e ./extensions/index.ts` in an isolated environment without credentials. At two terminal widths open `/team`, visit `1` through `4`, return to `1`, open `n`, then Esc and `q`. Do not submit a task in the real CLI: offline mode alone is not a provider spending guard. Record widths and outcomes, not raw terminal output.
+Use simulated RPC to test decisions and the dashboard without starting a paid worker:
+
+```bash
+npx tsx --test tests/integration/decisions.test.ts tests/integration/dashboard-task.test.ts tests/ui/overlay.test.ts
+```
+
+These tests cover questions arriving before a wait, direct replies, deferred prompts and scoped edits. To inspect the real interface separately:
+
+1. In an isolated environment without credentials, launch `./node_modules/.bin/pi --offline --no-session --no-approve --no-extensions -e ./extensions/index.ts`.
+2. Open `/team`, visit tabs `1` through `4`, return to `1` and press `n`. Press Esc, then `q`. **Don't submit a task.** Offline mode alone doesn't prevent provider charges.
+3. Repeat at a second terminal width. Record widths and outcomes, not raw terminal output.
 
 ## Commands
 
@@ -108,12 +126,15 @@ Both managers use the same installed dependencies and scripted RPC transport. Th
 
 ## Before opening a PR
 
-1. `npm run check` is green.
-2. If you changed operator-facing behavior (commands, dashboard keys, glyphs, tool parameters, delivery semantics), update [`README.md`](README.md) and [`docs/operations.md`](docs/operations.md) in the same commit.
-2.5. If you changed project role config discovery, rights ceilings, prompt lookup, or invalid-config behavior, update [`docs/profiles.md`](docs/profiles.md) and any affected tests under `tests/project-config/`, `tests/control-plane/`, or `tests/prompts/` in the same commit.
-3. If you changed contract-level behavior (final_answer shape, worker responsibilities, wait semantics), update [`prompts/orchestrator.md`](prompts/orchestrator.md) or the relevant [`prompts/agents/*.md`](prompts/agents/). The LLM reads those directly.
-4. If you added or dropped a slash command, update the sorted list assertion in `tests/control-plane/extension-wiring.test.ts` and both offline consumers in `tests/package-publish.test.ts`.
-5. If you added or renamed a profile, update both `profiles/*.md` and `src/profiles/default-profiles.ts` (the loader test enforces parity).
+Run `npm run check`. Keep the documentation and tests for each change in the same commit.
+
+| If you changed… | Update… |
+|---|---|
+| Commands, dashboard keys, tool parameters or delivery | [README](README.md) and [operations](docs/operations.md) |
+| Role selection, permissions, paths or config errors | [Profiles](docs/profiles.md) and relevant project-config, control-plane or prompt tests |
+| Worker responsibilities, waits or final answers | [Orchestrator instructions](prompts/orchestrator.md), [worker instructions](prompts/agents/) and [prompting guide](docs/prompting.md) as applicable |
+| Registered slash commands | Command lists in `tests/control-plane/extension-wiring.test.ts` and `tests/package-publish.test.ts` |
+| Profile names | `profiles/*.md`, `prompts/agents/*.md` and `src/profiles/default-profiles.ts` |
 
 ## Package layout
 
@@ -140,7 +161,7 @@ scripts/smoke/                       # runtime-worker and team-flow smokes
 
 - Strict TypeScript, ESM (`"type": "module"`).
 - Tests use `node:test` and `node:assert/strict`, not jest/vitest/bun.
-- TypeBox (`@sinclair/typebox`) defines tool parameter schemas. Keep schemas and the params shape passed to `TeamManager` in sync.
+- TypeBox (`typebox`) defines tool parameter schemas. Keep schemas and the params shape passed to `TeamManager` in sync.
 - Don't add emojis to files unless asked. The widget uses braille spinner and ASCII glyphs on purpose.
 - Don't leave backward-compat shims when you remove something. Git history is the record.
 
@@ -150,7 +171,7 @@ scripts/smoke/                       # runtime-worker and team-flow smokes
 
 - Don't persist transcripts or raw events. `WorkerManager` buffers them in memory on purpose.
 - Don't bypass `TeamManager` from commands. Commands are thin wrappers; the control plane is the only place that touches the registry and the runtime.
-- Don't emit toasts as if they were conversation. Terminal-status toasts and relay-question toasts are UI-only.
+- Don't treat notifications as chat. Only user escalations trigger a question toast. The orchestrator receives a separate, bounded wake-up for unattended decisions.
 - Don't auto-prune terminal workers. Pruning is operator-initiated from the `/team` overlay with `p`.
 - Don't add orchestrator token usage to the widget's `Σ` row. Pi's footer already shows it.
 
