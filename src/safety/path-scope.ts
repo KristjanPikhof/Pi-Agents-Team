@@ -14,7 +14,7 @@ function existingAncestor(path: string): string {
 	return ancestor;
 }
 
-function physicalPath(path: string): string {
+export function physicalPath(path: string): string {
 	const ancestor = existingAncestor(path);
 	return resolve(realpathSync.native(ancestor), relative(ancestor, path));
 }

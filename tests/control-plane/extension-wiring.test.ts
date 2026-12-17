@@ -253,7 +253,7 @@ test("extension registers control-plane tools and operator commands", () => {
 	for (const tool of tools) assertStrictFunctionSchema(tool);
 
 	const optionalParameters: Record<string, string[]> = {
-		delegate_task: ["cwd", "acceptanceCriteria", "requiredChecks", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
+		delegate_task: ["cwd", "reviewerProfile", "acceptanceCriteria", "requiredChecks", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
 		agent_status: ["workerId"],
 		agent_message: ["delivery", "relayId", "writeScopeOverride"],
 		ping_agents: ["workerIds", "mode"],
@@ -343,6 +343,26 @@ test("Pi toolResult history never copies live briefs from any team tool", async 
 		assert.doesNotMatch(JSON.stringify(session.getBranch()), /private-/, tool.name);
 	}
 	assert.equal(worker.currentTask.requiredChecks[0], "private-check");
+});
+
+test("tool review requires a TUI confirmation and result receipts stay out of details", async t => {
+	const tools: RegisteredTool[] = [];
+	extension({ registerTool(tool: RegisteredTool) { tools.push(tool); }, registerCommand() {}, on() {}, appendEntry() {}, sendMessage() {} } as any);
+	const delegate = tools.find(tool => tool.name === "delegate_task")!;
+	const worker = { ...makeWidgetState().activeWorkers.w1!, status: "idle", finalAnswer: "answer" };
+	const launch = t.mock.method(TeamManager.prototype, "delegateTask", async () => ({ worker }));
+	const confirm = t.mock.fn(async () => false);
+	for (const mode of ["rpc", "tui"]) {
+		await assert.rejects(() => delegate.execute!("call", { reviewerProfile: "audit" }, undefined, undefined, { hasUI: true, mode, ui: { confirm } }), /interactive approval/);
+	}
+	assert.equal(confirm.mock.callCount(), 1);
+	assert.equal(launch.mock.callCount(), 0);
+	t.mock.method(TeamManager.prototype, "getWorkerResult", () => ({ worker }));
+	t.mock.method(TeamManager.prototype, "reviewReceipt", () => ({ state: "blocked", ids: ["w1"], reviewer: "audit", repairs: 1,
+		files: ["a"], reported: [], observed: [], blockers: ["missing coverage"], next: "Decide" }));
+	const result = await tools.find(tool => tool.name === "agent_result")!.execute!("call", { workerId: "w1" });
+	assert.match(result.content[0].text, /Verification: blocked[\s\S]*missing coverage[\s\S]*Result:\nanswer$/);
+	assert.doesNotMatch(JSON.stringify(result.details), /missing coverage/);
 });
 
 test("agent_result hides provisional final answers until terminal settlement", async () => {

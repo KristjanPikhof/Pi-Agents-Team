@@ -114,7 +114,7 @@ type CompactWorkerSnapshot = Omit<CompactPersistedWorker, "status" | "lastSummar
 };
 
 function compactWorker(worker: WorkerRuntimeState, config: TeamConfig): CompactWorkerSnapshot {
-	const summary = worker.lastSummary;
+	const summary = worker.currentTask?.reviewStep ? undefined : worker.lastSummary;
 	return {
 		workerId: cap(worker.workerId, MAX_ID_BYTES),
 		profileName: cap(worker.profileName, MAX_ID_BYTES),

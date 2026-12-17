@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createDeferred } from "./deferred.js";
 import {
@@ -24,7 +25,7 @@ import {
 	type WorkerProcessHandle,
 	type WorkerProcessOptions,
 } from "./worker-process.js";
-import { buildWorkerSummaryFromText, extractRelayQuestions } from "../comms/summary.js";
+import { buildVerificationRun, buildWorkerSummaryFromText, extractRelayQuestions } from "../comms/summary.js";
 import { extractFinalAnswer, finalSummaryKey, parseFinalAnswerSummaryFields } from "./final-answer.js";
 export { extractFinalAnswer } from "./final-answer.js";
 import { THINKING_LEVELS } from "../types.js";
@@ -205,6 +206,7 @@ interface WorkerRuntimeRecord extends ManagedWorkerRecord {
 	// Only textBuffer is eligible for current summaries and answer discovery.
 	priorPromptText: string;
 	promptGeneration: number;
+	verification?: { id: string; answer: string };
 	usageRevision: number;
 	usageDirty?: boolean;
 	refreshingUsage?: boolean;
@@ -418,7 +420,7 @@ function createInitialState(options: LaunchWorkerOptions): WorkerRuntimeState {
 		effectiveThinkingLevel: requestedThinkingLevel,
 		startedAt: Date.now(),
 		lastEventAt: Date.now(),
-		currentTask: options.task,
+		currentTask: structuredClone(options.task),
 		pendingRelayQuestions: [],
 		usage: emptyUsage(),
 	};
@@ -751,7 +753,8 @@ export class WorkerManager {
 			);
 		}
 		record.usageRevision++;
-		record.state.currentTask = task;
+		record.verification = undefined;
+		record.state.currentTask = structuredClone(task);
 		record.state.finalAnswer = undefined;
 		record.state.lastToolName = undefined;
 		record.state.pendingRelayQuestions = [];
@@ -814,6 +817,7 @@ export class WorkerManager {
 			record.textBuffer = "";
 			record.state.finalAnswer = undefined;
 			record.finalSummaryKeys.clear();
+			record.verification = undefined;
 			record.promptGeneration++;
 			record.usageRevision++;
 			record.relayReferences.clear();
@@ -1044,6 +1048,13 @@ export class WorkerManager {
 
 	private publishUsage(record: WorkerRuntimeRecord): void {
 		this.emitter.emit("event", this.snapshot(record.workerId), { type: "worker_usage_updated", timestamp: Date.now() });
+	}
+
+	getVerificationRun(workerId: string) {
+		const record = this.workers.get(workerId);
+		if (!record?.verification || record.awaitingSettlement || record.closing) return undefined;
+		if (record.verification.answer !== record.state.finalAnswer) return undefined;
+		return buildVerificationRun(record.state, record.verification.id);
 	}
 
 	getWorker(workerId: string): ManagedWorkerRecord | undefined {
@@ -1362,6 +1373,7 @@ export class WorkerManager {
 			case "worker_running":
 				if (UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) break;
 				record.usageRevision++;
+				record.verification = undefined;
 				record.awaitingSettlement = true;
 				record.state.status = "running";
 				this.flushPendingText(record);
@@ -1406,9 +1418,15 @@ export class WorkerManager {
 							? trimSummary(event.message.errorMessage, 600) : fallback,
 					};
 				}
+				record.verification = undefined;
 				const assistantText = extractAssistantText(event.message);
 				if (assistantText) {
 					const finalAnswer = extractFinalAnswer(assistantText);
+					const canonicalResult = !record.state.currentTask?.reviewStep || (assistantText.trim().startsWith("<final_answer>")
+						&& assistantText.trim().endsWith("</final_answer>") && assistantText.match(/<\/?final[_\s-]?answer>/gi)?.length === 2);
+					if (record.awaitingSettlement && canonicalResult && finalAnswer && finalAnswer.length <= 65536 && !record.assistantFailure && reason !== "toolUse") {
+						record.verification = { id: randomUUID(), answer: finalAnswer };
+					}
 					setTranscriptText(record, finalAnswer ?? assistantText);
 					if (!UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) {
 						this.updateRelays(record, assistantText);

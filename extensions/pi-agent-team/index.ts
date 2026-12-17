@@ -41,6 +41,7 @@ const DelegateTaskSchema = Type.Object({
 	writeScopeOverride: WriteScopeOverride,
 	title: Type.String({ description: "Short title for the delegated task" }),
 	goal: Type.String({ description: "What the worker should accomplish" }),
+	reviewerProfile: Type.Optional(Type.String({ description: "Opt into independent review by this user-selected configured read-only role. Requires interactive confirmation and a fresh scoped writer." })),
 	acceptanceCriteria: Type.Optional(Type.Array(Type.String(), { description: "Observable completion criteria." })),
 	requiredChecks: Type.Optional(Type.Array(Type.String(), { description: "Checks the worker should report, not automatic commands." })),
 	profileName: Type.String({ description: "Worker profile name — see the 'Available worker profiles' block in the system prompt for the live list. Names are user-declared in agents-team.json; don't invent names." }),
@@ -114,6 +115,7 @@ const SCAFFOLD_FRESHNESS_TOASTS_KEY = Symbol.for("pi-agents-team.scaffoldFreshne
 const PERSISTENCE_INTEGRITY_BLOCKED_MANAGERS_KEY = Symbol.for("pi-agents-team.persistenceIntegrityBlockedManagers");
 const PERSISTENCE_RECORD_WARNING_THRESHOLD = 10_000;
 const PERSISTENCE_BYTE_WARNING_THRESHOLD = 64 * 1024 * 1024;
+const quoted = (value: string | string[]) => JSON.stringify(value).replace(/[\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g, "?");
 const PERSISTENCE_GROWTH_WARNING = "Pi Agents Team: this active branch contains at least 10,000 compact persistence records or 64 MiB of compact record payloads. Pi sessions are append-only; consider starting a new session. Reload, prune, and branch navigation do not shrink the physical session file. Measured compact payload bytes are not the total session file size.";
 const PERSISTENCE_FLUSH_WARNING = "Pi Agents Team: a compact persistence append still failed during final retry; the uncommitted transition could not be saved before teardown.";
 const PERSISTENCE_TREE_DROP_WARNING = "Pi Agents Team: compact persistence still failed before tree navigation; unresolved old-branch records were isolated and will not be written onto the new branch.";
@@ -1010,7 +1012,19 @@ export default function (pi: ExtensionAPI): void {
 		} finally {
 			if (sameSessionReload) detachTeamManagerListener();
 		}
-		teamManager = new TeamManager({ config, routingMode: deriveInitialRoutingMode(activeProjectConfig), displayCost: activeProjectConfig.displayCost });
+		teamManager = new TeamManager({ config, routingMode: deriveInitialRoutingMode(activeProjectConfig), displayCost: activeProjectConfig.displayCost,
+			approveCheck: async ({ cwd, required, workerId, taskId }) => {
+				const host = activeContext;
+				if (!host?.hasUI || host.mode !== "tui" || host.cwd !== cwd || !getProjectTrustDecisionForContext(host)) return;
+				const input = await host.ui.input(`Local check ${workerId}/${taskId} ${quoted(required)} in ${quoted(cwd)}. Enter JSON argv or Esc to skip`, '["/absolute/program","argument"]');
+				if (!input || input.length > 8192) return;
+				let argv: unknown;
+				try { argv = JSON.parse(input); } catch { return; }
+				if (!Array.isArray(argv) || !argv.length || !argv.every(arg => typeof arg === "string" && !arg.includes("\0"))) return;
+				if (await host.ui.confirm("Run local check?", `${quoted(cwd)}: ${quoted(argv)}`)
+					&& activeContext === host && !reloading && getProjectTrustDecisionForContext(host)) return argv;
+			},
+		});
 		attachTeamManagerListener(teamManager);
 		teamState = createDefaultTeamState(config);
 		renderUi(activeContext, teamState, spinnerFrame, config, isTeamActive(activeProjectConfig), teamManager.routingMode, activeProjectConfig.displayCost);
@@ -1066,6 +1080,10 @@ export default function (pi: ExtensionAPI): void {
 		constrainedSampling: PREFERRED_JSON_SCHEMA_SAMPLING,
 		renderCall: renderAgentToolCallTitle("delegate_task"),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			const manager = teamManager;
+			if (params.reviewerProfile !== undefined && (!ctx.hasUI || ctx.mode !== "tui"
+				|| !await ctx.ui.confirm("Independent review?", `Share scoped before/after text (including deletions) with a fresh read-only ${quoted(params.reviewerProfile)} after successful implementation, authorizing one scoped repair and fresh recheck if blocked?`)
+				|| manager !== teamManager)) throw new Error("Review requires interactive approval of the selected reviewer.");
 			const defaults = launchDefaults(ctx);
 			const pathScope = params.pathScopeRoots?.length
 				? {
@@ -1076,6 +1094,7 @@ export default function (pi: ExtensionAPI): void {
 				: undefined;
 			const result = await teamManager.delegateTask({
 				...defaults,
+				reviewerProfile: params.reviewerProfile,
 				acceptanceCriteria: params.acceptanceCriteria ?? undefined,
 				requiredChecks: params.requiredChecks ?? undefined,
 				title: params.title,
@@ -1150,7 +1169,7 @@ export default function (pi: ExtensionAPI): void {
 					},
 				};
 			}
-			const compactResult = formatWorkerCompact(result.worker);
+			const compactResult = formatWorkerCompact(result.worker, teamManager.reviewReceipt(workerId));
 			return {
 				content: [{ type: "text", text: compactResult }],
 				details: resultDetails(result),

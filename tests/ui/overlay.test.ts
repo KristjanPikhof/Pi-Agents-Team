@@ -146,7 +146,7 @@ interface FakeManagerCalls {
 	closes: string[];
 	cancels: string[];
 	prunes: number;
-	delegates: Array<{ profileName: string; goal: string; reuseWorkerId?: string }>;
+	delegates: Array<{ profileName: string; goal: string; reuseWorkerId?: string; reviewerProfile?: string }>;
 }
 
 function makeFakeManager(options: FakeManagerOptions): TeamManager {
@@ -194,7 +194,7 @@ function makeFakeManager(options: FakeManagerOptions): TeamManager {
 			return [];
 		},
 		delegateTask: async (request: { profileName: string; goal: string; reuseWorkerId?: string }) => {
-			calls.delegates.push({ profileName: request.profileName, goal: request.goal, reuseWorkerId: request.reuseWorkerId });
+			calls.delegates.push(request);
 			return { worker: options.state.activeWorkers[Object.keys(options.state.activeWorkers)[0]]! };
 		},
 		routingMode: options.routingMode ?? "team",
@@ -1643,6 +1643,33 @@ test("compose fixer work with live owners, retain rejected input and require exp
 	assert.deepEqual(worker.currentTask?.contextHints, ["Keep API"]);
 	assert.equal(runtime.getLaunchSnapshot(worker.workerId)?.projectTrust, "no-approve");
 	assert.equal(runtime.getLaunchSnapshot(worker.workerId)?.model, "demo/model");
+});
+
+test("Inspect shows a width-safe review snapshot without expanding transcripts and refreshes on r", () => {
+	const { component, manager } = makeComponent({ state: makeState(1), initialWorkerId: "w1", rows: 60, cols: 76 });
+	let calls = 0;
+	Object.assign(manager, { reviewReceipt: () => ({
+		state: ++calls === 1 ? "accepted" : "stale", ids: ["w1", "w2"], repairs: 0, reviewer: "audit", next: "Inspect edits",
+		files: ["src/a"], observed: ["tests: pass"], reported: ["reported\x1b[2J"], blockers: [], verdict: "approve", revision: "a".repeat(64),
+	}) });
+	const lines = component.render(76);
+	assert.ok(lines.every(line => visibleWidth(line) <= 76));
+	assert.doesNotMatch(lines.join(""), /\x1b\[2J/);
+	assert.match(renderPlain(component, 76).join("\n"), /Verification: accepted[\s\S]*Observed checks:[\s\S]*Reported checks:[\s\S]*Cost coverage: hidden/);
+	assert.equal(calls, 1);
+	component.handleInput("r");
+	assert.match(renderPlain(component, 76).join("\n"), /Verification: stale/);
+	component.dispose();
+});
+
+test("composer requires explicit choice of a configured review role", async () => {
+	const { component, manager, calls } = makeComponent({ state: makeState(0) });
+	Object.assign(manager, { config: { profiles: [{ name: "builder", writePolicy: "scoped-write" }, { name: "audit", writePolicy: "read-only" }] } });
+	for (const key of "nEdit\tsrc\x16\r") component.handleInput(key);
+	assert.match(renderPlain(component, 100).join("\n"), /review: audit/);
+	component.handleInput("y");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(calls.delegates[0]!.reviewerProfile, "audit");
 });
 
 test("composer cycles configured roles, rejects hostile paste and respects solo, cancel and disposal", async () => {

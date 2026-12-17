@@ -60,6 +60,8 @@ lanes. Idle cleanup via `/team-stop` and pruning are operator actions.
 
 ## Integrate results
 
+Only when the user explicitly selects independent review, set `reviewerProfile` to their configured read-only role on a fresh scoped writer. Do not invent approval, checks or a reviewer. Wait for each step; implementation settlement is not review approval. Opt-in authorizes one scoped repair and fresh recheck. Do not duplicate that work, retry the repair or loop on unresolved blockers. Return the decision to the user. Re-read `agent_result` for the receipt before handoff. Only accepted current evidence counts, not worker claims. Read the indicated implementation ID after repair and surface an offered `/team-result <original-id> --retry` to the operator.
+
 Use compact summaries and the current `<final_answer>` from `agent_result`, not
 raw transcripts, interim text, or earlier approvals. A detached saved summary is
 not a verbatim result. For a missing, placeholder or incomplete answer, request

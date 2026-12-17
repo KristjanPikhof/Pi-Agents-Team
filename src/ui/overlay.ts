@@ -19,7 +19,7 @@ import { buildRosterSections, buildTeamDashboardText, type WorkerAttentionGroup 
 import { formatRetainedTranscript } from "./transcript-retention.js";
 import { formatCompactTokenCount } from "./usage-format.js";
 import { areAllWorkersFinished, formatWorkerLabel, formatWorkerStatusLabel, getWorkerAttentionColor, getWorkerAttentionPriority, getWorkerPrimaryAction } from "./display-grammar.js";
-import { formatAgentMessageResult } from "./tool-formatters.js";
+import { formatAgentMessageResult, formatReviewReceipt } from "./tool-formatters.js";
 import { FRAME, stripAnsi, sanitizeTerminalText, fallbackPalette, themedPalette, type ThemedPalette } from "./theme.js";
 
 // The overlay is a single-instance custom component. Styling helpers delegate
@@ -282,13 +282,14 @@ function pushInspectList(body: string[], label: string, values: string[], palett
 	for (const value of values) body.push(`  ${value}`);
 }
 
-function buildInspectText(worker: WorkerRuntimeState, transcript: string | undefined, consoleEvents: WorkerConsoleEvent[] | undefined, activityEvents: WorkerActivityEvent[] | undefined, palette: ThemedPalette, displayCost: boolean, showDetails: boolean): string {
+function buildInspectText(worker: WorkerRuntimeState, transcript: string | undefined, consoleEvents: WorkerConsoleEvent[] | undefined, activityEvents: WorkerActivityEvent[] | undefined, palette: ThemedPalette, displayCost: boolean, showDetails: boolean, receipt?: ReturnType<TeamManager["reviewReceipt"]>): string {
 	const lines: string[] = [];
 	const statusBody = [bold(sanitizeTerminalText(worker.currentTask?.title ?? "No assigned task"))];
 	if (showDetails) statusBody.push(fieldLine("Role", sanitizeTerminalText(worker.profileName)));
 	statusBody.push(fieldLine("Thinking", formatThinking(worker, palette)));
 	if (worker.lastToolName) statusBody.push(fieldLine("Last tool", sanitizeTerminalText(worker.lastToolName)));
 	pushInspectBlock(lines, "Status", statusBody, palette, formatInspectStatus(worker, palette));
+	if (receipt) pushInspectBlock(lines, "Review snapshot · r to refresh", formatReviewReceipt(receipt), palette);
 
 	const operatorBody: string[] = [];
 	if (worker.error) operatorBody.push(palette.danger(sanitizeTerminalText(worker.error)));
@@ -1089,6 +1090,8 @@ interface OverlayTeamManager {
 	routingMode?: "team" | "solo";
 	config?: Pick<TeamManager["config"], "profiles">;
 	listWriteOwners?: TeamManager["listWriteOwners"];
+	reviewReceipt?: TeamManager["reviewReceipt"];
+	onStateChange?: TeamManager["onStateChange"];
 	displayCost?: boolean;
 }
 
@@ -1192,6 +1195,10 @@ export function createTeamDashboardOverlayComponent(
 			requestRender();
 		}
 	});
+	let receipt: ReturnType<TeamManager["reviewReceipt"]>;
+	const offReview = teamManager.onStateChange?.(() => {
+		if (receipt?.state === "pending" && state.tab === "inspect") requestRender();
+	});
 	let disposed = false;
 	const dispose = () => {
 		if (disposed) return;
@@ -1200,6 +1207,7 @@ export function createTeamDashboardOverlayComponent(
 		updateConsoleAnimation(false);
 		offChunk?.();
 		offActivity?.();
+		offReview?.();
 	};
 	const finish = () => {
 		dispose();
@@ -1250,6 +1258,7 @@ export function createTeamDashboardOverlayComponent(
 	};
 
 	const refreshActive = () => {
+		receipt = undefined;
 		teamManager.pingWorkers({ mode: "active" })
 			.then(() => {
 				refreshSnapshot();
@@ -1379,6 +1388,8 @@ export function createTeamDashboardOverlayComponent(
 		if (!worker) {
 			return enforceWidth(["No worker selected. Switch to Workers (1) to pick one."], width).slice(0, rows);
 		}
+		// Rehash only on entry or refresh, never on every animation frame.
+		if (!receipt?.ids.includes(worker.workerId) || receipt.state === "pending") receipt = teamManager.reviewReceipt?.(worker.workerId);
 		const body = wrapLines(buildInspectText(
 			worker,
 			state.inspectDetailsExpanded ? teamManager.getWorkerTranscript(worker.workerId) : undefined,
@@ -1387,6 +1398,7 @@ export function createTeamDashboardOverlayComponent(
 			currentPalette,
 			displayCost,
 			state.inspectDetailsExpanded,
+			receipt,
 		), width);
 		// Reserve 1 row for the [follow]/scroll header; the rest is the visible window.
 		const visible = Math.max(1, rows - 1);
@@ -1511,6 +1523,7 @@ export function createTeamDashboardOverlayComponent(
 	return {
 		render(width: number): string[] {
 			refreshSnapshot();
+			if (state.tab !== "inspect") receipt = undefined;
 			if (state.tab !== "console" || !currentWorker()) updateConsoleAnimation(false);
 			const cap = Math.min(width, Math.max(1, tui.terminal.columns));
 			const innerWidth = Math.max(1, cap - 4); // outer frame: │ + space + content + space + │
