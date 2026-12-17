@@ -13,6 +13,15 @@ Both fixtures load their installed CLI and check `get_commands` against `dist/ex
 
 ## Offline interoperability checks
 
+Candidate `81bff25932413e94a3a9b1a78c6000ba7b5ff602` passed `npm run check:matrix` on macOS 27.2.1 (Darwin arm64), Node `22.19.0`, npm `10.9.4`. All 814 tests passed, including both offline tarball imports. The build passed and `npm audit --omit=dev` reported zero vulnerabilities.
+
+| Pi host | Worker `1.1.0` | Worker `1.10.0` |
+|---|---|---|
+| `1.1.0` | Passed, no version warning | Passed, one mismatch warning per session |
+| `1.10.0` | Passed, one mismatch warning per session | Passed, no version warning |
+
+The POSIX tests preserved paths containing spaces during probing and launch. Disposal terminated the worker, child and grandchild. A separate offline Pi `1.10.0` terminal check exercised `/team` at 112 and 224 columns without submitting a task. Native Windows remains unverified. These results do not replace the [live smoke checks](operations.md#authorized-live-smoke-checks).
+
 After [installing both fixtures](../CONTRIBUTING.md#local-setup), keep their `node_modules` directories and run `npx tsx --test tests/integration/*.test.ts tests/runtime/worker-process.test.ts tests/control-plane/extension-wiring.test.ts`. Each fixture’s RPC host launches both worker versions through `WorkerManager` in temporary directories. The checks cover preflight, one warning per mismatched session, state, session statistics, local model selection, exact and empty tool lists, late MCP registration, nested tool visibility and shutdown by RPC EOF. They use no model prompts or real credentials. User and custom turn hooks and argument coercion are exercised separately in extension wiring tests.
 
 ## Install and recover

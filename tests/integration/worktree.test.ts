@@ -119,6 +119,25 @@ async function isolated(t: TestContext) {
 	return { ...session, tree };
 }
 
+test("accepted isolated edit requires manual integration and source verification before removal", async t => {
+	const { team, tree, context, git, transports, settle } = await isolated(t);
+	writeFileSync(join(tree.cwd, "a"), "fixed\n");
+	await settle(0, "implementation: ready\nchanged_files:\n- a\nverification: inspected\nrisks: low\nheadline: fixed");
+	const prompt = String(transports[1]!.commands.find(c => c.type === "prompt")?.message);
+	await settle(1, JSON.stringify(["review-v1", prompt.match(/[a-f0-9]{64}/)?.[0], "approve", ["a"], "checked", []]));
+	assert.equal(team.reviewReceipt("w1")?.state, "accepted");
+	assert.equal(git(context.cwd, "show", "HEAD:a"), "base");
+	git(tree.cwd, "commit", "-qam", "fix");
+	const revision = git(tree.cwd, "rev-parse", "HEAD");
+	await team.pruneTerminalWorkers();
+	assert.throws(() => team.removeWorktree(tree.cwd, context, true), /Unintegrated/);
+	git(context.cwd, "merge", "--ff-only", revision);
+	assert.equal(git(context.cwd, "rev-parse", "HEAD"), revision);
+	assert.equal(readFileSync(join(context.cwd, "a"), "utf8").trim(), "fixed");
+	team.removeWorktree(tree.cwd, context, true);
+	assert.equal(existsSync(tree.cwd), false);
+});
+
 test("Inspect and /team worktrees expose the live base; active and unconfirmed cleanup refuse", async t => {
 	const { team, tree, context, git } = await isolated(t);
 	const overlay = createTeamDashboardOverlayComponent({ terminal: { rows: 50, columns: 120 } }, team, team.snapshot(), () => {}, { initialWorkerId: "w1" });

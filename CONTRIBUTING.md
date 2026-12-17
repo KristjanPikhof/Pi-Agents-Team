@@ -60,7 +60,11 @@ Get-Content ..\windows-matrix.log
 if ($code -ne 0) { throw "Matrix failed: $code" }
 ```
 
-For POSIX use `npm run check:matrix` at the same revision. Report the full SHA, OS, Node/npm versions, exit status, test totals, both offline package imports, four host/worker rows, spaced command and worker/child/grandchild cleanup results, build and audit. Redact local paths before sharing logs. A workflow definition, simulated platform or WSL run is not native Windows evidence.
+Native Windows execution is unverified for this candidate. For POSIX use `npm run check:matrix` at the same revision. Report the full SHA, OS, Node/npm versions, exit status, test totals, both offline package imports, four host/worker rows, spaced command and worker/child/grandchild cleanup results, build and audit. Redact local paths before sharing logs. A workflow definition, simulated platform or WSL run is not native Windows evidence.
+
+### Offline interactive check
+
+Run `npx tsx --test tests/integration/dashboard-task.test.ts` for an offline scoped edit with simulated RPC. This uses the actual task composer, manager, settlement and dashboard at 56 and 112 columns. Separately, launch `./node_modules/.bin/pi --offline --no-session --no-approve --no-extensions -e ./extensions/index.ts` in an isolated environment without credentials. At two terminal widths open `/team`, visit `1` through `4`, return to `1`, open `n`, then Esc and `q`. Do not submit a task in the real CLI: offline mode alone is not a provider spending guard. Record widths and outcomes, not raw terminal output.
 
 ## Commands
 
@@ -70,9 +74,10 @@ npm test                 # tsx --test root and nested tests (node:test runner, n
 npm run check            # typecheck + test, one shot
 npm run build            # compile the publishable package into dist/
 npm run build:publish    # same publish build, used by prepack
-npm run smoke:runtime    # spawns a real pi RPC worker
-npm run smoke:team       # exercises TeamManager end-to-end
+npx tsx --test tests/integration/smoke-proof.test.ts  # offline smoke assertions
 ```
+
+`npm run smoke:runtime` and `npm run smoke:team` are billable, not development prerequisites. Follow the [authorized POSIX procedure](docs/operations.md#authorized-live-smoke-checks) only after provider, model and spend approval.
 
 Run a single test file with `tsx --test tests/runtime/worker-manager.test.ts`.
 
@@ -84,13 +89,30 @@ Both build commands run `scripts/build-publish.mjs`. The script clears `dist/`, 
 
 Unit tests lean on `MockWorkerTransport` / `MockWorkerHandle` in `tests/runtime/test-helpers.ts` instead of spawning real `pi` processes. Use `setState(patch)` to drive `isStreaming` from outside; `autoCompletePrompt: false` lets tests emit the exit event manually via `completePrompt()`. When you change the transport shape, check which tests rely on `autoCompletePrompt`, `promptText`, and `setState`. Those are the only seams for testing runtime behavior without a real Pi process.
 
+### Matched offline simulation (POSIX)
+
+From a checkout with the baseline Git object and dependencies installed, run in Bash:
+
+```bash
+(
+  set -eo pipefail
+  d=$(mktemp -d ./baseline.XXXXXX)
+  trap 'rm -rf "$d"' EXIT
+  git archive 6285b63485f1c536e1b30eea42b23eb8e20d7c91 | tar -x -C "$d"
+  for f in tests/integration/candidate.test.ts tests/control-plane/worktree-fixture.ts tests/runtime/test-helpers.ts; do cp "$f" "$d/$f"; done
+  npx tsx --test "$d/tests/integration/candidate.test.ts" tests/integration/candidate.test.ts
+)
+```
+
+Both managers use the same installed dependencies and scripted RPC transport. The fixture writes once per launch, counts repeat writes, checks two distinct settled file outcomes (not reviewer approvals), and counts one intervention for each conflict deferral, timeout inspection or decision reply. A missed decision means no correct replacement wake within 200 ms. Elapsed time includes that artificial timeout; mock cost is a fixed 0.01 per session, not Pi billing. Do not infer speed or savings. `npx tsx --test tests/integration/*.test.ts` separately exercises candidate-only review, recovery, worktree and handoff behavior.
+
 ## Before opening a PR
 
 1. `npm run check` is green.
 2. If you changed operator-facing behavior (commands, dashboard keys, glyphs, tool parameters, delivery semantics), update [`README.md`](README.md) and [`docs/operations.md`](docs/operations.md) in the same commit.
 2.5. If you changed project role config discovery, rights ceilings, prompt lookup, or invalid-config behavior, update [`docs/profiles.md`](docs/profiles.md) and any affected tests under `tests/project-config/`, `tests/control-plane/`, or `tests/prompts/` in the same commit.
 3. If you changed contract-level behavior (final_answer shape, worker responsibilities, wait semantics), update [`prompts/orchestrator.md`](prompts/orchestrator.md) or the relevant [`prompts/agents/*.md`](prompts/agents/). The LLM reads those directly.
-4. If you added or dropped a slash command, update the sorted list assertion in `tests/extension-wiring.test.ts`.
+4. If you added or dropped a slash command, update the sorted list assertion in `tests/control-plane/extension-wiring.test.ts` and both offline consumers in `tests/package-publish.test.ts`.
 5. If you added or renamed a profile, update both `profiles/*.md` and `src/profiles/default-profiles.ts` (the loader test enforces parity).
 
 ## Package layout

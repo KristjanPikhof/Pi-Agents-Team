@@ -27,7 +27,7 @@ The orchestrator may answer directly for trivial, already-known, or tiny bounded
 work where delegation would cost more than the answer. Investigation, mapping,
 review, multi-file changes, tests, and context-hungry work belong to workers.
 
-When the user asks for N workers or parallel analysis, the orchestrator spawns them immediately in one batch, each with its own focused slice. It does not pre-explore the repo to "figure out what to delegate."
+Parallelize independent work with distinct ownership. If a finding determines the next scope, wait for that finding and include it in the next brief. Never duplicate an active assignment. Plans and independent review require explicit opt-in.
 
 ### Profiles vs skills
 
@@ -53,7 +53,7 @@ The prompt also tells the orchestrator not to add more lanes to a saturated work
 
 The loop after `delegate_task`:
 
-1. Call `wait_for_agents` with the new worker ids. Zero tokens while waiting. Returns on one of four reasons:
+1. Call `wait_for_agents` with the new worker ids. No orchestrator polling is needed. Workers and idle cache warming can still incur charges. Returns on one of four reasons:
    - `all_terminal`: every target reached a terminal status (`idle`, `completed`, `aborted`, `error`, `exited`).
    - `relay_raised`: at least one running worker raised a new relay question; other targets may still be running.
    - `timeout`: default 5 min elapsed.
@@ -63,7 +63,7 @@ The loop after `delegate_task`:
 
 `agent_settled.aborted: true` counts as a terminal worker, not a successful result. Inspect `agent_result` for the cancellation diagnostic and any partial output before deciding whether to delegate again. A worker input extension that handles a fresh prompt without starting a run produces an error immediately.
 
-The wait resumes cleanly because `waitForTerminal` snapshots each target's pending relay references on every call. Already-answered relays don't wake it again; only new ones do.
+The wait resumes cleanly because `waitForTerminal` snapshots each target's pending relay references on every call. A replacement decision wakes even if the count stays unchanged. Already-answered replays do not. Use the new reference; an ordinary message does not acknowledge a decision. A delivery failure leaves the question pending. A refresh warning after delivery is not a reason to resend.
 
 Avoid looping `ping_agents`, sleeping in bash, spawning workers to check on other workers, and treating `interim=` text as a result. Do not duplicate an active assignment. Independent orchestrator work and direct verification are allowed when useful, with clear file ownership.
 
@@ -111,6 +111,8 @@ Each role uses short, machine-friendly fields:
 Canonical file-list labels are `read_files` and `changed_files`. The summary parser still accepts legacy aliases such as `files_read`, `files_changed`, and display labels like `Read files`, but new prompts and examples should use the canonical labels.
 
 Group each one-line `relay_question:` with its own `assumption:`, optional `urgency:` (`low`, `medium`, `high`) and optional `choices:` bullet list. Send up to three decisions together. An assumption is not approval: ask the user if the decision exceeds the orchestrator's authority. Never reply with a default on the user's behalf. The worker receives the matched question, assumption, urgency and choices as quoted JSON context. Only the separate `Answer:` section conveys the orchestrator's decision.
+
+A fresh prompt on an idle worker invalidates the previous answer. Do not infer success from a retained tail, an old receipt or a saved summary after reload. A failed or declined required check blocks review even when the worker reports a pass.
 
 ### Placeholder relays are filtered
 

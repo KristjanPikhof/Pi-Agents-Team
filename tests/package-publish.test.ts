@@ -299,6 +299,12 @@ async function verifyConsumer(fixture: string, version: string) {
 		assert.equal(existsSync(join(installedPackage, "dist", "extensions", "index.js")), true);
 		assert.equal(existsSync(join(installedPackage, "dist", "extensions", "index.d.ts")), true);
 		assert.equal(await readFile(join(installedPackage, "CHANGELOG.md"), "utf8"), await readFile(join(projectRoot, "CHANGELOG.md"), "utf8"));
+		const readme = await readFile(join(installedPackage, "README.md"), "utf8");
+		const commands = [...readme.matchAll(/^\| `\/(team[\w-]*)\b/gm)].map(match => match[1]);
+		assert.deepEqual(commands.sort(), EXPECTED_EXTENSION_COMMANDS);
+		for (const [, target] of readme.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+			if (!target.startsWith("https://")) assert.ok(existsSync(join(installedPackage, target)), `Missing README target: ${target}`);
+		}
 		assert.equal(existsSync(join(installedPackage, "src")), false, "source must not leak into the package");
 		const installedManifest = JSON.parse(await readFile(join(installedPackage, "package.json"), "utf8")) as {
 			version?: string;
