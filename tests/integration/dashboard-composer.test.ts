@@ -11,6 +11,11 @@ import { createTeamDashboardOverlayComponent } from "../../src/ui/overlay.js";
 import { fixture } from "../control-plane/worktree-fixture.js";
 import { MockWorkerHandle, MockWorkerTransport, waitForMicrotasks } from "../runtime/test-helpers.js";
 
+// Rejoin wrapped quoted paths without counting the dashboard border or row padding.
+function previewText(frame: string) {
+	return frame.split("\n").slice(1, -1).map(row => row.replace(/^│ | +│$/g, "")).join("");
+}
+
 function dashboard(t: TestContext, config = structuredClone(DEFAULT_TEAM_CONFIG)) {
 	const { cwd, git } = fixture(t);
 	const defaults = { projectTrusted: true, projectTrustRoot: cwd, orchestratorModel: "demo/one" };
@@ -65,7 +70,7 @@ for (const isolated of [false, true]) for (const verified of [false, true]) {
 		assert.equal(transports.length, 1, screen());
 		const target = runtime.getLaunchSnapshot("w1")!.cwd;
 		assert.equal(target !== cwd, isolated);
-		if (isolated) assert.ok(preview.replaceAll("\n", "").includes(JSON.stringify(target).replaceAll(" ", "\\u0020")));
+		if (isolated) assert.ok(previewText(preview).includes(JSON.stringify(target).replaceAll(" ", "\\u0020")));
 		assert.equal(runtime.getLaunchSnapshot("w1")!.model, "demo/one");
 		assert.deepEqual(team.listWriteOwners()[0]?.roots, [join(target, "a")]);
 		writeFileSync(join(target, "a"), "updated");
@@ -100,6 +105,22 @@ test("small screens require seeing all edit paths, including after a resize", as
 	send("y");
 	await waitForMicrotasks();
 	assert.equal(transports.length, 1);
+});
+
+test("viewing a suggested directory does not grant it after changing the goal", async t => {
+	const { send, screen, cwd, team } = dashboard(t);
+	mkdirSync(join(cwd, "src"));
+	send("n", "Edit src/", "\r");
+	assert.match(screen(), /Folder: "src"/);
+	send("p");
+	for (let i = 0; i < 6 && !screen().includes("What should the agent do?"); i++) send("\x1b[A");
+	send("\x15", "Edit ./a", "\r");
+	const current = screen();
+	assert.match(current, /Suggested edits[\s\S]*File: "a"/);
+	assert.doesNotMatch(current, /Folder: "src"/);
+	send("y");
+	await waitForMicrotasks();
+	assert.deepEqual(team.listWriteOwners()[0]?.roots, [join(cwd, "a")]);
 });
 
 test("a manual path replaces a suggestion and survives edits and a changed model", async t => {
@@ -178,12 +199,12 @@ test("isolated task refuses ignored source-only files and checks mapped paths be
 for (const width of [32, 56]) test(`paths differing by one space at column ${width} have distinct previews`, t => {
 	const { send, screen, terminal } = dashboard(t);
 	terminal.columns = width;
-	const prefix = "a".repeat(width - 1);
+	const prefix = "a".repeat(width - 4 - 1); // frame plus opening quote
 	send("n", "Fix a", "\r", `${prefix} b.ts`, "\r");
-	const withSpace = screen().replaceAll("\n", "");
+	const withSpace = previewText(screen());
 	assert.ok(withSpace.includes(`${prefix}\\u0020b.ts`), withSpace);
 	send("p", "\x15", `${prefix}b.ts`, "\r");
-	const withoutSpace = screen().replaceAll("\n", "");
+	const withoutSpace = previewText(screen());
 	assert.ok(withoutSpace.includes(`${prefix}b.ts`), withoutSpace);
 	assert.notEqual(withSpace, withoutSpace);
 });
@@ -207,7 +228,7 @@ test("no reviewer or lost trust never turns Verified or isolation into a normal 
 	assert.match(screen(), /Verified needs a read-only reviewer/);
 	send("\x1b", "n", "Edit ./a", "\t", "\t", " ", "\r");
 	const preview = screen();
-	const quoted = preview.replaceAll("\n", "").match(/New checkout:\s*("[^"]+")/)?.[1];
+	const quoted = previewText(preview).match(/New checkout:\s*("[^"]+")/)?.[1];
 	assert.ok(quoted, preview);
 	const destination = JSON.parse(quoted);
 	defaults.projectTrusted = false;

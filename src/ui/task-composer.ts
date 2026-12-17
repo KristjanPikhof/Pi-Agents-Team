@@ -1,5 +1,5 @@
 import { relative, resolve } from "node:path";
-import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { validateBrief, WriteConflictError, type DelegateTaskRequest, type PlanContext } from "../control-plane/team-manager.js";
 import type { WriteOwner } from "../control-plane/task-registry.js";
 import { physicalPath, writeRootKind } from "../safety/path-scope.js";
@@ -137,13 +137,22 @@ export class TaskComposer {
 		} else if (data === (this.preview.isolation ? "I" : "y") && this.canConfirm) return this.submit(this.preview);
 	}
 
-	render(width: number, rows: number, owners: WriteOwner[], palette: ThemedPalette): string[] {
+	private previewAction(short: boolean) {
+		if (!this.canConfirm) return "↓ Review before launch";
+		if (this.mode === "conflict") return short ? "n Narrow d Defer o Allow" : "[n]arrow [d]efer [o]verride";
+		if (this.mode === "override") return short ? "[y] Override and launch" : "[y] Override overlap + launch";
+		if (this.preview?.isolation) return short ? "[I] Isolate and launch" : "[I] Create checkout + launch";
+		if (this.preview?.paths.length) return short ? "[y] Approve and launch" : "[y] Approve edits + launch";
+		return "[y] Launch";
+	}
+
+	render(width: number, rows: number, owners: WriteOwner[], palette: ThemedPalette) {
 		if (width < 24 || rows < 7) {
 			this.resetView();
-			return [truncateToWidth("Enlarge terminal · Esc back", width)].slice(0, rows);
+			return { body: ["Enlarge terminal · Esc back"].slice(0, rows), footer: [] };
 		}
-		if (!this.preview) return this.editor.render(width, rows, palette).slice(0, rows).map(line => truncateToWidth(line, width));
-		if (this.mode === "sending") return [palette.accent("Launching…"), truncateToWidth("Esc/q closes the dashboard only", width)];
+		if (!this.preview) return this.editor.render(width, rows, palette);
+		if (this.mode === "sending") return { body: [palette.accent("Launching…")], footer: ["Esc/q closes the dashboard only"] };
 		const { request, models, paths, isolation, suggested } = this.preview;
 		const { goal, profileName, reviewerProfile, cwd } = request;
 		const lines: string[] = [];
@@ -180,16 +189,16 @@ export class TaskComposer {
 
 		// Never arm confirmation for a clipped or unseen permission, even on a resize.
 		if (this.width !== width) { this.resetView(); this.width = width; }
-		const room = rows - 3;
+		const compact = rows < 10;
+		const room = rows - (compact ? 2 : 3);
 		this.offset = Math.min(this.offset, this.seen, Math.max(0, lines.length - room));
 		this.seen = Math.max(this.seen, this.offset + room);
 		this.canConfirm = this.seen >= required;
-		const action = !this.canConfirm ? "↓ Review before launch"
-			: this.mode === "conflict" ? "[n]arrow [d]efer [o]verride"
-			: this.mode === "override" ? "[y] Override overlap + launch"
-			: isolation ? "[I] Create checkout + launch" : paths.length ? "[y] Approve edits + launch" : "[y] Launch";
+		const action = this.previewAction(width < 30);
 		const header = `${reviewerProfile !== undefined ? "Verified" : "Quick"} · ${isolation ? "Git isolation" : "Preview"}`;
-		return [palette.accentBold(header), ...lines.slice(this.offset, this.offset + room), palette.accentBold(action),
-			palette.muted(width < 36 ? "e edit · p paths · ↑↓" : "[e] Edit · [p] Paths · ↑↓ scroll")].map(line => truncateToWidth(line, width));
+		const body = lines.slice(this.offset, this.offset + room);
+		if (!compact) body.unshift(palette.accentBold(header));
+		const hints = width < 40 ? "Esc edit · p paths · ↑↓" : "Esc Edit   p Paths   ↑↓ Scroll";
+		return { body, footer: [palette.accentBold(action), palette.muted(hints)] };
 	}
 }

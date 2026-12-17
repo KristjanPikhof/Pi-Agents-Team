@@ -7,7 +7,7 @@ import { sanitizeTerminalText, type ThemedPalette } from "./theme.js";
 const clean = (text: string) => sanitizeTerminalText(text).replace(/[\n\u2028-\u202e\u2066-\u2069]/g, " ");
 const labels = ["Path", "Criterion", "Check", "Context", "Directory"] as const;
 type Label = typeof labels[number];
-type Field = { label: Label | "Goal" | "Mode" | "Git isolation" | "Advanced" | "Role" | "Reviewer"; input?: Input };
+type Field = { label: Label | "Goal" | "Mode" | "Git isolation" | "Advanced" | "Agent" | "Reviewer"; input?: Input };
 const next = <T>(choices: T[], current?: T) => choices[current === undefined ? 0 : choices.indexOf(current) + 1];
 
 /** Only explicit edits live in the form. Suggestions belong to a single preview. */
@@ -33,35 +33,49 @@ export class TaskEditor {
 	}
 
 	private get fields(): Field[] {
-		const fields: Field[] = [{ label: "Goal", input: this.goal }, { label: "Mode" }, { label: "Git isolation" }];
+		const fields: Field[] = [{ label: "Goal", input: this.goal }, { label: "Mode" }, { label: "Git isolation" }, { label: "Agent" }];
 		if (this.showPaths) fields.push(...this.details.filter(field => field.label === "Path"));
 		fields.push({ label: "Advanced" });
 		if (this.expanded) {
-			fields.push({ label: "Role" });
 			if (this.verified) fields.push({ label: "Reviewer" });
 			fields.push(...this.details.filter(field => !this.showPaths || field.label !== "Path"));
 		}
 		return fields;
 	}
 
-	private get role() { return this.selected ?? suggestRole(this.roles, this.goal.getValue(), this.verified); }
+	private get autoRole() { return suggestRole(this.roles, this.goal.getValue(), this.verified); }
+	private get role() { return this.selected ?? this.autoRole; }
+
+	private cycleAgent(backwards: boolean) {
+		// Auto is a separate choice. Offer alternatives before pinning the suggested agent.
+		const auto = this.autoRole;
+		const choices = this.roles.filter(role => role !== auto);
+		if (auto) choices.push(auto);
+		this.selected = next(backwards ? choices.reverse() : choices, this.selected);
+		this.clearSuggestedPaths();
+	}
 
 	private select(label: Field["label"]) {
 		if (label === "Path") this.showPaths = true;
-		else this.expanded = true;
+		else if (label !== "Agent") this.expanded = true;
 		this.focus = this.fields.findIndex(field => field.label === label);
 	}
 
 	editPaths(suggestions: string[] = []) {
 		if (!this.manualPaths && suggestions.length) {
-			this.details.splice(0, 1, ...suggestions.map(value => {
+			const paths = this.details.filter(field => field.label === "Path");
+			this.details.splice(0, paths.length, ...suggestions.map(value => {
 				const input = new Input();
 				input.setValue(value);
 				return { label: "Path" as const, input };
 			}));
-			this.manualPaths = true;
 		}
 		this.select("Path");
+	}
+
+	private clearSuggestedPaths() {
+		if (this.manualPaths || !this.showPaths) return;
+		for (const field of this.details) if (field.label === "Path") field.input.setValue("");
 	}
 
 	private values(label: Label) {
@@ -75,12 +89,12 @@ export class TaskEditor {
 		if (!goal) { this.focus = 0; throw new Error("Enter a goal."); }
 		if (!cwd?.trim()) { this.select("Directory"); throw new Error("Enter a working directory."); }
 		if (!role || (this.verified && role.writePolicy !== "scoped-write")) {
-			this.select("Role");
-			throw new Error(this.verified ? "Verified needs a writer. Choose a writing role." : "No matching role. Choose a role in Advanced.");
+			this.select("Agent");
+			throw new Error(this.verified ? "Verified needs an agent that can edit files." : "No matching agent. Press Space to choose one.");
 		}
 		const allowWrite = role.writePolicy === "scoped-write";
 		const suggested = allowWrite && !this.manualPaths && cwd === this.cwd;
-		const roots = suggested ? suggestRoots(goal, role, cwd) : this.values("Path");
+		const roots = this.manualPaths ? this.values("Path") : suggested ? suggestRoots(goal, role, cwd) : [];
 		if (allowWrite && !roots.length) {
 			this.editPaths();
 			throw new Error("What can the agent edit? Enter a file or folder.");
@@ -109,7 +123,10 @@ export class TaskEditor {
 		if (clean(value) !== value || value.length > 32768) {
 			input.setValue(before);
 			this.notice = "Use plain single-line text.";
-		} else if (field.label === "Path" && before !== value) this.manualPaths = true;
+		} else if (before !== value) {
+			if (field.label === "Path") this.manualPaths = true;
+			if (field.label === "Goal" || field.label === "Directory") this.clearSuggestedPaths();
+		}
 	}
 
 	paste(value: string) {
@@ -131,13 +148,14 @@ export class TaskEditor {
 		else if (matchesKey(data, "shift+tab") || matchesKey(data, "up")) this.focus = (this.focus + fields.length - 1) % fields.length;
 		else if (matchesKey(data, "ctrl+r")) {
 			this.selected = next(this.roles, this.role) ?? this.roles[0];
-			this.expanded = true;
+			this.clearSuggestedPaths();
 		} else if (matchesKey(data, "ctrl+v")) {
 			this.reviewer = this.verified ? next(this.reviewers, this.reviewer ?? this.reviewers[0]) : this.reviewers[0];
 			this.verified = !!this.reviewer || !this.verified;
 			if (!this.reviewer && this.verified) this.notice = "No eligible reviewer. Verified cannot launch.";
 			this.focus = this.fields.findIndex(item => field.input ? item.input === field.input : item.label === field.label);
-			if (this.focus < 0) this.select("Role");
+			if (this.focus < 0) this.select("Agent");
+			this.clearSuggestedPaths();
 		} else if (matchesKey(data, "ctrl+n")) {
 			const detail = this.details.find(item => item.input === field.input);
 			if (detail && detail.label !== "Directory" && this.details.filter(f => f.label === detail.label).length < 128) {
@@ -145,25 +163,34 @@ export class TaskEditor {
 				this.focus++;
 			}
 		} else if (field.input) this.update(field, data);
-		else if (matchesKey(data, "space") || matchesKey(data, "right")) {
+		else if (matchesKey(data, "space") || matchesKey(data, "right") || matchesKey(data, "left")) {
 			switch (field.label) {
-				case "Mode": this.verified = !this.verified; break;
+				case "Mode": this.verified = !this.verified; this.clearSuggestedPaths(); break;
 				case "Git isolation": this.isolated = !this.isolated; break;
 				case "Advanced": this.expanded = !this.expanded; break;
-				case "Role": this.selected = next(this.roles, this.selected); break;
-				case "Reviewer": this.reviewer = next(this.reviewers, this.reviewer ?? this.reviewers[0]); break;
+				case "Agent": this.cycleAgent(matchesKey(data, "left")); break;
+				case "Reviewer": {
+					const choices = matchesKey(data, "left") ? [...this.reviewers].reverse() : this.reviewers;
+					this.reviewer = next(choices, this.reviewer ?? this.reviewers[0]) ?? choices[0];
+					break;
+				}
 			}
 		}
 	}
 
-	render(width: number, rows: number, palette: ThemedPalette): string[] {
+	render(width: number, rows: number, palette: ThemedPalette) {
 		const role = this.role;
 		const reviewer = this.reviewer ?? this.reviewers[0];
+		const writer = role?.writePolicy === "scoped-write";
+		const compact = width < 48;
+		const access = writer ? "can edit" : "read-only";
+		const auto = this.selected || compact ? "" : " (auto)";
+		const checkout = this.isolated ? "separate checkout" : "current checkout";
 		const values = {
-			Mode: this.verified ? `Verified · ${reviewer?.name ?? "no reviewer"}` : width >= 34 ? "[Quick]  Verified" : "Quick ↔ Verified",
-			"Git isolation": this.isolated ? "On · separate checkout" : "Off",
+			Mode: this.verified ? `Verified · ${reviewer?.name ?? "no reviewer"}` : "Quick · one agent",
+			"Git isolation": (this.isolated ? "On" : "Off") + (compact ? "" : ` · ${checkout}`),
+			Agent: role ? `${role.name}${compact ? " " : " · "}${access}${auto}` : "Choose an agent",
 			Advanced: this.expanded ? "Hide" : "Show",
-			Role: `${this.selected ? "" : "Auto: "}${role?.name ?? "no match"}`,
 			Reviewer: reviewer?.name ?? "unavailable",
 		};
 		const fields = this.fields;
@@ -175,25 +202,49 @@ export class TaskEditor {
 			if (focused) cursor = lines.length;
 			if (field.input && focused) {
 				field.input.focused = true;
-				lines.push(palette.accent(field.label === "Goal" ? "What should the agent do?" : `> ${field.label}`), ...field.input.render(width));
+				lines.push(palette.bold(field.label === "Goal" ? "What should the agent do?" : `> ${field.label}`),
+					...field.input.render(width).map(palette.selected));
 			} else {
 				const label = field.label;
 				const value = field.input?.getValue() ?? values[label as keyof typeof values];
-				const padding = width < 34 && label === "Mode" ? 8 : 14;
-				const line = `${focused ? "> " : "  "}${label.padEnd(padding)} ${clean(value || "—")}`;
-				lines.push(focused ? palette.accentBold(line) : line);
+				const name = compact ? label : truncateToWidth(label, 14, "", true);
+				const line = `${focused ? "> " : "  "}${palette.muted(name)} ${clean(value || "—")}`;
+				lines.push(focused ? palette.selected(truncateToWidth(line, width, "…", true)) : line);
 			}
+			if (field.label === "Goal" && rows >= 12) lines.push("");
 		}
-		if (active.label === "Mode") {
-			const help = this.verified ? "Independent review + one repair if blocked" : "Quick runs one agent. Space for Verified review.";
-			lines.splice(cursor + 1, 0, ...wrapTextWithAnsi(help, width).map(palette.muted));
-		}
-		const help = !active.input ? "Space change" : active.label === "Goal" || active.label === "Directory" ? "" : "Ctrl+N add";
-		const hints = ["Tab move", help, "Enter preview", "Esc cancel"].filter(Boolean).join(" · ");
-		const footer = visibleWidth(hints) <= width ? [hints] : [`Tab move${help ? ` · ${help}` : ""}`, "Enter preview · Esc cancel"];
-		const warning = this.notice ? wrapTextWithAnsi(clean(this.notice), width).slice(0, Math.max(1, rows - footer.length - 3)).map(palette.warning) : [];
-		const room = Math.max(2, rows - 1 - footer.length - warning.length);
+		const key = (name: string, label: string) => `${palette.accentBold(name)} ${palette.muted(label)}`;
+		const actions = [key("Tab", "Move")];
+		if (!active.input) actions.push(key("Space", "Change"));
+		else if (active.label === "Goal") actions.push(key("Ctrl+R", "Agent"));
+		else if (active.label !== "Directory") actions.push(key("Ctrl+N", "Add"));
+		const move = actions.join("   ");
+		const submit = `${key("Enter", "Preview")}   ${key("Esc", width < 26 ? "Back" : "Cancel")}`;
+		const hints = `${move}   ${submit}`;
+		const footer = visibleWidth(hints) <= width ? [hints] : [move, submit];
+		const warning = this.notice ? wrapTextWithAnsi(clean(this.notice), width).slice(0, rows - footer.length - 2).map(palette.warning) : [];
+		const room = rows - footer.length - warning.length;
 		const start = Math.max(0, Math.min(lines.length - room, cursor - Math.floor((room - 2) / 2)));
-		return [palette.accentBold("New task"), ...lines.slice(start, start + room), ...warning, ...footer.map(palette.muted)];
+		const body = lines.slice(start, start + room);
+		if (!this.notice && room > body.length + 1) {
+			const help = this.help(active, writer);
+			if (help) body.push("", ...wrapTextWithAnsi(help, width).slice(0, room - body.length - 1).map(palette.muted));
+		}
+		return { body: [...body, ...warning], footer };
+	}
+
+	private help(field: Field, writer: boolean) {
+		switch (field.label) {
+			case "Goal": {
+				if (writer) return "You’ll confirm which files or folders this agent can edit.";
+				const editor = suggestRole(this.roles, "", true);
+				return editor ? `Need changes? Choose ${clean(editor.name)} on the Agent row.` : "No editing agent is configured.";
+			}
+			case "Agent": return "Use ← or → to choose an agent. Auto selects one based on the goal.";
+			case "Mode": return this.verified ? "A second agent reviews changes and can request one repair." : "Press Space for Verified mode to have a second agent review edits.";
+			case "Git isolation": return "Work in a separate Git checkout. You decide what to merge.";
+			case "Advanced": return "Set paths, success criteria, checks, context or a working directory.";
+			case "Path": return "Enter one file or folder per line. Ctrl+N adds another.";
+		}
 	}
 }

@@ -131,9 +131,11 @@ export function buildCopyPayload(
 		lines.push(`title: ${worker.currentTask.title}`);
 		lines.push(`goal: ${worker.currentTask.goal}`);
 		if (worker.currentTask.expectedOutput) lines.push(`expected_output: ${worker.currentTask.expectedOutput}`);
-		if (worker.currentTask.contextHints.length > 0) {
-			lines.push("context_hints:");
-			for (const hint of worker.currentTask.contextHints) lines.push(`  - ${hint}`);
+		const { acceptanceCriteria, requiredChecks, contextHints } = worker.currentTask;
+		for (const [label, items] of Object.entries({ acceptance_criteria: acceptanceCriteria, required_checks: requiredChecks, context_hints: contextHints })) {
+			if (!items?.length) continue;
+			lines.push(`${label}:`);
+			for (const item of items) lines.push(`  - ${sanitizeTerminalText(item)}`);
 		}
 		if (worker.currentTask.pathScope) {
 			lines.push("path_scope:");
