@@ -155,6 +155,7 @@ test("widget prioritizes failures, animates running rows, and summarizes finishe
 
 	const w3Line = plainFrame0.find((line) => line.includes("fixer (w3)"));
 	assert.ok(w3Line?.startsWith("✗ "));
+	assert.match(buildTeamWidgetLines(state, { width: 22 }).map(stripAnsi).join("\n"), /\(w3\) Needs recovery/);
 	assert.ok(plainFrame0.indexOf(w3Line!) < plainFrame0.indexOf(w1Frame0!));
 
 	assert.equal(plainFrame0.filter((line) => line.includes("mapping src/runtime")).length, 1, "routine summaries should not repeat the task row");

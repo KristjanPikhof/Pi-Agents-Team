@@ -95,6 +95,10 @@ For delegated work, the orchestrator **picks a role** from the loaded config (se
 
 Roles can also declare `access.extensions` when a worker needs a custom provider/model extension. The default `worker-minimal` launch disables ambient extension discovery with `--no-extensions`, then passes each explicit source with Pi `--extension`/`-e`, so a model such as `myAnthropic/claude-opus-4-7` can be made available without loading the full orchestrator into the worker.
 
+In `/team`, press `n` to compose a fresh task. Cycle roles with Ctrl+R, move between fields with Tab, and give `fixer` an explicit writable root. Enter previews the brief and current owners; `y` confirms launch. While launching, Esc or `q` closes the dashboard without cancelling the request. On conflict, narrow, defer or explicitly approve the overlap.
+
+A brief can include `acceptanceCriteria` and `requiredChecks` as lists of strings. Workers report checks; the extension does not execute them. Team tools return task IDs rather than copying live briefs into Pi result metadata. For writable tasks supply `pathScopeRoots` and `pathScopeAllowWrite: true`.
+
 `delegate_task` shows a launch title such as `Launching fixer agent` (or `Reusing fixer agent (w1)` for warm reuse), then returns one compact receipt line such as `w1 · Build seam (t1)`.
 
 The chat preview puts questions and failures before active workers, with up to eight worker rows. Finished workers appear only as a count, so they cannot hide running agents. Routine rows show the task and elapsed time once; questions and failures add a short detail. `/team` keeps the full registry. Both views use the Pi theme's accent for work in progress, warning for questions, error for recovery, and dim text for finished workers. When every worker has finished successfully, the preview shows `All agents finished` and a `/team-result <id>` shortcut. Agent usage totals remain below the preview when cost display is enabled.

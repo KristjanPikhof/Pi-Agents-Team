@@ -164,6 +164,8 @@ On `before_agent_start`, the extension keeps the current turn's original system 
 
 ## Repository context in the brief
 
+The worker receives JSON-quoted task values in a `task-brief` fence. Optional `acceptanceCriteria` describe observable outcomes; `requiredChecks` name checks to perform safely and report. Neither grants tools or changes scope. The extension does not execute check strings.
+
 Minimal workers run with `--no-context-files`. Include relevant repository
 instructions, constraints, and acceptance criteria in `contextHints`; workers do
 not automatically receive the orchestrator's `AGENTS.md`, `AGENTS.override.md`,

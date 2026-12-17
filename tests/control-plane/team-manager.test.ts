@@ -33,6 +33,24 @@ const writer = {
 	pathScope: { roots: ["src"], allowWrite: true, allowReadOutsideRoots: false },
 };
 
+test("brief validation precedes launch and applies unchanged to reuse", async t => {
+	const { workerManager, transports } = createMockWorkerManager({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager });
+	t.after(() => team.dispose());
+	await assert.rejects(team.delegateTask({ ...writer, pathScope: undefined }), /explicit writable path scope/);
+	await assert.rejects(team.delegateTask({ ...writer, pathScope: { ...writer.pathScope, roots: [""] } }), /nonblank/);
+	await assert.rejects(team.delegateTask({ ...writer, requiredChecks: ["x".repeat(32768)] }), /32768/);
+	assert.equal(transports.length, 0);
+	const brief = { ...writer, acceptanceCriteria: ["ready"], requiredChecks: ["npm test"] };
+	const first = await team.delegateTask(brief);
+	await settleTransport(transports[0]);
+	const second = await team.delegateTask({ ...brief, reuseWorkerId: first.worker.workerId });
+	for (const result of [first, second]) {
+		assert.deepEqual(result.task?.acceptanceCriteria, ["ready"]);
+		assert.deepEqual(result.task?.requiredChecks, ["npm test"]);
+	}
+});
+
 test("write reservations serialize launch, reuse and idle wake through settlement, not agent_end", async t => {
 	const { workerManager, transports } = createMockWorkerManager({ autoCompletePrompt: false });
 	const team = new TeamManager({ workerManager });

@@ -120,7 +120,7 @@ Inside the `/team` overlay:
 | `f` | Toggle follow mode in Inspect / Console |
 | `s` | Steer the selected worker — opens an inline single-line input |
 | `m` | Send a message to the selected worker (auto-routes by status) |
-| `n` | New task — inline input; uses the selected worker's profile (or the first profile). Always delegates a fresh worker; reuse is orchestrator-only via `delegate_task.reuseWorkerId`. Refused in solo mode |
+| `n` | Compose a fresh task with the selected configured role (otherwise the first role). Solo blocks both opening and submitting. Reuse is orchestrator-only via `delegate_task.reuseWorkerId`. |
 | `c` | Close (idle / waiting_followup only) — disposes the RPC handle |
 | `x` | Cancel — aborts and shuts down a running worker |
 | `p` | Prune terminal workers |
@@ -128,6 +128,8 @@ Inside the `/team` overlay:
 | `y` | Copy the selected worker's task, summary, final answer, Activity, and Raw console diagnostics to the clipboard |
 | `?` | Show/hide the full action list in the footer |
 | `q` / `esc` | Close overlay (`esc` also cancels a modal) |
+
+In the composer, Ctrl+R cycles configured roles. Tab or ↑/↓ moves through goal, root, criterion, check, context and cwd. Use Ctrl+N on a list field to add another entry, one plain line at a time. Leave an entry empty to omit it. Supply at least one root for a writer. Enter previews the brief and reserved roots; scroll with ↑/↓. Press `y` to launch, `e` or Esc to edit, Esc in the editor to discard. While launching, Esc or `q` closes the dashboard without cancelling the request. Check `/team` before retrying. Rejections keep the draft while the dashboard stays open. On overlap, `n` returns to roots to narrow, `d` defers for a manual retry (no scheduled launch), and `o` then `y` explicitly approves that overlap. New owners require a new decision.
 
 All tabs share the same Pi theme roles, section headings, `>` selection marker, selection background, and footer controls. The header shows tabs, non-zero worker counts, and the selected worker. Running is accented, questions are amber, success is green, and errors are red. Navigation hints and common actions appear once in the footer; `?` reveals all actions. A transient `» …` line shows action or refresh feedback.
 
@@ -395,7 +397,9 @@ A writer reserves its roots before launch, reuse or an idle wake. Equal or neste
 
 A conflict names worker/task owners and roots. Narrow `pathScopeRoots` or wait for the owner to finish. Only if the overlap is explicitly approved, retry `delegate_task` or the targeted `agent_message` with `writeScopeOverride` set to the exact token from the error. A new owner or different physical roots require a new decision, including symlinks retargeted before prompting. Broadcasts and dashboard actions never override automatically. This cannot expand role or project permissions and does not sandbox processes or coordinate separate Pi sessions.
 
-If a profile can write files (today, only `fixer`), provide an explicit writable path scope. Launch policy rejects write-capable tasks without one.
+Optional `acceptanceCriteria` and `requiredChecks` are string lists for the worker, not automatic commands. Keep the brief within 32,768 characters and each list within 128 items. Blank roots are rejected rather than expanded to the working directory. Team tool result metadata uses `worker.taskId` instead of `worker.currentTask` and retains only `task.taskId` for a returned task. Pi can still record tool arguments, visible titles and worker output; do not include secrets.
+
+If a profile can write files (today, only `fixer`), provide an explicit writable path scope (`pathScopeRoots` and `pathScopeAllowWrite: true`). Launch policy rejects write-capable tasks without one.
 
 Workers launched inside the trusted project root inherit the orchestrator's current Project Trust decision as an explicit Pi CLI override: trusted projects launch with `--approve`, untrusted projects launch with `--no-approve`, and unrelated worker cwd values receive no override. Reuse treats this as a launch setting; a worker spawned with one trust mode cannot be reused for a task that would require the other.
 

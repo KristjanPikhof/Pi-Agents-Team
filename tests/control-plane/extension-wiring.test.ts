@@ -253,7 +253,7 @@ test("extension registers control-plane tools and operator commands", () => {
 	for (const tool of tools) assertStrictFunctionSchema(tool);
 
 	const optionalParameters: Record<string, string[]> = {
-		delegate_task: ["cwd", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
+		delegate_task: ["cwd", "acceptanceCriteria", "requiredChecks", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
 		agent_status: ["workerId"],
 		agent_message: ["delivery", "relayId", "writeScopeOverride"],
 		ping_agents: ["workerIds", "mode"],
@@ -316,6 +316,35 @@ test("wait and agent_message surface and answer the second decision without appr
 	assert.match(transport.commands.find(command => command.type === "steer")!.message!, /Select branch\?[\s\S]*Use dev/);
 });
 
+test("Pi toolResult history never copies live briefs from any team tool", async t => {
+	const session = SessionManager.inMemory(process.cwd());
+	const tools: RegisteredTool[] = [];
+	extension({ registerTool(tool: RegisteredTool) { tools.push(tool); }, registerCommand() {}, on() {}, appendEntry() {}, sendMessage() {} } as any);
+	const task = {
+		taskId: "t1", title: "Public title", goal: "private-goal", profileName: "reviewer", requestedBy: "operator" as const,
+		cwd: "private-cwd", contextHints: ["private-context"], requiredChecks: ["private-check"], acceptanceCriteria: ["private-criterion"],
+		expectedOutput: "private-output", skills: ["private-skill"], createdAt: 1,
+		pathScope: { roots: ["private-root"], allowWrite: false, allowReadOutsideRoots: false },
+	};
+	const worker = { ...makeWidgetState().activeWorkers.w1!, status: "idle" as const, currentTask: task };
+	const result = { worker, task };
+	const manager = TeamManager.prototype;
+	t.mock.method(manager, "delegateTask", async () => result);
+	t.mock.method(manager, "getWorkerStatus", () => worker);
+	t.mock.method(manager, "getWorkerResult", () => result);
+	t.mock.method(manager, "pingWorkers", async () => [result]);
+	t.mock.method(manager, "messageWorker", async () => ({ ...result, previousStatus: "idle", delivery: "prompt" }));
+	t.mock.method(manager, "waitForTerminal", async () => ({ reason: "all_terminal", workers: [worker] }));
+	t.mock.method(manager, "cancelWorker", async () => result);
+	for (const tool of tools) {
+		const { details, content } = await tool.execute!(tool.name, { workerId: "w1", workerIds: ["w1"], message: "continue" }, undefined, undefined, { cwd: process.cwd() });
+		assert.match(JSON.stringify(details), /w1/, tool.name);
+		session.appendMessage({ role: "toolResult", toolName: tool.name, toolCallId: tool.name, details, content, timestamp: Date.now(), isError: false });
+		assert.doesNotMatch(JSON.stringify(session.getBranch()), /private-/, tool.name);
+	}
+	assert.equal(worker.currentTask.requiredChecks[0], "private-check");
+});
+
 test("agent_result hides provisional final answers until terminal settlement", async () => {
 	const tools: RegisteredTool[] = [];
 	extension({
@@ -359,7 +388,7 @@ test("agent_result hides provisional final answers until terminal settlement", a
 		worker.status = "completed";
 		const afterSettlement = await resultTool.execute("call-2", { workerId: "w1" });
 		assert.match(afterSettlement.content[0].text, /Result:\nheadline: provisional answer/);
-		assert.strictEqual(afterSettlement.details, agentResult);
+		assert.deepEqual(afterSettlement.details, agentResult);
 	} finally {
 		TeamManager.prototype.resolveWorkerId = originalResolveWorkerId;
 		TeamManager.prototype.getWorkerResult = originalGetWorkerResult;
@@ -398,7 +427,7 @@ test("agent_result preserves terminal failure result behavior", async () => {
 			TeamManager.prototype.getWorkerResult = () => terminalResult;
 			const output = await resultTool.execute("call", { workerId: "w1" });
 			assert.match(output.content[0].text, new RegExp(`Status: ${status}`));
-			assert.strictEqual(output.details, terminalResult);
+			assert.deepEqual(output.details, terminalResult);
 		}
 	} finally {
 		TeamManager.prototype.getWorkerResult = originalGetWorkerResult;
@@ -1722,6 +1751,10 @@ test("extension durably checkpoints actual fresh and idle-reuse transitions befo
 				DEFAULT_TEAM_CONFIG.persistence.stateCustomType,
 			).activeWorkers[workerId];
 			assert.equal(checkpoint?.status, "exited", "durable detached checkpoint must exist before promptWorker");
+			if (promptTitles.length === 0) {
+				assert.deepEqual(worker.state.currentTask?.acceptanceCriteria, ["private criterion"]);
+				assert.deepEqual(worker.state.currentTask?.requiredChecks, ["private check"]);
+			}
 			promptTitles.push(worker.state.currentTask?.title ?? "");
 			worker.state.status = "idle";
 			worker.state.lastEventAt += 1;
@@ -1754,8 +1787,11 @@ test("extension durably checkpoints actual fresh and idle-reuse transitions befo
 			const fresh = await delegate.execute!("fresh", {
 				title: transition === "fresh" ? "fresh transition" : "reuse seed",
 				goal: "exercise actual TeamManager fresh transition",
+				acceptanceCriteria: ["private criterion"], requiredChecks: ["private check"],
 				profileName: "reviewer",
 			}, new AbortController().signal, undefined, ctx);
+			sessionManager.appendMessage({ role: "toolResult", toolName: "delegate_task", toolCallId: "fresh", ...fresh, timestamp: Date.now(), isError: false });
+			assert.doesNotMatch(JSON.stringify(sessionManager.getBranch()), /private criterion|private check/);
 			if (transition === "reuse") {
 				await delegate.execute!("reuse", {
 					title: "reuse transition",

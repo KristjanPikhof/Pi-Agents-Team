@@ -194,7 +194,10 @@ function buildWorkerLines(workers: WorkerRuntimeState[], frame: number, now: num
 		}
 		const end = NON_TERMINAL_STATUSES.has(worker.status) || worker.status === "created" ? now : worker.lastEventAt;
 		const elapsed = formatElapsed(end - (worker.currentTask?.createdAt ?? worker.startedAt));
-		lines.push(alignElapsed(`${prefix}  ${content}`, elapsed, palette, width));
+		const row = `${prefix}  ${content}`;
+		if (urgent && visibleWidth(row) + visibleWidth(elapsed) + 1 > width) {
+			lines.push(truncateToWidth(`${color(formatWorkerDisplayId(singleLine(worker.workerId)))} ${content}`, width));
+		} else lines.push(alignElapsed(row, elapsed, palette, width));
 		if (!wide && !urgent && title !== label) lines.push(truncateToWidth(`  ${palette.dim(title)}`, width, "…"));
 		if (urgent) {
 			const detail = attention === "needs_reply" ? worker.pendingRelayQuestions[0]?.question : worker.error || getWorkerPrimaryAction(worker);

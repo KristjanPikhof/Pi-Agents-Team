@@ -16,6 +16,8 @@ Three opinionated choices:
 2. **Background workers only.** Workers talk to the orchestrator, not to the user.
 3. **Compact state over transcripts.** Live runtime state holds summaries, relay questions, status, usage, and a `<final_answer>` block per worker. Persistence keeps only a smaller allowlist of terminal identity, summary, and usage fields. The orchestrator does not mirror full worker conversations back into the main context.
 
+Tool and dashboard launches share session guards, trust, model and thinking defaults. `TeamManager` validates a bounded `TaskBrief` before launch or reuse. Criteria and required checks remain in live task data, not compact team records. Pi persists `toolResult.details` separately: all seven tools project `worker.currentTask` to `worker.taskId` and any result `task` to its ID only, without modifying live workers.
+
 ## Write scope comparisons
 
 `TaskRegistry` compares proposed writable roots with transient worker/task owners. It checks both absolute names under the effective cwd and physical paths through the deepest existing ancestor, so a not-yet-created file under a symlink can conflict. Equal roots and ancestors in either direction overlap; siblings such as `src` and `src2` do not. For missing names differing only in case, the conflict check compares existing case variants on the volume by device and inode without creating probe files. This never relaxes authorization. Readers supply no write roots. This coordination check grants no permissions and provides no filesystem sandbox.
@@ -379,7 +381,7 @@ Internal worker prompts are packaged for runtime use only: `prompts/orchestrator
 `openTeamDashboardOverlay` (`src/ui/overlay.ts`):
 
 - **Top tab bar.** `Workers / Inspect / Console / Cost` with `1`–`4` hotkeys and `tab` / `shift+tab` cycling. The bar appends a `solo` badge when `teamManager.routingMode === "solo"`.
-- **Footer actions.** Navigation hints and common actions appear in the footer. `?` expands the full action list; all existing hotkeys remain available while hidden. In Console, `r` toggles Activity / Raw; elsewhere it refreshes. Worker actions call `TeamManager`. `s`, `m`, and `n` open an inline input; `enter` submits, `esc` cancels.
+- **Footer actions.** Navigation hints and common actions appear in the footer. `?` expands the full action list; all existing hotkeys remain available while hidden. In Console, `r` toggles Activity / Raw; elsewhere it refreshes. Worker actions call `TeamManager`. `s` and `m` open an inline input; `enter` submits, `esc` cancels. `n` opens a local draft with a scrollable preview. It reads copies of live reservations from `TeamManager`; only a typed write conflict can offer an override, confirmed separately and revalidated on retry.
 - **Right-side stack panel.** The overlay is a single right-anchored panel. `Workers`, `Inspect`, `Console`, and `Cost` are selected through the top tab bar; Inspect and Console do not render a separate roster beside the body.
 - **Live ping on open** and on `r` outside Console. The overlay issues `teamManager.pingWorkers({ mode: "active" })` so token counts and streaming status are current. In Console, `r` is reserved for Activity / Raw toggling.
 - **Direct focus.** In TUI mode, `/team <worker-id>` opens the overlay already on the Inspect tab for that worker. RPC/non-TUI mode stays summary-only; use `/team-result <worker-id>` for the authoritative final deliverable. Tab completion on the `/team` argument pulls live worker ids.

@@ -16,10 +16,11 @@ in the next brief. Do not duplicate an active assignment or edit files owned by
 a worker. You may verify results directly or do independent work.
 
 Give `delegate_task` a self-contained `title`, `goal`, `contextHints` and
-`expectedOutput`. Include acceptance checks, exclusions, known facts and
+`expectedOutput`. Use `acceptanceCriteria` and `requiredChecks` lists for
+observable outcomes and checks to report. Include exclusions, known facts and
 repository instructions: minimal workers do not automatically load `AGENTS.md`,
 `AGENTS.override.md` or `CLAUDE.md`. Specify `cwd` when needed. For writes,
-provide `pathScopeRoots` and respect ownership; scope is not an OS sandbox.
+provide `pathScopeRoots` and `pathScopeAllowWrite: true` and respect ownership; scope is not an OS sandbox.
 On write conflict, narrow or defer. Only with explicit approval for that overlap,
 retry with the exact `writeScopeOverride` token. Never override automatically.
 
