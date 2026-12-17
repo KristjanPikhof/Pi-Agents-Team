@@ -23,7 +23,7 @@ import { registerTeamStopCommand } from "../../src/commands/team-stop.js";
 import { registerTeamAutocomplete } from "../../src/ui/autocomplete.js";
 import { buildTeamStatusLine, buildTeamWidgetLines, getTeamStatusTip, hasAnimatedWorkers } from "../../src/ui/status-widget.js";
 import { formatRelayToast, formatWorkerLabel, formatWorkerStartedToast, formatWorkerTerminalToast, formatWorkersStartedToast, formatWorkersTerminalToast } from "../../src/ui/display-grammar.js";
-import { formatAgentMessageResult, formatAgentResultNotReady, formatDelegateTaskResult, formatWaitForAgentsResult, formatWorkerCompact, formatWorkers } from "../../src/ui/tool-formatters.js";
+import { formatAgentMessageResult, formatAgentResultNotReady, formatDelegateTaskResult, formatWaitForAgentsResult, formatWorkerCompact, formatWorkers, type WaitForAgentsFormatInput } from "../../src/ui/tool-formatters.js";
 import { renderAgentToolCallTitle } from "../../src/ui/tool-renderers.js";
 import type { NormalizedWorkerEvent } from "../../src/runtime/event-normalizer.js";
 import type { WorkerPiVersionMismatchEvent } from "../../src/runtime/worker-manager.js";
@@ -53,6 +53,7 @@ const WorkerLookupSchema = Type.Object({
 const WorkerMessageSchema = Type.Object({
 	workerId: Type.String({ description: "Target worker id" }),
 	message: Type.String({ description: "Instruction for the worker" }),
+	relayId: Type.Optional(Type.String({ description: "For a decision reply, copy the exact pending relayId and give your explicit answer in message. An assumption is not approval." })),
 	delivery: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("steer"), Type.Literal("follow_up")], {
 		description:
 			'Delivery mode: "auto", "steer", or "follow_up". Omit for the default auto behavior. Applied only when the worker is running; idle/waiting_followup workers always receive the message as a fresh prompt that wakes the session and starts a new turn.',
@@ -343,8 +344,7 @@ function getProjectConfigPromptNote(result: LoadedTeamProjectConfig): string | u
 		return `- Session-frozen project role config loaded from ${result.sourcePath}. Treat those profiles as the active role config for this session.`;
 	}
 	if (result.status === "invalid") {
-		const firstError = result.diagnostics.find((diagnostic) => diagnostic.severity === "error");
-		return `- Project role config is invalid${result.sourcePath ? ` at ${result.sourcePath}` : ""}. Delegation is disabled until it is fixed.${firstError ? ` First error: ${firstError.message}.` : ""}`;
+		return "Project role config is invalid. Delegation is disabled until it is fixed.";
 	}
 	return undefined;
 }
@@ -481,7 +481,6 @@ export default function (pi: ExtensionAPI): void {
 	// fail-closed latch process-stable and identity-scoped; WeakSet GC naturally
 	// releases it once a genuinely replaced/reopened manager becomes unreachable.
 	const persistenceIntegrityBlockedManagers = getProcessStablePersistenceIntegrityBlocks();
-	const restoredWorkerIds = new Set<string>();
 	// Gate for session_start swap window — tool bodies reject during reload so
 	// an in-flight delegate_task / wait_for_agents / agent_message doesn't
 	// resolve against a disposed TeamManager.
@@ -498,7 +497,7 @@ export default function (pi: ExtensionAPI): void {
 		emitPiVersionMismatchWarning(activeContext, message);
 	});
 	const lastStatus = new Map<string, WorkerRuntimeState["status"]>();
-	const lastRelayCount = new Map<string, number>();
+	const lastRelayIds = new Map<string, Set<string>>();
 	const pendingStartedTransitions: Array<{ workerId: string; profileName: string }> = [];
 	const pendingTerminalTransitions: Array<{ workerId: string; profileName: string; status: WorkerRuntimeState["status"] }> = [];
 	let notificationTimer: NodeJS.Timeout | undefined;
@@ -565,7 +564,7 @@ export default function (pi: ExtensionAPI): void {
 
 	function resetUiTracking(): void {
 		lastStatus.clear();
-		lastRelayCount.clear();
+		lastRelayIds.clear();
 		pendingStartedTransitions.length = 0;
 		pendingTerminalTransitions.length = 0;
 		if (notificationTimer) {
@@ -858,6 +857,9 @@ export default function (pi: ExtensionAPI): void {
 				stopSpinner();
 			}
 
+			for (const id of lastRelayIds.keys()) {
+				if (!state.activeWorkers[id]) lastRelayIds.delete(id);
+			}
 			for (const worker of Object.values(state.activeWorkers)) {
 				const previous = lastStatus.get(worker.workerId);
 				const nowTerminal = isTerminalWorkerStatus(worker.status);
@@ -881,16 +883,16 @@ export default function (pi: ExtensionAPI): void {
 				}
 				lastStatus.set(worker.workerId, worker.status);
 
-				const prevRelays = lastRelayCount.get(worker.workerId) ?? 0;
-				const currRelays = worker.pendingRelayQuestions.length;
-				if (currRelays > prevRelays && activeContext?.hasUI) {
-					const newest = worker.pendingRelayQuestions[worker.pendingRelayQuestions.length - 1];
-					const question = newest?.question?.trim();
-					if (question) {
+				const previousIds = lastRelayIds.get(worker.workerId);
+				const currentIds = new Set<string>();
+				for (const relay of worker.pendingRelayQuestions) {
+					currentIds.add(relay.relayId);
+					const question = relay.question?.trim();
+					if (question && activeContext?.hasUI && !previousIds?.has(relay.relayId)) {
 						activeContext.ui.notify(formatRelayToast(worker, question), "warning");
 					}
 				}
-				lastRelayCount.set(worker.workerId, currRelays);
+				lastRelayIds.set(worker.workerId, currentIds);
 			}
 		});
 		const workerEvents = (manager as unknown as {
@@ -1061,11 +1063,8 @@ export default function (pi: ExtensionAPI): void {
 				};
 			}
 			const compactResult = formatWorkerCompact(result.worker);
-			const restoredResultNote = !result.worker.finalAnswer?.trim() && restoredWorkerIds.has(result.worker.workerId)
-				? "\n\nResult note: Full final answers are live-session-only and are unavailable after session restore; use the retained summary and usage above."
-				: "";
 			return {
-				content: [{ type: "text", text: compactResult + restoredResultNote }],
+				content: [{ type: "text", text: compactResult }],
 				details: result,
 			};
 		},
@@ -1083,7 +1082,7 @@ export default function (pi: ExtensionAPI): void {
 			ensureNotReloading();
 			const delivery = params.delivery === "steer" || params.delivery === "follow_up" ? params.delivery : "auto";
 			const workerId = teamManager.resolveWorkerId(params.workerId) ?? params.workerId;
-			const result = await teamManager.messageWorker(workerId, params.message, delivery);
+			const result = await teamManager.messageWorker(workerId, params.message, delivery, params.relayId);
 			return {
 				content: [{ type: "text", text: formatAgentMessageResult(result) }],
 				details: result,
@@ -1112,7 +1111,7 @@ export default function (pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "wait_for_agents",
 		label: "Wait for Agents",
-		description: "Block until every target worker reaches a terminal status (idle, completed, aborted, error, exited) or until a target raises a new relay question. Also honors a timeout. Returns reason=all_terminal, relay_raised (with newRelays listed), timeout, aborted, or wrapper-only no_workers when no targets are tracked. Prefer this over repeated ping_agents polling — it consumes no tokens while waiting. Use it after delegate_task; when it returns relay_raised, answer via agent_message and call wait_for_agents again to resume.",
+		description: "Block until every target worker reaches a terminal status (idle, completed, aborted, error, exited) or until a target raises a new relay question. Also honors a timeout. Returns reason=all_terminal, relay_raised (with newRelays listed), timeout, aborted, or wrapper-only no_workers when no targets are tracked. Prefer this over repeated ping_agents polling — it consumes no tokens while waiting. Use it after delegate_task; when it returns relay_raised, answer via agent_message with the matching relayId and call wait_for_agents again to resume.",
 		parameters: WaitForAgentsSchema,
 		constrainedSampling: PREFERRED_JSON_SCHEMA_SAMPLING,
 		renderCall: renderAgentToolCallTitle("wait_for_agents"),
@@ -1121,26 +1120,18 @@ export default function (pi: ExtensionAPI): void {
 			const targetIds = params.workerIds?.length
 				? params.workerIds.map((id) => teamManager.resolveWorkerId(id) ?? id)
 				: teamManager.listWorkers().map((worker) => worker.workerId);
-			type NewRelay = { workerId: string; profileName: string; question: string; urgency: string };
-			type WaitDetails = {
-				reason: "all_terminal" | "timeout" | "aborted" | "relay_raised" | "no_workers";
-				workers: WorkerRuntimeState[];
-				newRelays?: NewRelay[];
-			};
 			if (targetIds.length === 0) {
-				const details: WaitDetails = { reason: "no_workers", workers: [] };
+				const details: WaitForAgentsFormatInput = { reason: "no_workers", workers: [] };
 				return {
 					content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
 					details,
 				};
 			}
-			const result = await teamManager.waitForTerminal(targetIds, {
+			const details = await teamManager.waitForTerminal(targetIds, {
 				timeoutMs: params.timeoutMs ?? 300_000,
 				signal,
 				wakeOnRelay: params.wakeOnRelay !== false,
 			});
-			const details: WaitDetails = { reason: result.reason, workers: result.workers };
-			if (result.newRelays) details.newRelays = result.newRelays;
 			return {
 				content: [{ type: "text", text: formatWaitForAgentsResult(details) }],
 				details,
@@ -1184,8 +1175,6 @@ export default function (pi: ExtensionAPI): void {
 			teamState = state;
 			provisionalTreeNavigation = undefined;
 			persistenceGrowth.replace(persistenceMeasurement, isPersistedSession(ctx));
-			restoredWorkerIds.clear();
-			for (const workerId of Object.keys(teamState.activeWorkers)) restoredWorkerIds.add(workerId);
 			persistenceJournal.reset(teamState, activeProjectConfig.config);
 			teamManager.restore(teamState);
 			registerTeamAutocomplete(ctx, {
@@ -1277,8 +1266,6 @@ export default function (pi: ExtensionAPI): void {
 			const { state, persistenceMeasurement } = restoreLatestState(ctx, "reload", activeProjectConfig.config);
 			teamState = state;
 			persistenceGrowth.replace(persistenceMeasurement, isPersistedSession(ctx));
-			restoredWorkerIds.clear();
-			for (const workerId of Object.keys(teamState.activeWorkers)) restoredWorkerIds.add(workerId);
 			persistenceJournal.reset(teamState, activeProjectConfig.config);
 			provisionalTreeNavigation = undefined;
 			teamManager.restore(teamState);
@@ -1326,11 +1313,13 @@ export default function (pi: ExtensionAPI): void {
 		if (!activeProjectConfig.enabled) {
 			return { systemPrompt: event.systemPrompt };
 		}
-		const projectConfigPromptNote = getProjectConfigPromptNote(activeProjectConfig);
+		const routingMode = activeProjectConfig.delegationEnabled ? teamManager.routingMode : "solo";
+		const projectConfigPromptNote = routingMode === "team" || activeProjectConfig.status === "invalid"
+			? getProjectConfigPromptNote(activeProjectConfig) : undefined;
 		return {
 			systemPrompt: [
 				event.systemPrompt,
-				buildOrchestratorPromptBundle(teamState, activeProjectConfig.config, teamManager.routingMode),
+				buildOrchestratorPromptBundle(teamState, activeProjectConfig.config, routingMode),
 				projectConfigPromptNote,
 			].filter((item): item is string => Boolean(item)).join("\n\n"),
 		};

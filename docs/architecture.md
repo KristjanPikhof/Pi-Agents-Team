@@ -129,7 +129,11 @@ The probe keeps a promise cache keyed by the resolved command and any CLI entryp
 Exact host/worker patch equality is not required. A supported worker version that differs from the host emits one non-fatal warning per extension session; an exact match emits none. This is a minimum-version gate, not an upper-bound policy.
 Repository development dependencies and validation use exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`.
 
+Broadcasts use a per-recipient deadline across delivery and refresh. Expiry drops the pending steer, follow-up or refresh request, not the worker run. For an idle wake, the receipt times out independently of the prompt RPC. The runtime keeps at most one late wake observer per worker, scoped to the prompt generation. A late rejection or handled input ends that generation in error because Pi will not send a settlement. Acceptance still requires `agent_settled` for successful idle. Response, settlement, terminal failure, abort or reuse retires the observer. EOF flushes a final unterminated record before rejecting outstanding RPCs. Stream failure or malformed protocol responses also reject pending calls and block new requests while late diagnostics can still arrive. Blank lines, non-object startup chatter and stale response IDs do not consume acknowledgements. Intentional shutdown retains its normal exit status.
+
 Worker prompts read Pi's RPC input disposition. If a fresh prompt returns `handled`, no model run started, so the runtime records an actionable error and rejects the prompt. It does not wait for a settlement that will never arrive. A handled input during an existing run leaves that run's settlement guard intact.
+
+A prompt outside an outstanding settlement starts a fresh answer generation. It clears answer eligibility, stream markers and summary deduplication before publishing running state. Prior prompt text shares the bounded in-memory transcript budget but cannot feed current summaries or Activity answer discovery. Queued prompts and retry loops retain the current generation.
 
 Final-answer stream markers are tracked across text deltas with a bounded carry and an open-block flag on the private runtime record. Body chunks inside an unfinished report do not become Thinking Activity, even after read-side flushes or transcript-tail eviction. Closing the block emits the deduplicated final summary. Raw chunks remain unchanged. The tracker resets at assistant-message boundaries and reuse; it is never persisted or included in public worker state.
 
@@ -188,19 +192,19 @@ The `fixer` profile is intentionally stricter than the read-heavy roles. If `wri
 
 ### Session restore is honest
 
-Persisted state survives reloads via custom-typed session entries, but live worker processes do not get silently reattached. `markRestoredWorkersExited` changes restored live or reusable statuses (`running`, `starting`, `idle`, `waiting_followup`) to `exited` and retains the saved compact summary and usage. Already-terminal statuses remain terminal. The session-start handler reads Pi's `SessionStartEvent.reason` (`startup`/`reload`/`new`/`resume`/`fork`) to create a live reason string and, when `reason !== "startup"` and at least one worker changed, emits one warning toast. The reason string is runtime-only and is not written back as a raw persisted error.
+Persisted state survives reloads via custom-typed session entries, but live worker processes do not get silently reattached. `markRestoredWorkersExited` changes restored live or reusable statuses (`running`, `starting`, `idle`, `waiting_followup`) to `exited` and retains the saved compact summary and usage. Already-terminal statuses remain terminal. The session-start handler reads Pi's `SessionStartEvent.reason` (`startup`/`reload`/`new`/`resume`/`fork`) to create a live reason string and, when `reason !== "startup"` and at least one worker changed, emits one warning toast. The reason string is runtime-only and is not written back as a raw persisted error. Registry-only workers are marked `detached`; an active ping keeps one bounded `refreshWarning` separate from the error and summary. Neither field enters the compact journal. If no summary exists, the diagnostic headline is synthesized only for the ping response.
 
 ### Wait, don't poll: mid-flight relay wake
 
 `wait_for_agents` subscribes to `state_change` events on `TeamManager`. `TeamManager.waitForTerminal` resolves the four event-driven reasons (`all_terminal`, `relay_raised`, `timeout`, `aborted`), and the tool wrapper adds `no_workers` before subscribing when no targets are tracked. `details.reason` keeps that canonical machine value; the formatted text uses human-readable labels:
 
 - `all_terminal`: every target reached a done/stopped status (`idle`, `completed`, `aborted`, `error`, `exited`). The formatted result starts with `Wait: all agents finished`, reports how many agents finished or stopped, and says to read results for the worker ids.
-- `relay_raised`: any target raised a new relay question while running. The response carries a `newRelays` list, and the formatted result starts with `Wait: relay question raised`, lists profile/id/question plus a reply hint, and says to wait again after answering. Opt out with `wakeOnRelay: false`.
+- `relay_raised`: any target raised a new relay question while running. The response carries a `newRelays` list, and the formatted result starts with `Wait: relay question raised`, lists the profile, worker, question, urgency, choices, assumption and exact `relayId` for a targeted `agent_message` reply, and says to wait again after answering. Opt out with `wakeOnRelay: false`.
 - `timeout`: default 5 min. The formatted result starts with `Wait: timeout` and recommends waiting again or inspecting status.
 - `aborted`: external abort signal. The formatted result starts with `Wait: aborted` and recommends inspecting status or cancelling unwanted agents.
 - `no_workers`: no tracked workers matched the wait request. The formatted result starts with `Wait: no agents` and tells the orchestrator to delegate first.
 
-The baseline pending-relay count is snapshotted at wait-start per call, so previously-answered relays don't wake subsequent waits. Only a fresh length increase wakes. This is what lets the orchestrator juggle multiple in-flight workers: answer, go back to sleep, answer, go back to sleep, until `all_terminal`. Zero tokens between wakes.
+Each wait snapshots pending relay references. The runtime compares the full question, assumption, choices and urgency within the current task and prompt generation. A new decision set supersedes the last one; unchanged decisions retain their references and an ordinary update does not clear pending questions. A replacement wakes even at the same count. Duplicate-only replays, including an answered subset, do not replace the decision set. The control plane quotes the matched decision metadata as JSON separately from the answer, reserves a reference before sending and releases it on success or failure. Only a successful targeted delivery acknowledges its matching revision. A `handled` queue disposition is not delivery; a subsequent status refresh failure is a warning, not a reason to retry an accepted reply. These references and deduplication records stay in memory. This is what lets the orchestrator juggle multiple in-flight workers: answer, go back to sleep, answer, go back to sleep, until `all_terminal`. Zero tokens between wakes.
 
 ### The `<final_answer>` contract
 
@@ -313,7 +317,7 @@ This is a lightweight growth guarantee, not file compaction. Pi JSONL sessions a
 
 ## Routing mode
 
-`TeamManager.routingMode` is `"team"` or `"solo"`. It gates `delegate_task`, swaps the orchestrator profile catalog for a one-line solo directive, and collapses the widget to a single `Pi Agents Team — solo` line when workers are tracked (or hides the widget entirely when none are). The bottom status line shows solo routing explicitly (`Orchestrator · Solo · Working...` / `Orchestrator · Solo · Idle`) and otherwise reports `Orchestrator · Working...` or `Orchestrator · Idle`, followed by a rotating app tip such as `Tip: Use /team to view workers`. `Working...` is set while the visible orchestrator turn is active, and also while worker/relay activity keeps the team surface active. `setRoutingMode` emits `state_change` so the extension's listener re-renders without reload.
+`TeamManager.routingMode` is `"team"` or `"solo"`. It gates `delegate_task`, replaces the full team contract, catalog and runtime notes with a short solo directive and existing-worker controls, and collapses the widget to a single `Pi Agents Team — solo` line when workers are tracked (or hides the widget entirely when none are). The bottom status line shows solo routing explicitly (`Orchestrator · Solo · Working...` / `Orchestrator · Solo · Idle`) and otherwise reports `Orchestrator · Working...` or `Orchestrator · Idle`, followed by a rotating app tip such as `Tip: Use /team to view workers`. `Working...` is set while the visible orchestrator turn is active, and also while worker/relay activity keeps the team surface active. `setRoutingMode` emits `state_change` so the extension's listener re-renders without reload.
 
 The initial mode is derived once per `session_start` from the loaded config:
 
@@ -335,7 +339,7 @@ Slash commands are supervision controls, not alternate chat channels:
 
 - `/team` and `/team <worker-id>`
 - `/team-enable on|off` (session-only by default; `--local` / `--global` to persist)
-- `/team-steer <id|all> <message> [--queue]`
+- `/team-steer <id|all> [--running-only] [--queue] <message>`: `all --running-only` rechecks eligibility before each RPC. Per-target receipts distinguish skipped targets, explicit rejections, accepted sends and uncertain transport or refresh outcomes.
 - `/team-stop <id|all>`
 - `/team-copy <id>`, `/team-result <id>`
 - `/team-init [global|local] [--force]`
@@ -385,7 +389,7 @@ Key invariants:
 Three kinds of toasts fire from extension listeners:
 
 - **Terminal transitions.** When one or more workers flip to a terminal status, the listener batches them through a 400 ms debounce and emits one toast (`✓ N workers finished: w1, w2…`). The batch is filtered against current status at flush time to avoid spurious "finished" messages from transient state.
-- **New relay questions.** When a worker's `pendingRelayQuestions` count goes up **and** the newest relay has a non-empty question string, the listener emits a warning toast with a truncated preview. Placeholder and whitespace-only questions are suppressed.
+- **New relay questions.** The listener emits a warning toast with a truncated preview for each newly observed relay reference with a non-empty question. Placeholder and whitespace-only questions are suppressed.
 - **Thinking clamp.** When `WorkerManager` emits `thinking_clamped`, the event listener emits one warning toast for the worker/requested/effective tuple. This surfaces Pi's silent model-family clamp without changing worker liveness.
 
 All are UI-only. The orchestrator prompt explicitly instructs the model to ignore them, because `wait_for_agents` already surfaces terminal transitions and relay wakes as a tool result.

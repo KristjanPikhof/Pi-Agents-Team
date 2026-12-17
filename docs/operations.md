@@ -202,6 +202,8 @@ Result:
 done
 ```
 
+An idle or waiting worker starts a new result on wake, even within the same task. Earlier answers remain in retained history, not in the current result. Queued continuations before settlement stay in the same run.
+
 If no `<final_answer>` block was extracted, the result says so:
 
 ```text
@@ -259,6 +261,7 @@ Clipboard providers are picked by platform: `pbcopy` on macOS, `clip.exe` on Win
 /team-steer all remember: the user cares about power, not just perf
 /team-steer <worker-id> --queue after that, summarize the remaining risks
 /team-steer all --queue when you finish, include a risks section
+/team-steer all --running-only --queue finish the current check first
 ```
 
 `/team-steer` routes by current worker status:
@@ -267,7 +270,7 @@ Clipboard providers are picked by platform: `pbcopy` on macOS, `clip.exe` on Win
 - **Idle / waiting_followup workers** (session alive but not streaming): wakes the session with the message as a fresh user prompt, regardless of whether `--queue` was passed. This is the behavior you want — a bare `follow_up` RPC on an idle session just sits in a pending queue and nothing consumes it, so the worker would otherwise appear to "do nothing". The confirmation line reads `Prompted w1 (…:idle)` to make this explicit.
 - **Terminal workers** (`exited`, `aborted`, `error`, `completed`): cannot receive messages and are skipped.
 
-Use `all` to broadcast to every deliverable worker at once. The printed mode is per-worker, so you can see whether each target was steered, queued behind a live stream, or re-prompted.
+`all` includes idle and waiting workers even with `--queue`. Add `--running-only` to select workers running both at the start of the broadcast and immediately before their send. Each receipt names the worker. **Delivered** means Pi accepted the message, not that the work finished. **Skipped** means nothing was sent. For **Failed**, check the worker and retry only that ID if appropriate. Each recipient has five seconds for delivery and status refresh together before the broadcast moves on. **Uncertain** means the acknowledgement was lost, malformed or timed out, or status refresh failed after acceptance. A timeout does not cancel the worker. A timed-out idle wake keeps its **Uncertain** receipt even if a late rejection or handled input later changes the worker status to **error**. Inspect first; never repeat an accepted message or retry the whole broadcast.
 
 The orchestrator's `agent_message` tool takes `delivery: "auto" | "steer" | "follow_up"` and follows the same rules. Its tool result names the user-visible action: `Steering running agent fixer (w1).`, `Queued follow-up for fixer (w1).`, `Waking idle agent fixer (w1).`, or `Resuming agent fixer (w1).`
 
@@ -342,7 +345,7 @@ When reuse rejects, the error spells out which fields differ. The fix is usually
 
 What changes in **solo** mode:
 
-- `delegate_task` rejects with `Team routing off. Run /team-enable on to delegate.`. The orchestrator prompt drops the profile catalog and gets a one-line directive telling it to answer directly.
+- `delegate_task` rejects with `Team routing off. Run /team-enable on to delegate.`. On the next turn the extension appends only a short direct-work instruction and existing-worker controls, not the team contract or profile catalog. Invalid config still carries a delegation-disabled warning.
 - The widget collapses to a single `Pi Agents Team — solo` line when workers are tracked, or hides entirely when none are. The bottom status line also shows solo routing explicitly, e.g. `Orchestrator · Solo · Working...` or `Orchestrator · Solo · Idle`, plus the current rotating tip.
 - `agent_status`, `agent_result`, `agent_message`, `ping_agents`, `wait_for_agents`, and `agent_cancel` stay live so workers spawned earlier can still be inspected, steered, or shut down.
 
@@ -495,6 +498,8 @@ If the `<final_answer>` block is missing, do not synthesize from transcript tail
 
 `wait_for_agents` now wakes up early when any target raises a new relay question while others are still running (`wakeOnRelay: true` by default). When that happens the tool returns `reason: "relay_raised"` and `details.newRelays` lists which worker raised what.
 
+Inspect and `details.newRelays` show each question's `relayId`, urgency, optional choices and assumption. The assumption is not approval. Answer a specific decision with `agent_message`, for example `{"workerId":"w1","relayId":"w1:t1:1:2","message":"Use the dev branch."}`. Copy the actual ID from the decision. For identically worded questions, check the choices and assumption before replying. The worker receives those details and urgency as quoted context, separate from your answer. A stale ID or concurrent reply to the same decision is rejected. Failed delivery, including a steer or follow-up consumed by a Pi input handler instead of queued, leaves the decision pending. A `refreshWarning` after acceptance means status is stale, not that delivery failed. Do not resend the answer. Ordinary messages without a reference don't acknowledge decisions.
+
 The orchestrator's pattern:
 
 ```
@@ -506,7 +511,7 @@ wait_for_agents          ← asleep, zero tokens
   └─ wait_for_agents     ← back to sleep
 ```
 
-Each call re-snapshots the baseline relay count, so an already-answered relay never wakes a subsequent wait. Only fresh relays do. The orchestrator keeps cycling until every worker reaches a terminal status (`reason: "all_terminal"`).
+Each call snapshots pending decision references. A replacement question wakes the wait even if the number of questions stays the same. Duplicate updates do not wake it. The orchestrator keeps cycling until every worker reaches a terminal status (`reason: "all_terminal"`).
 
 Pass `wakeOnRelay: false` if you explicitly want the old "wait for everyone" behavior.
 
@@ -592,7 +597,7 @@ The provider extension should call `pi.registerProvider("myAnthropic", ...)` dur
 
 ### A worker is restored after reload but not actually running
 
-Expected. Restored workers that had a live or reusable status are marked `exited` so the operator sees their saved result without being misled about process liveness. Their compact summary and authoritative usage are retained. The prior task, relay, final answer, transcript, process ID, and raw runtime error are not restored.
+Expected. Restored workers that had a live or reusable status are marked `exited` so the operator sees their saved result without being misled about process liveness. Their compact summary and authoritative usage are retained. Inspect, `/team-result` and `agent_result` label a detached snapshot's saved summary separately from the unavailable verbatim answer. Refreshing does not reconnect the worker. A bounded `refreshWarning` appears separately from findings and any original error. When no summary exists, active ping returns a diagnostic fallback without saving it as a finding. The prior task, relay, final answer, transcript, process ID, and raw runtime error are not restored.
 
 On a warm session start (`reload`, `resume`, `fork`, `new`), a one-line warning toast announces how many workers were flipped and the session-start reason. Example: `Workers exited — 3 workers restored from resume; relaunch if needed.` Cold `startup` shows the compact info toast `Team ready — orchestrator mode`. The runtime adds a reason-specific live error (`session resumed…`, `session forked…`) for the detached worker; that error is not part of the persisted payload.
 

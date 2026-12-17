@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
-import { RpcClient, StrictJsonlParser } from "../../src/runtime/rpc-client";
+import { RpcClient, RpcOutcomeUnknownError, StrictJsonlParser } from "../../src/runtime/rpc-client";
 
 test("StrictJsonlParser splits only on LF", () => {
 	const records: Array<Record<string, unknown>> = [];
@@ -39,6 +39,37 @@ test("RpcClient correlates requests and responses", async () => {
 	const result = await client.send<{ ok: boolean }>({ type: "steer", message: "Focus on tests" });
 	assert.deepEqual(result, { ok: true });
 
+	client.dispose();
+});
+
+test("EOF flushes a valid unterminated ACK, rejects other calls and prevents new sends", { timeout: 1000 }, async () => {
+	const stdout = new PassThrough();
+	const client = new RpcClient({ stdin: new PassThrough(), stdout });
+	const accepted = client.steer("one");
+	const lost = client.followUp("two");
+	stdout.end(JSON.stringify({ type: "response", id: "rpc-1", command: "steer", success: true, data: { disposition: "queued" } }));
+	await Promise.all([assert.rejects(lost, RpcOutcomeUnknownError), accepted.then(value => assert.equal(value, "queued"))]);
+	await assert.rejects(client.getState(), /closed|ended|unavailable/);
+	client.dispose();
+});
+
+test("invalid disposition fails outstanding RPCs and prevents further sends", { timeout: 1000 }, async () => {
+	const stdout = new PassThrough();
+	const client = new RpcClient({ stdin: new PassThrough(), stdout });
+	const sent = client.followUp("one");
+	const pending = client.getState();
+	stdout.write('{"type":"response","id":"rpc-1","command":"follow_up","success":true,"data":{"disposition":"invalid"}}\n');
+	await Promise.all([sent, pending, client.getState()].map(request => assert.rejects(request, RpcOutcomeUnknownError)));
+	client.dispose();
+});
+
+test("unrelated events, blank lines and stale response IDs do not consume pending ACKs", async () => {
+	const stdout = new PassThrough();
+	const client = new RpcClient({ stdin: new PassThrough(), stdout });
+	const request = client.steer("one");
+	stdout.write('startup noise\n\n{"type":"unknown_event"}\n{"type":"response","id":"stale","command":"steer","success":true}\n');
+	stdout.write('{"type":"response","id":"rpc-1","command":"steer","success":true,"data":{"disposition":"queued"}}\n');
+	assert.equal(await request, "queued");
 	client.dispose();
 });
 

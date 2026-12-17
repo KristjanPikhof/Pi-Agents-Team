@@ -54,12 +54,12 @@ The loop after `delegate_task`:
    - `relay_raised`: at least one running worker raised a new relay question; other targets may still be running.
    - `timeout`: default 5 min elapsed.
    - `aborted`: the wait was cancelled.
-2. If `reason === "relay_raised"`, read `details.newRelays` (each entry has `workerId`, `profileName`, `question`, `urgency`), answer each via `agent_message` (auto-routed), then call `wait_for_agents` again with the same ids to go back to sleep. Do **not** wait for every worker to finish before answering a mid-flight relay.
+2. If `reason === "relay_raised"`, read `details.newRelays` (each entry includes `workerId`, `profileName`, `taskId`, `relayId`, `question`, `urgency`, `assumption` and optional `choices`), answer each via `agent_message` with the matching `workerId`, `relayId` and an explicit `message` (auto-routed), then call `wait_for_agents` again with the same ids to go back to sleep. Do **not** wait for every worker to finish before answering a mid-flight relay.
 3. If `reason === "all_terminal"`, call `agent_result` once per worker and synthesize.
 
 `agent_settled.aborted: true` counts as a terminal worker, not a successful result. Inspect `agent_result` for the cancellation diagnostic and any partial output before deciding whether to delegate again. A worker input extension that handles a fresh prompt without starting a run produces an error immediately.
 
-The wait resumes cleanly because `waitForTerminal` re-snapshots each target's pending-relay count on every call. Already-answered relays don't wake it again; only new ones do.
+The wait resumes cleanly because `waitForTerminal` snapshots each target's pending relay references on every call. Already-answered relays don't wake it again; only new ones do.
 
 Avoid looping `ping_agents`, sleeping in bash, spawning workers to check on other workers, and treating `interim=` text as a result. Do not duplicate an active assignment. Independent orchestrator work and direct verification are allowed when useful, with clear file ownership.
 
@@ -97,6 +97,8 @@ Each role uses short, machine-friendly fields:
 - `relay_question` plus `assumption` **only when** orchestrator input is genuinely needed
 
 Canonical file-list labels are `read_files` and `changed_files`. The summary parser still accepts legacy aliases such as `files_read`, `files_changed`, and display labels like `Read files`, but new prompts and examples should use the canonical labels.
+
+Group each one-line `relay_question:` with its own `assumption:`, optional `urgency:` (`low`, `medium`, `high`) and optional `choices:` bullet list. Send up to three decisions together. An assumption is not approval: ask the user if the decision exceeds the orchestrator's authority. Never reply with a default on the user's behalf. The worker receives the matched question, assumption, urgency and choices as quoted JSON context. Only the separate `Answer:` section conveys the orchestrator's decision.
 
 ### Placeholder relays are filtered
 
@@ -156,7 +158,7 @@ When a session-frozen project config is active, both project prompt overrides an
 
 ## Injection point
 
-On `before_agent_start`, the extension replaces the orchestrator session's system prompt with `${originalSystemPrompt}\n\n${buildOrchestratorPromptBundle(state, config)}`. The bundle concatenates the markdown contract with a live status header (active worker count, relay count, transport, safety flags, available profiles). Worker prompts are loaded via `systemPromptPath` at launch time.
+On `before_agent_start`, the extension keeps the current turn's original system prompt and appends the bundle for the active routing mode. Team mode combines the markdown contract, a single fenced profile catalog and live notes (worker and relay counts, transport and safety flags). Solo mode skips all three and tells the agent to work directly while retaining control of existing workers. Invalid role configuration still adds a short warning. Worker prompts are loaded via `systemPromptPath` at launch time.
 
 ## Repository context in the brief
 

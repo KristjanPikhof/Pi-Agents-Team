@@ -146,6 +146,20 @@ test("extractRelayQuestions ignores placeholder values like 'none' or 'n/a'", ()
 	assert.equal(realRelay.length, 1);
 });
 
+test("relay identity uses the full decision and scopes metadata to each question", () => {
+	const worker = createWorker("running");
+	const text = "relay_question: Should I change A?\nassumption: wait\nrelay_question: Should I change B?\nchoices:\n- yes\n- no\n</final_answer>";
+	const [a, b] = extractRelayQuestions(text, worker);
+	assert.ok(a && b);
+	assert.notEqual(a.relayId, b.relayId);
+	assert.equal(a.choices, undefined);
+	assert.deepEqual(b.choices, ["yes", "no"]);
+	assert.notEqual(b.assumption, "wait");
+	assert.equal(extractRelayQuestions(text, worker)[0]?.relayId, a.relayId);
+	assert.notEqual(extractRelayQuestions(text.replace("wait", "stop"), worker)[0]?.relayId, a.relayId);
+	assert.deepEqual(extractRelayQuestions("relay_question:  \nassumption: wait", worker), []);
+});
+
 test("extractRelayQuestions parses ask-orchestrator style output", () => {
 	const worker = createWorker("running");
 	const relays = extractRelayQuestions(

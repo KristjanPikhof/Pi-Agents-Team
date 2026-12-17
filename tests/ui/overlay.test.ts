@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { createDefaultTeamState } from "../../src/config";
-import type { TeamManager } from "../../src/control-plane/team-manager";
+import { createDefaultTeamState, DEFAULT_TEAM_CONFIG } from "../../src/config";
+import { CompactPersistenceJournal } from "../../src/control-plane/persistence";
+import { TeamManager } from "../../src/control-plane/team-manager";
 import {
 	buildTabBar,
 	createTeamDashboardOverlayComponent,
@@ -280,6 +281,45 @@ test("stacked dashboard loaders preserve cached rows and independent focus acros
 	}
 });
 
+test("opening Inspect and refreshing twice preserves detached findings without journal churn", async () => {
+	const state = makeState(1);
+	const worker = state.activeWorkers.w1!;
+	worker.status = "exited";
+	worker.error = "Original terminal reason";
+	worker.usage.inputTokens = 123;
+	worker.lastSummary!.status = "exited";
+	worker.lastSummary!.risks = ["Keep the backup"];
+	worker.lastSummary!.nextRecommendation = "Check migration";
+	const original = structuredClone(worker);
+	const manager = new TeamManager();
+	manager.restore(state);
+	const journal = new CompactPersistenceJournal();
+	journal.reset(state, DEFAULT_TEAM_CONFIG);
+	const ctx = {
+		mode: "tui", hasUI: true, cwd: process.cwd(),
+		ui: { custom: async (factory: (...args: unknown[]) => OverlayComponent) => {
+			const overlay = factory({ terminal: { rows: 50, columns: 100 }, requestRender() {} }, makeFakeTheme(), {}, () => {});
+			try {
+				for (let i = 0; i < 3; i++) {
+					if (i) overlay.handleInput("r");
+					await new Promise(resolve => setImmediate(resolve));
+					const body = renderPlain(overlay, 100).join("\n");
+					assert.match(body, /detached/i);
+					assert.match(body, /Saved summary[\s\S]*headline 1[\s\S]*Keep the backup[\s\S]*Check migration/);
+					assert.match(body, /Final answer[\s\S]*unavailable/i);
+					const saved = manager.snapshot().activeWorkers.w1!;
+					assert.deepEqual(saved.lastSummary, original.lastSummary);
+					assert.deepEqual(saved.usage, original.usage);
+					assert.equal(saved.error, original.error);
+					assert.equal(saved.finalAnswer, undefined);
+					assert.deepEqual(journal.prepare(manager.snapshot(), DEFAULT_TEAM_CONFIG), []);
+				}
+			} finally { overlay.dispose?.(); }
+		} },
+	} as unknown as Parameters<typeof openTeamDashboardOverlay>[0];
+	await openTeamDashboardOverlay(ctx, manager, { initialWorkerId: "w1" });
+});
+
 test("openTeamDashboardOverlay uses the widened responsive overlay options", async () => {
 	const state = makeState();
 	const manager = makeFakeManager({ state });
@@ -462,6 +502,18 @@ test("workers tab shows compact summary, selected mini header, and state-specifi
 	assert.match(body, /Done \(1\)/);
 	assert.equal(lines.length, Math.floor(34 * 0.9));
 	for (const line of lines) assert.ok(visibleWidth(line) <= 96, `line exceeds width: ${visibleWidth(line)} ${line}`);
+});
+
+test("Inspect shows each decision reference, choices and assumption safely", () => {
+	const state = makeState(1);
+	state.activeWorkers.w1!.pendingRelayQuestions = ["a", "b"].map(id => ({
+		relayId: `decision-${id}`, workerId: "w1", taskId: "t1", question: `Select ${id}?`,
+		urgency: "high", choices: ["yes\r", "no"], assumption: `wait-${id}`, createdAt: 1,
+	}));
+	const { component } = makeComponent({ state, rows: 46, cols: 64, initialWorkerId: "w1" });
+	const lines = renderPlain(component, 64);
+	assert.match(lines.join("\n"), /decision-a[\s\S]*decision-b[\s\S]*yes[\s\S]*no[\s\S]*wait-b/);
+	assert.ok(lines.every(line => visibleWidth(line) <= 64 && !line.includes("\r")));
 });
 
 test("inspect tab renders a single thinking value when not clamped", () => {

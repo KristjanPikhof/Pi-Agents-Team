@@ -1,10 +1,16 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { AgentMessageResult } from "../control-plane/team-manager.js";
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import { RpcOutcomeUnknownError } from "../runtime/rpc-client.js";
+import { sanitizeTerminalText } from "../ui/theme.js";
+import type { AgentMessageResult, BroadcastReceipt } from "../control-plane/team-manager.js";
 import { formatCommandWarning } from "../ui/display-grammar.js";
 import { formatUnknownWorker, suggestTargets } from "../util/suggest.js";
 import type { CommandRegistrationContext } from "./team.js";
 
+const USAGE = "Usage: /team-steer <worker-id|all> [--running-only] [--queue] <message>";
+
 interface ParsedArgs {
+	runningOnly?: boolean;
 	target?: string;
 	message?: string;
 	queue: boolean;
@@ -13,13 +19,14 @@ interface ParsedArgs {
 
 function parseSteerArgs(raw: string): ParsedArgs {
 	if (!raw.trim()) {
-		return { queue: false, error: "Usage: /team-steer <worker-id|all> [--queue] <message>" };
+		return { queue: false, error: USAGE };
 	}
 	// Walk the raw string consuming whitespace + leading "--queue"/target tokens;
 	// the remainder is the message body verbatim (preserves embedded whitespace).
 	let pos = 0;
 	let target: string | undefined;
 	let queue = false;
+	let runningOnly = false;
 	const skipSpaces = () => {
 		while (pos < raw.length && /\s/.test(raw[pos]!)) pos += 1;
 	};
@@ -29,6 +36,10 @@ function parseSteerArgs(raw: string): ParsedArgs {
 		const start = pos;
 		while (pos < raw.length && !/\s/.test(raw[pos]!)) pos += 1;
 		const token = raw.slice(start, pos);
+		if (token === "--running-only") {
+			runningOnly = true;
+			continue;
+		}
 		if (token === "--queue") {
 			queue = true;
 			continue;
@@ -41,17 +52,17 @@ function parseSteerArgs(raw: string): ParsedArgs {
 		pos = start;
 		break;
 	}
-	if (!target) {
-		return { queue, error: "Usage: /team-steer <worker-id|all> [--queue] <message>" };
-	}
+	if (!target) return { queue, error: USAGE };
+	if (runningOnly && target.toLowerCase() !== "all") return { queue, error: "--running-only requires the all target." };
 	const message = raw.slice(pos).trim();
 	if (!message) {
-		return { target, queue, error: "Usage: /team-steer <worker-id|all> [--queue] <message>" };
+		return { target, queue, error: USAGE };
 	}
-	return { target, message, queue };
+	return { target, message, queue, ...(runningOnly ? { runningOnly } : {}) };
 }
 
 function describeDelivery(result: AgentMessageResult): string {
+	if (result.refreshWarning) return `Uncertain ${result.worker.workerId}: ${result.refreshWarning}`;
 	const verb =
 		result.delivery === "steer"
 			? "Steered"
@@ -61,15 +72,22 @@ function describeDelivery(result: AgentMessageResult): string {
 	return `${verb} ${result.worker.workerId} (${result.worker.profileName}:${result.worker.status})`;
 }
 
-function formatBroadcast(label: string, results: AgentMessageResult[]): string {
-	if (results.length === 0) return `${label}: no deliverable workers (all tracked workers are terminal).`;
-	const lines = results.map((result) => `- ${describeDelivery(result)}`);
-	return [`${label} ${results.length} worker(s):`, ...lines].join("\n");
+function formatBroadcast(results: BroadcastReceipt[], queue: boolean): string {
+	if (!results.length) return "Broadcast: no tracked workers.";
+	const lines = results.map(result => {
+		const id = result.worker.workerId;
+		if (!("reason" in result)) return `- ${result.outcome === "delivered" ? "Delivered: " : ""}${describeDelivery(result)}`;
+		const reason = truncateToWidth(sanitizeTerminalText(result.reason).replace(/\s+/g, " "), 240);
+		if (result.outcome === "skipped") return `- Skipped ${id}: ${reason}`;
+		if (result.outcome === "uncertain") return `- Uncertain ${id}: ${reason}. Check before retrying; do not rebroadcast.`;
+		return `- Failed ${id}: ${reason}. Check status before retrying /team-steer ${id}${queue ? " --queue" : ""} <message>.`;
+	});
+	return ["Broadcast receipts:", ...lines].join("\n");
 }
 
 export function registerTeamSteerCommand(pi: ExtensionAPI, dependencies: CommandRegistrationContext): void {
 	pi.registerCommand("team-steer", {
-		description: "Send a message to one or all workers: /team-steer <worker-id|all> [--queue] <message>. Default routes by status (steer for running, prompt to wake idle/waiting). --queue forces follow_up delivery for streaming workers; idle/waiting workers still upgrade to a fresh prompt so the session wakes.",
+		description: `${USAGE}. Use all --running-only to avoid waking idle workers. --queue queues for running workers but otherwise still wakes idle/waiting workers.`,
 		getArgumentCompletions: (prefix) => {
 			if (/\s/.test(prefix)) return [];
 			const completions = [] as { value: string; label: string; description: string }[];
@@ -79,6 +97,9 @@ export function registerTeamSteerCommand(pi: ExtensionAPI, dependencies: Command
 					label: "all",
 					description: "broadcast to every deliverable worker",
 				});
+			}
+			if ("--running-only".startsWith(prefix)) {
+				completions.push({ value: "--running-only", label: "--running-only", description: "with all, skip non-running workers" });
 			}
 			if ("--queue".startsWith(prefix)) {
 				completions.push({
@@ -100,15 +121,14 @@ export function registerTeamSteerCommand(pi: ExtensionAPI, dependencies: Command
 		handler: async (args, ctx) => {
 			const parsed = parseSteerArgs(args);
 			if (parsed.error || !parsed.target || !parsed.message) {
-				ctx.ui.notify(formatCommandWarning(parsed.error ?? "Usage: /team-steer <worker-id|all> [--queue] <message>"), "warning");
+				ctx.ui.notify(formatCommandWarning(parsed.error ?? USAGE), "warning");
 				return;
 			}
 			const delivery = parsed.queue ? "follow_up" : "auto";
 
 			if (parsed.target.toLowerCase() === "all") {
-				const results = await dependencies.teamManager.messageAllWorkers(parsed.message, delivery);
-				const label = parsed.queue ? "Queued follow-up for" : "Broadcast routed to";
-				dependencies.emitText(ctx, formatBroadcast(label, results));
+				const results = await dependencies.teamManager.messageAllWorkers(parsed.message, delivery, parsed.runningOnly);
+				dependencies.emitText(ctx, formatBroadcast(results, parsed.queue));
 				return;
 			}
 
@@ -122,7 +142,8 @@ export function registerTeamSteerCommand(pi: ExtensionAPI, dependencies: Command
 				const result = await dependencies.teamManager.messageWorker(workerId, parsed.message, delivery);
 				dependencies.emitText(ctx, describeDelivery(result));
 			} catch (error) {
-				ctx.ui.notify(formatCommandWarning(error instanceof Error ? error.message : String(error)), "warning");
+				const outcome = error instanceof RpcOutcomeUnknownError ? "Uncertain" : "Failed";
+				ctx.ui.notify(formatCommandWarning(`${outcome} ${workerId}: ${sanitizeTerminalText(error instanceof Error ? error.message : String(error))}`), "warning");
 			}
 		},
 	});

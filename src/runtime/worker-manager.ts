@@ -22,7 +22,7 @@ import {
 	type WorkerProcessOptions,
 } from "./worker-process.js";
 import { buildWorkerSummaryFromText, extractRelayQuestions } from "../comms/summary.js";
-import { extractFinalAnswer, parseFinalAnswerSummaryFields } from "./final-answer.js";
+import { extractFinalAnswer, finalSummaryKey, parseFinalAnswerSummaryFields } from "./final-answer.js";
 export { extractFinalAnswer } from "./final-answer.js";
 import { THINKING_LEVELS } from "../types.js";
 import type {
@@ -196,6 +196,11 @@ async function waitForAbort<T>(
 }
 
 interface WorkerRuntimeRecord extends ManagedWorkerRecord {
+	// Only textBuffer is eligible for current summaries and answer discovery.
+	priorPromptText: string;
+	promptGeneration: number;
+	relayRevision: number;
+	relayReferences: Map<string, string>;
 	textBuffer: string;
 	console: WorkerConsoleEvent[];
 	activity: WorkerActivityEvent[];
@@ -207,6 +212,7 @@ interface WorkerRuntimeRecord extends ManagedWorkerRecord {
 	unsubscribers: Array<() => void>;
 	closing: boolean;
 	awaitingSettlement: boolean;
+	lateWake?: AbortController;
 	assistantFailure?: { status: "error" | "aborted"; message: string };
 	launchSnapshot: WorkerLaunchSnapshot;
 	requestedThinkingLevel: ThinkingLevel;
@@ -359,26 +365,25 @@ function transcriptTruncationNote(record: WorkerRuntimeRecord): string | undefin
 }
 
 function appendTranscriptText(record: WorkerRuntimeRecord, text: string): void {
-	const combined = record.textBuffer + text;
+	const combined = record.priorPromptText + record.textBuffer + text;
 	const trimmed = trimTranscriptTail(combined);
 	if (trimmed.droppedText) {
 		record.textBufferTruncated = true;
 		record.textBufferDroppedBytes += Buffer.byteLength(trimmed.droppedText, "utf8");
 		record.textBufferDroppedLines += Math.max(0, trimmed.droppedText.split("\n").length - 1);
 	}
-	record.textBuffer = trimmed.text;
+	record.priorPromptText = record.priorPromptText.slice(trimmed.droppedText.length);
+	record.textBuffer = trimmed.text.slice(record.priorPromptText.length);
 }
 
 function setTranscriptText(record: WorkerRuntimeRecord, text: string): void {
-	const trimmed = trimTranscriptTail(text);
-	record.textBufferTruncated = Boolean(trimmed.droppedText);
-	record.textBufferDroppedBytes = trimmed.droppedText ? Buffer.byteLength(trimmed.droppedText, "utf8") : 0;
-	record.textBufferDroppedLines = trimmed.droppedText ? Math.max(0, trimmed.droppedText.split("\n").length - 1) : 0;
-	record.textBuffer = trimmed.text;
-}
-
-function finalSummaryKey(finalAnswer: string): string {
-	return finalAnswer.replace(/\s+/g, " ").trim();
+	record.textBuffer = "";
+	if (!record.priorPromptText) {
+		record.textBufferTruncated = false;
+		record.textBufferDroppedBytes = 0;
+		record.textBufferDroppedLines = 0;
+	}
+	appendTranscriptText(record, text);
 }
 
 function buildSummary(state: WorkerRuntimeState, text: string): WorkerSummary {
@@ -537,6 +542,10 @@ export class WorkerManager {
 			client,
 			handle,
 			state: createInitialState(options),
+			priorPromptText: "",
+			promptGeneration: 0,
+			relayRevision: 0,
+			relayReferences: new Map(),
 			textBuffer: "",
 			console: [],
 			activity: [],
@@ -583,6 +592,7 @@ export class WorkerManager {
 		);
 		record.unsubscribers.push(
 			client.onError((error) => {
+				if (record.closing || UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) return;
 				const normalizedEvent: NormalizedWorkerEvent = {
 					type: "worker_error",
 					error: error.message,
@@ -673,6 +683,7 @@ export class WorkerManager {
 		record.state.pendingRelayQuestions = [];
 		record.state.lastSummary = undefined;
 		record.state.error = undefined;
+		record.priorPromptText = "";
 		record.textBuffer = "";
 		record.pendingTextDelta = "";
 		record.pendingTextFlushAt = 0;
@@ -688,7 +699,7 @@ export class WorkerManager {
 		record.textBufferTruncated = false;
 		record.textBufferDroppedBytes = 0;
 		record.textBufferDroppedLines = 0;
-		record.awaitingSettlement = false;
+		this.endSettlement(record);
 		record.assistantFailure = undefined;
 		// Reuse keeps the same RPC session and launch-time model/thinking flags,
 		// so the post-launch clamp comparison remains valid for the reused task.
@@ -712,24 +723,64 @@ export class WorkerManager {
 		await record.handle.dispose();
 	}
 
-	async promptWorker(workerId: string, message: string): Promise<void> {
+	private endSettlement(record: WorkerRuntimeRecord): void {
+		record.awaitingSettlement = false;
+		// Retire only the local acknowledgement observer, never the Pi run.
+		record.lateWake?.abort();
+		record.lateWake = undefined;
+	}
+
+	async promptWorker(workerId: string, message: string, signal?: AbortSignal): Promise<void> {
+		if (signal?.aborted) throw signal.reason;
 		const record = this.requireMessageableWorker(workerId);
 		const wasAwaitingSettlement = record.awaitingSettlement;
-		record.assistantFailure = undefined;
+		if (!wasAwaitingSettlement) {
+			this.flushPendingText(record);
+			if (record.textBuffer) appendTranscriptText(record, "\n");
+			record.priorPromptText += record.textBuffer;
+			record.textBuffer = "";
+			record.state.finalAnswer = undefined;
+			record.finalSummaryKeys.clear();
+			record.promptGeneration++;
+			record.relayReferences.clear();
+			record.finalAnswerStreamOpen = false;
+			record.finalAnswerMarkerCarry = "";
+			record.assistantFailure = undefined;
+		}
 		record.awaitingSettlement = true;
 		record.state.status = "running";
 		record.state.lastEventAt = Date.now();
-		record.state.lastSummary = buildSummary(record.state, record.textBuffer || message);
+		record.state.lastSummary = buildSummary(record.state, record.textBuffer);
 		this.emitter.emit("event", this.snapshot(workerId), { type: "worker_running", timestamp: record.state.lastEventAt });
+		if (!signal || wasAwaitingSettlement) return this.sendPrompt(record, message, wasAwaitingSettlement, signal);
+
+		// Bound the broadcast receipt, not the fresh prompt's lifecycle. Pi sends
+		// no settlement for handled or rejected input, so keep its ID observable.
+		const observer = new AbortController();
+		const generation = record.promptGeneration;
+		const outcome = this.sendPrompt(record, message, false, observer.signal).finally(() => {
+			if (record.lateWake === observer) record.lateWake = undefined;
+		});
+		return waitForAbort(outcome, signal, () => {
+			if (record.awaitingSettlement && record.promptGeneration === generation) record.lateWake = observer;
+			else observer.abort();
+			return signal.reason;
+		});
+	}
+
+	private async sendPrompt(record: WorkerRuntimeRecord, message: string, wasAwaitingSettlement: boolean, signal?: AbortSignal): Promise<void> {
+		const { workerId, promptGeneration } = record;
 		try {
-			const disposition = await record.client.prompt(message);
+			const disposition = await record.client.prompt(message, { signal });
 			if (disposition === "handled" && !wasAwaitingSettlement) {
 				throw new Error("Worker prompt was handled by a Pi input extension; no agent run started. Check the worker extensions and delegate again.");
 			}
 		} catch (error) {
+			if (signal?.aborted || !record.awaitingSettlement || record.promptGeneration !== promptGeneration
+				|| record.closing || this.workers.get(workerId) !== record) throw error;
 			const timestamp = Date.now();
 			const errorMessage = error instanceof Error ? error.message : String(error);
-			record.awaitingSettlement = false;
+			this.endSettlement(record);
 			record.state.status = "error";
 			record.state.error = errorMessage;
 			record.state.lastEventAt = timestamp;
@@ -745,14 +796,47 @@ export class WorkerManager {
 		}
 	}
 
-	async steerWorker(workerId: string, message: string): Promise<void> {
-		const record = this.requireMessageableWorker(workerId);
-		await record.client.steer(message);
+	private updateRelays(record: WorkerRuntimeRecord, text: string): void {
+		const questions = extractRelayQuestions(text, record.state);
+		// Only a genuinely new decision can supersede the current set. A replay
+		// may contain just one already-answered member of a larger batch.
+		if (questions.every(question => record.relayReferences.has(question.relayId))) return;
+		const references = new Map<string, string>();
+		const pending = new Map(record.state.pendingRelayQuestions.map(q => [q.relayId, q]));
+		record.state.pendingRelayQuestions = questions.flatMap(question => {
+			const key = question.relayId;
+			const previous = record.relayReferences.get(key);
+			if (previous) {
+				references.set(key, previous);
+				const existing = pending.get(previous);
+				return existing ? [existing] : []; // Already answered in this revision.
+			}
+			const relayId = `${record.workerId}:${question.taskId}:${record.promptGeneration}:${++record.relayRevision}`;
+			references.set(key, relayId);
+			return [{ ...question, relayId }];
+		});
+		record.relayReferences = references;
 	}
 
-	async followUpWorker(workerId: string, message: string): Promise<void> {
+	acknowledgeRelay(workerId: string, relayId: string): WorkerRuntimeState {
+		const { state } = this.requireWorker(workerId);
+		state.pendingRelayQuestions = state.pendingRelayQuestions.filter(q => q.relayId !== relayId);
+		if (state.lastSummary) state.lastSummary.relayQuestionCount = state.pendingRelayQuestions.length;
+		return this.snapshot(workerId)!.state;
+	}
+
+	async steerWorker(workerId: string, message: string, signal?: AbortSignal): Promise<void> {
 		const record = this.requireMessageableWorker(workerId);
-		await record.client.followUp(message);
+		if (await record.client.steer(message, signal) === "handled") {
+			throw new Error("A Pi input handler handled the steer; it was not queued for the worker.");
+		}
+	}
+
+	async followUpWorker(workerId: string, message: string, signal?: AbortSignal): Promise<void> {
+		const record = this.requireMessageableWorker(workerId);
+		if (await record.client.followUp(message, signal) === "handled") {
+			throw new Error("A Pi input handler handled the follow-up; it was not queued for the worker.");
+		}
 	}
 
 	private requireMessageableWorker(workerId: string): WorkerRuntimeRecord {
@@ -768,7 +852,7 @@ export class WorkerManager {
 		const timestamp = Date.now();
 		// Pi emits agent_settled before the abort RPC response. Establish terminal
 		// precedence first so that event cannot expose a transient successful idle.
-		record.awaitingSettlement = false;
+		this.endSettlement(record);
 		record.state.status = "aborted";
 		record.state.lastEventAt = timestamp;
 		record.state.lastSummary = buildSummary(record.state, record.textBuffer || "Aborted");
@@ -800,7 +884,7 @@ export class WorkerManager {
 				? `Abort RPC failed: ${abortMessage}; process shutdown also failed: ${shutdownMessage}`
 				: `Abort RPC failed: ${abortMessage}; worker process was terminated`;
 			const failedAt = Date.now();
-			record.awaitingSettlement = false;
+			this.endSettlement(record);
 			record.state.status = shutdownMessage ? "error" : "aborted";
 			record.state.error = detail;
 			record.state.lastEventAt = failedAt;
@@ -827,9 +911,9 @@ export class WorkerManager {
 		}
 	}
 
-	async refreshState(workerId: string): Promise<RpcSessionState> {
+	async refreshState(workerId: string, signal?: AbortSignal): Promise<RpcSessionState> {
 		const record = this.requireWorker(workerId);
-		const state = await record.client.getState();
+		const state = await record.client.getState(signal);
 		this.applyNormalizedEvent(record, createWorkerStateEvent(state));
 		return state;
 	}
@@ -858,7 +942,8 @@ export class WorkerManager {
 		const record = this.workers.get(workerId);
 		if (!record) return undefined;
 		const note = transcriptTruncationNote(record);
-		return note ? `${note}\n${record.textBuffer}` : record.textBuffer;
+		const retained = record.priorPromptText + record.textBuffer;
+		return note ? `${note}\n${retained}` : retained;
 	}
 
 	getWorkerConsole(workerId: string): WorkerConsoleEvent[] | undefined {
@@ -1177,7 +1262,7 @@ export class WorkerManager {
 					const finalAnswer = extractFinalAnswer(assistantText);
 					setTranscriptText(record, finalAnswer ?? assistantText);
 					if (!UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) {
-						record.state.pendingRelayQuestions = extractRelayQuestions(assistantText, record.state);
+						this.updateRelays(record, assistantText);
 					}
 					record.state.lastSummary = buildSummary(record.state, assistantText);
 					this.appendConsole(record, {
@@ -1404,7 +1489,7 @@ export class WorkerManager {
 				});
 				break;
 			case "worker_settled":
-				record.awaitingSettlement = false;
+				this.endSettlement(record);
 				record.state.status = event.aborted ? "aborted" : record.assistantFailure?.status ?? "idle";
 				record.state.error = event.aborted ? "Worker run was aborted." : record.assistantFailure?.message;
 				record.state.lastSummary = buildSummary(record.state, record.state.error ?? record.textBuffer);
@@ -1443,7 +1528,7 @@ export class WorkerManager {
 				});
 				break;
 			case "worker_error":
-				record.awaitingSettlement = false;
+				this.endSettlement(record);
 				record.state.status = "error";
 				record.state.error = event.error;
 				record.state.lastSummary = buildSummary(record.state, event.error);
@@ -1483,7 +1568,7 @@ export class WorkerManager {
 			case "thinking_clamped":
 				break;
 			case "worker_exit": {
-				record.awaitingSettlement = false;
+				this.endSettlement(record);
 				const preserveTerminalStatus = UNREACHABLE_TERMINAL_STATUSES.has(record.state.status);
 				if (!preserveTerminalStatus) {
 					if (record.closing) {

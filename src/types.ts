@@ -335,6 +335,10 @@ export interface RelayQuestion {
 	resolution?: string;
 }
 
+export interface WaitRelay extends RelayQuestion {
+	profileName: string;
+}
+
 export interface WorkerSummary {
 	workerId: string;
 	taskId: string;
@@ -366,6 +370,9 @@ export interface WorkerRuntimeState {
 	pendingRelayQuestions: RelayQuestion[];
 	usage: WorkerUsageStats;
 	error?: string;
+	/** Live registry diagnostics, excluded from compact persistence. */
+	detached?: boolean;
+	refreshWarning?: string;
 }
 
 export interface TeamDashboardEntry {

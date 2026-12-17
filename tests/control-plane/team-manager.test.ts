@@ -341,6 +341,130 @@ test("waitForTerminal wakes early when a running worker raises a new relay", asy
 	assert.match(resolved.newRelays![0]?.question ?? "", /narrow scope/);
 });
 
+async function openRelayPair() {
+	const options: ConstructorParameters<typeof MockWorkerTransport>[0] = { autoCompletePrompt: false };
+	const { workerManager, transports } = createMockWorkerManager(options);
+	const team = new TeamManager({ workerManager });
+	const { worker: { workerId } } = await team.delegateTask({ title: "Decisions", goal: "ask", profileName: "reviewer", cwd: process.cwd() });
+	const transport = transports[0]!;
+	transport.completePrompt("relay_question: Allow A?\nrelay_question: Allow B?");
+	await waitForMicrotasks();
+	const pending = () => team.getWorkerStatus(workerId)!.pendingRelayQuestions;
+	const [a, b] = pending();
+	assert.ok(a && b);
+	return { team, workerManager, workerId, transport, options, pending, a, b };
+}
+
+for (const delivery of ["steer", "follow_up"] as const) {
+	test(`handled ${delivery} keeps the decision pending and releases it for retry`, async () => {
+		const { team, workerId, options, pending, a, b } = await openRelayPair();
+		options.queueDisposition = "handled";
+		await assert.rejects(team.messageWorker(workerId, "no", delivery, b.relayId), /handled/i);
+		assert.deepEqual(pending(), [a, b]);
+		options.queueDisposition = "queued";
+		await team.messageWorker(workerId, "yes", delivery, b.relayId);
+		assert.deepEqual(pending(), [a]);
+	});
+}
+
+test("duplicate-only relay replays do not replace unrelated pending decisions", async () => {
+	const { team, workerId, transport, pending, a, b } = await openRelayPair();
+	await team.messageWorker(workerId, "no", "steer", b.relayId);
+	const waiting = team.waitForTerminal([workerId], { timeoutMs: 50 });
+	transport.completePrompt("relay_question: Allow B?");
+	await team.pingWorkers({ mode: "active" });
+	assert.deepEqual(pending(), [a]);
+	assert.equal((await waiting).reason, "timeout");
+});
+
+for (const delivery of ["steer", "follow_up", "prompt"] as const) {
+	test(`${delivery} quotes only the matched decision metadata before the explicit answer`, async () => {
+		const { team, workerId, transport, pending } = await openRelayPair();
+		transport.completePrompt([
+			"relay_question: Allow writes?", "assumption: write to staging", "urgency: low", "choices:", "- staging", "- cancel",
+			"relay_question: Allow writes?", "assumption: use \"scratch\" only", "urgency: high", "choices:", "- scratch", "- wait",
+		].join("\n"));
+		await waitForMicrotasks();
+		if (delivery === "prompt") await settleTransport(transport);
+		const [first, second] = pending();
+		assert.ok(first && second);
+		assert.notEqual(first.relayId, second.relayId);
+		const result = await team.messageWorker(workerId, "Wait for review.", delivery === "prompt" ? "auto" : delivery, second.relayId);
+		assert.equal(result.delivery, delivery);
+		const wire = transport.commands.findLast(command => command.type === delivery)!.message!;
+		const [context, answer] = wire.split("\nAnswer:\n");
+		assert.equal(answer, "Wait for review.");
+		assert.ok(context?.includes(second.relayId));
+		assert.deepEqual(JSON.parse(context.slice(context.indexOf("{"))), {
+			question: "Allow writes?", assumption: 'use "scratch" only', urgency: "high", choices: ["scratch", "wait"],
+		});
+		assert.deepEqual(pending(), [first]);
+	});
+}
+
+test("conflicting concurrent replies reserve the decision before RPC", async () => {
+	const { team, workerId, transport, pending, a, b } = await openRelayPair();
+	const [first, second] = await Promise.allSettled([
+		team.messageWorker(workerId, "yes", "steer", b.relayId),
+		team.messageWorker(workerId, "no", "follow_up", b.relayId),
+	]);
+	assert.equal(first.status, "fulfilled");
+	assert.equal(second.status, "rejected");
+	assert.deepEqual(transport.commands.filter(c => c.type === "steer" || c.type === "follow_up").map(c => c.type), ["steer"]);
+	assert.deepEqual(pending(), [a]);
+});
+
+test("post-ack refresh failure reports successful delivery with a warning", async (t) => {
+	const { team, workerManager, workerId, pending, a, b } = await openRelayPair();
+	t.mock.method(workerManager, "refreshState", async () => { throw new Error("get_state failed"); });
+	const result = await team.messageWorker(workerId, "yes", "steer", b.relayId);
+	assert.equal(result.relayId, b.relayId);
+	assert.match(result.refreshWarning ?? "", /refresh/i);
+	assert.deepEqual(pending(), [a]);
+	await assert.rejects(team.messageWorker(workerId, "no", "steer", b.relayId), /stale/i);
+});
+
+test("relay revisions wake once and acknowledge only successful targeted replies", async () => {
+	const options = { autoCompletePrompt: false, rejectPrompt: "" };
+	const transport = new MockWorkerTransport(options);
+	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+	const { worker: { workerId } } = await team.delegateTask({ title: "Relay", goal: "ask", profileName: "reviewer", cwd: process.cwd() });
+	const pending = () => team.getWorkerStatus(workerId)!.pendingRelayQuestions;
+	const wait = () => team.waitForTerminal([workerId], { timeoutMs: 100 });
+	const ask = async (label: string) => {
+		transport.completePrompt(`relay_question: Should I change ${label}?`);
+		await waitForMicrotasks();
+	};
+	await ask("A");
+	const first = pending()[0]!;
+	const replacement = wait();
+	await ask("B");
+	assert.equal((await replacement).reason, "relay_raised");
+	const second = pending()[0]!;
+	assert.notEqual(second.relayId, first.relayId);
+	const duplicate = wait();
+	await ask("B");
+	await team.messageWorker(workerId, "status update");
+	assert.deepEqual(pending(), [second]);
+	assert.equal((await duplicate).reason, "timeout");
+	await assert.rejects(team.messageWorker(workerId, "yes", "auto", first.relayId), /relay/i);
+	await team.messageWorker(workerId, "no", "auto", second.relayId);
+	await ask("B");
+	assert.deepEqual(pending(), []);
+	await ask("A");
+	assert.notEqual(pending()[0]!.relayId, first.relayId);
+	await settleTransport(transport);
+	const previous = pending()[0]!;
+	await team.messageWorker(workerId, "revisit");
+	await ask("A");
+	assert.notEqual(pending()[0]!.relayId, previous.relayId);
+	await settleTransport(transport);
+	const current = pending()[0]!;
+	options.rejectPrompt = "delivery rejected";
+	await assert.rejects(team.messageWorker(workerId, "yes", "auto", current.relayId), /delivery rejected/);
+	assert.deepEqual(pending(), [current]);
+});
+
 test("waitForTerminal with wakeOnRelay:false ignores relays and waits for terminal", async () => {
 	const transports: MockWorkerTransport[] = [];
 	const workerManager = new WorkerManager(() => {
@@ -448,6 +572,7 @@ test("messageAllWorkers broadcasts to every deliverable worker", async () => {
 	const broadcast = await teamManager.messageAllWorkers("remember the spec link", "auto");
 	assert.equal(broadcast.length, 2);
 	const byId = new Map(broadcast.map((r) => [r.worker.workerId, r]));
+	assert.deepEqual(broadcast.map(receipt => receipt.outcome), ["delivered", "delivered"]);
 	assert.equal(byId.get(first.worker.workerId)?.delivery, "steer");
 	assert.equal(byId.get(second.worker.workerId)?.delivery, "prompt");
 });
@@ -611,10 +736,11 @@ test("active ping returns restored exited registry snapshots without requiring W
 	assert.equal(results[0]?.worker.workerId, "w1");
 	const snapshot = teamManager.snapshot().activeWorkers.w1;
 	assert.equal(results[0]?.worker.status, "exited");
-	assert.match(results[0]?.worker.error ?? "", /registry snapshot|not attached/i);
-	assert.ok(results[0]?.worker.lastSummary, "active ping should return a usable summary for registry-only workers");
-	assert.match(snapshot?.error ?? "", /registry snapshot|not attached/i);
-	assert.match(snapshot?.lastSummary?.headline ?? "", /registry snapshot|not attached/i);
+	assert.match(results[0]?.worker.refreshWarning ?? "", /registry snapshot|not attached/i);
+	assert.match(results[0]?.worker.lastSummary?.headline ?? "", /registry snapshot|not attached/i);
+	assert.match(snapshot?.error ?? "", /session restored/i);
+	assert.match(snapshot?.refreshWarning ?? "", /registry snapshot|not attached/i);
+	assert.equal(snapshot?.lastSummary, undefined, "fallback diagnostic is not a saved finding");
 });
 
 test("active ping refreshes live workers when restored stale workers are registry-only", async () => {
@@ -668,6 +794,7 @@ test("active ping times out stuck refreshes, surfaces warning in snapshots, and 
 		profileName: "reviewer",
 		cwd: process.cwd(),
 	});
+	const originalSummary = teamManager.getWorkerStatus(delegated.worker.workerId)?.lastSummary;
 	let refreshCalls = 0;
 	(workerManager as unknown as { refreshState: (workerId: string) => Promise<unknown> }).refreshState = async () => {
 		refreshCalls += 1;
@@ -685,12 +812,27 @@ test("active ping times out stuck refreshes, surfaces warning in snapshots, and 
 	const snapshotAfterThird = teamManager.snapshot().activeWorkers[delegated.worker.workerId];
 
 	assert.equal(refreshCalls, 1);
-	assert.match(first[0]?.worker.error ?? "", /timed out/i);
-	assert.match(snapshotAfterFirst?.error ?? "", /timed out/i);
-	assert.match(snapshotAfterFirst?.lastSummary?.headline ?? "", /timed out/i);
-	assert.match(second[0]?.worker.error ?? "", /timed out/i);
-	assert.match(third[0]?.worker.error ?? "", /timed out/i);
-	assert.match(snapshotAfterThird?.lastSummary?.headline ?? "", /timed out/i);
+	for (const worker of [first[0]?.worker, snapshotAfterFirst, second[0]?.worker, third[0]?.worker, snapshotAfterThird]) {
+		assert.match(worker?.refreshWarning ?? "", /timed out/i);
+		assert.equal(worker?.error, undefined);
+		assert.deepEqual(worker?.lastSummary, originalSummary);
+	}
+});
+
+test("refresh diagnostics are bounded, preserve the summary and clear on recovery", async (t) => {
+	const { workerManager } = createMockWorkerManager({ autoCompletePrompt: false });
+	const team = new TeamManager({ workerManager });
+	const { worker } = await team.delegateTask({ title: "ping", goal: "run", profileName: "reviewer", cwd: process.cwd() });
+	const original = team.getWorkerStatus(worker.workerId)!;
+	const refresh = t.mock.method(workerManager, "refreshState", async () => { throw new Error("\r" + "x".repeat(5000)); });
+	await team.pingWorkers({ mode: "active" });
+	const failed = team.getWorkerStatus(worker.workerId)!;
+	assert.ok(failed.refreshWarning && failed.refreshWarning.length <= 320 && !failed.refreshWarning.includes("\r"));
+	assert.deepEqual(failed.lastSummary, original.lastSummary);
+	assert.equal(failed.error, original.error);
+	refresh.mock.restore();
+	await team.pingWorkers({ mode: "active" });
+	assert.equal(team.getWorkerStatus(worker.workerId)?.refreshWarning, undefined);
 });
 
 test("active ping does not make stale terminal workers reappear in the widget", async () => {

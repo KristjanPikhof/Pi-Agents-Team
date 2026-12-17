@@ -1,5 +1,6 @@
 import { truncateToWidth, visibleWidth as measureVisibleWidth } from "@earendil-works/pi-tui";
-import type { DelegatedTaskInput, WorkerRuntimeState, WorkerStatus } from "../types.js";
+import { sanitizeTerminalText } from "./theme.js";
+import type { DelegatedTaskInput, WaitRelay, WorkerRuntimeState, WorkerStatus } from "../types.js";
 import { formatProfileLabel, formatWorkerDisplayId, formatWorkerIdList, formatWorkerLabel, formatWorkerStatusLabel, formatWorkerToolLabel } from "./display-grammar.js";
 import { formatContextBudget } from "./usage-format.js";
 
@@ -86,7 +87,7 @@ export interface ScanSectionInput {
 export interface WaitForAgentsFormatInput {
 	reason: "all_terminal" | "timeout" | "aborted" | "relay_raised" | "no_workers";
 	workers: WorkerRuntimeState[];
-	newRelays?: Array<{ workerId: string; profileName: string; question: string; urgency: string }>;
+	newRelays?: WaitRelay[];
 }
 
 export interface FormatWorkerDetailOptions {
@@ -136,6 +137,12 @@ function appendWorkerResultHeader(lines: string[], worker: WorkerRuntimeState): 
 	if (worker.currentTask?.title) lines.push(`${TOOL_SECTION_LABELS.task}: ${worker.currentTask.title}`);
 	if (shouldShowWorkerResultStatus(worker)) lines.push(`${TOOL_SECTION_LABELS.status}: ${worker.status} (${formatWorkerStatusLabel(worker)})`);
 	if (worker.error) lines.push(`${TOOL_SECTION_LABELS.error}: ${worker.error}`);
+	appendSnapshotDiagnostics(lines, worker);
+}
+
+function appendSnapshotDiagnostics(lines: string[], worker: WorkerRuntimeState): void {
+	if (worker.detached) lines.push("Detached snapshot: no live worker control.");
+	if (worker.refreshWarning) lines.push(`Warning: ${sanitizeTerminalText(worker.refreshWarning)}`);
 }
 
 function appendWorkerCompactHeader(lines: string[], worker: WorkerRuntimeState): void {
@@ -143,6 +150,7 @@ function appendWorkerCompactHeader(lines: string[], worker: WorkerRuntimeState):
 	if (worker.currentTask?.title) lines.push(`${TOOL_SECTION_LABELS.task}: ${worker.currentTask.title}`);
 	lines.push(`${TOOL_SECTION_LABELS.status}: ${worker.status} (${formatWorkerStatusLabel(worker)})`);
 	if (worker.error) lines.push(`${TOOL_SECTION_LABELS.error}: ${worker.error}`);
+	appendSnapshotDiagnostics(lines, worker);
 }
 
 function coerceSummaryItems(items: unknown): string[] {
@@ -160,7 +168,7 @@ function appendWorkerSummary(lines: string[], worker: WorkerRuntimeState): void 
 	const summary = worker.lastSummary;
 	if (!summary) return;
 	const sections = [
-		formatScanSection({ label: TOOL_SECTION_LABELS.summary, value: summary.headline }),
+		formatScanSection({ label: worker.detached ? "Saved summary" : TOOL_SECTION_LABELS.summary, value: summary.headline }),
 		formatScanSection({ label: TOOL_SECTION_LABELS.readFiles, items: compactSummaryItems(summary.readFiles) }),
 		formatScanSection({ label: TOOL_SECTION_LABELS.changedFiles, items: compactSummaryItems(summary.changedFiles) }),
 		formatScanSection({ label: TOOL_SECTION_LABELS.risks, items: compactSummaryItems(summary.risks) }),
@@ -173,14 +181,20 @@ function appendRelayQuestions(lines: string[], worker: WorkerRuntimeState): void
 	if (worker.pendingRelayQuestions.length === 0) return;
 	lines.push("", `${TOOL_SECTION_LABELS.relayQuestions}:`);
 	for (const relay of worker.pendingRelayQuestions) {
-		lines.push(`- [${relay.urgency}] ${relay.question}`);
-		lines.push(`  assumption: ${relay.assumption}`);
+		lines.push(`- [${relay.urgency}] ${sanitizeTerminalText(relay.question)}`);
+		lines.push(`  relayId: ${relay.relayId}`);
+		if (relay.choices?.length) lines.push(`  choices: ${relay.choices.map(sanitizeTerminalText).join(", ")}`);
+		lines.push(`  assumption: ${sanitizeTerminalText(relay.assumption)}`);
 	}
 }
 
 function appendFinalAnswer(lines: string[], worker: WorkerRuntimeState, options: { includeResultNotes?: boolean } = {}): void {
 	const finalAnswer = worker.finalAnswer?.trim();
 	if (!finalAnswer) {
+		if (worker.detached) {
+			lines.push("", `${TOOL_SECTION_LABELS.finalAnswer}:`, "Verbatim final answer unavailable: full answers are live-session-only.");
+			return;
+		}
 		if (options.includeResultNotes) lines.push("", `${TOOL_SECTION_LABELS.finalAnswerNote}: ${FINAL_ANSWER_MISSING_MESSAGE}`);
 		lines.push("", `${TOOL_SECTION_LABELS.finalAnswer}:`, FINAL_ANSWER_MISSING_MESSAGE);
 		return;
@@ -194,6 +208,8 @@ export function formatWorkerListItem(worker: WorkerRuntimeState): string {
 	if (worker.currentTask?.title) parts.push(worker.currentTask.title);
 	const contextBudget = formatContextBudget(worker.usage);
 	if (contextBudget) parts.push(contextBudget);
+	if (worker.detached) parts.push("Detached snapshot");
+	if (worker.refreshWarning) parts.push(sanitizeTerminalText(worker.refreshWarning));
 	if (worker.pendingRelayQuestions.length > 0) parts.push(`${worker.pendingRelayQuestions.length} relay${worker.pendingRelayQuestions.length === 1 ? "" : "s"}`);
 	return parts.join(" · ");
 }
@@ -224,9 +240,15 @@ export interface AgentMessageFormatInput {
 	worker: Pick<WorkerRuntimeState, "workerId" | "profileName" | "status">;
 	delivery: "steer" | "follow_up" | "prompt";
 	previousStatus?: WorkerStatus;
+	refreshWarning?: string;
 }
 
 export function formatAgentMessageResult(result: AgentMessageFormatInput): string {
+	const action = formatMessageAction(result);
+	return result.refreshWarning ? `${action}\nWarning: ${result.refreshWarning}` : action;
+}
+
+function formatMessageAction(result: AgentMessageFormatInput): string {
 	const previousStatus = result.previousStatus ?? result.worker.status;
 	const label = formatWorkerLabel(result.worker);
 	if (result.delivery === "steer") return `Steering running agent ${label}.`;
@@ -257,8 +279,10 @@ function appendWaitRelayGuidance(lines: string[], result: WaitForAgentsFormatInp
 	lines.push("", `${TOOL_SECTION_LABELS.relayQuestions}:`);
 	for (const [index, relay] of relays.entries()) {
 		lines.push(`${index + 1}. ${formatProfileLabel(relay.profileName)} ${formatWorkerDisplayId(relay.workerId)} [${relay.urgency}]`);
-		lines.push(`   question: ${relay.question}`);
-		lines.push(`   reply: send answer to ${relay.workerId}`);
+		lines.push(`   question: ${sanitizeTerminalText(relay.question)}`);
+		if (relay.choices?.length) lines.push(`   choices: ${relay.choices.map(sanitizeTerminalText).join(", ")}`);
+		lines.push(`   assumption: ${sanitizeTerminalText(relay.assumption)}`);
+		lines.push(`   reply: send answer to ${relay.workerId} with relayId=${relay.relayId}`);
 	}
 }
 
@@ -318,6 +342,7 @@ export function formatWorkerDetail(worker: WorkerRuntimeState, options: FormatWo
 	const lines: string[] = [];
 	appendWorkerResultHeader(lines, worker);
 	appendRelayQuestions(lines, worker);
+	if (worker.detached) appendWorkerSummary(lines, worker);
 	appendFinalAnswer(lines, worker);
 
 	if (!worker.finalAnswer?.trim() && options.transcript && options.transcript.trim()) {

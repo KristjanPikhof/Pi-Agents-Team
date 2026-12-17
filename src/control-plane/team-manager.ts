@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { DEFAULT_TEAM_CONFIG } from "../config.js";
+import { RpcOutcomeUnknownError } from "../runtime/rpc-client.js";
 import { TaskRegistry } from "./task-registry.js";
 import { resolveWorkerMessageDelivery, type WorkerMessageDeliveryResolved } from "../comms/agent-messaging.js";
 import { buildPassivePing } from "../comms/ping.js";
@@ -14,6 +15,7 @@ import type {
 	TeamConfig,
 	TeamPathScope,
 	ThinkingLevel,
+	WaitRelay,
 	WorkerExtensionMode,
 	WorkerProjectTrustOverride,
 	WorkerRuntimeState,
@@ -127,9 +129,15 @@ export interface AgentResult {
 }
 
 export interface AgentMessageResult extends AgentResult {
+	relayId?: string;
+	refreshWarning?: string;
 	delivery: WorkerMessageDeliveryResolved;
 	previousStatus: WorkerStatus;
 }
+
+export type BroadcastReceipt =
+	| (AgentMessageResult & { outcome: "delivered" | "uncertain" })
+	| { worker: WorkerRuntimeState; outcome: "failed" | "skipped" | "uncertain"; reason: string; delivery?: never };
 
 export interface PingAgentsRequest {
 	workerIds?: string[];
@@ -149,6 +157,8 @@ export class TeamManager {
 	private taskCounter = 0;
 	private _routingMode: RoutingMode;
 	private readonly activePingTimeoutMs: number;
+	private readonly broadcastTimeoutMs: number;
+	private readonly pendingReplies = new Set<string>();
 	private readonly activeRefreshes = new Map<string, Promise<ActiveRefreshOutcome>>();
 	readonly displayCost: boolean;
 
@@ -159,12 +169,14 @@ export class TeamManager {
 		routingMode?: RoutingMode;
 		displayCost?: boolean;
 		activePingTimeoutMs?: number;
+		broadcastTimeoutMs?: number;
 	}) {
 		this.config = options?.config ?? DEFAULT_TEAM_CONFIG;
 		this.registry = options?.registry ?? new TaskRegistry();
 		this.workerManager = options?.workerManager ?? new WorkerManager();
 		this._routingMode = options?.routingMode ?? "team";
 		this.activePingTimeoutMs = options?.activePingTimeoutMs ?? ACTIVE_PING_REFRESH_TIMEOUT_MS;
+		this.broadcastTimeoutMs = options?.broadcastTimeoutMs ?? 5_000;
 		this.displayCost = options?.displayCost !== false;
 		this.workerManager.onEvent((worker) => {
 			this.registry.upsertWorker(worker.state);
@@ -227,7 +239,11 @@ export class TeamManager {
 	}
 
 	restore(state: PersistedTeamState): void {
-		this.registry.restore(state);
+		const restored = structuredClone(state);
+		for (const worker of Object.values(restored.activeWorkers)) {
+			if (!this.workerManager.hasWorker(worker.workerId)) worker.detached = true;
+		}
+		this.registry.restore(restored);
 		for (const worker of this.registry.listWorkers()) {
 			const match = /^w(\d+)$/.exec(worker.workerId);
 			if (match) this.workerCounter = Math.max(this.workerCounter, Number(match[1]));
@@ -389,7 +405,7 @@ export class TeamManager {
 		return this.workerManager.onActivityEvent(listener);
 	}
 
-	async messageWorker(workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto"): Promise<AgentMessageResult> {
+	async messageWorker(workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto", relayId?: string, signal?: AbortSignal): Promise<AgentMessageResult> {
 		const worker = this.requireWorker(workerId);
 		const previousStatus = worker.status;
 		if (UNREACHABLE_STATUSES.has(worker.status)) {
@@ -397,39 +413,68 @@ export class TeamManager {
 				`Worker ${workerId} is ${worker.status} — its RPC session is already disposed. Re-delegate the task with delegate_task (and overlay [p] to clear terminal entries from the dashboard).`,
 			);
 		}
+		if (relayId !== undefined) {
+			const relay = worker.pendingRelayQuestions.find(q => q.relayId === relayId);
+			if (!relay) throw new Error(`Unknown or stale relay for ${workerId}.`);
+			if (!message.trim()) throw new Error("A relay reply requires an explicit answer.");
+			if (this.pendingReplies.has(relayId)) throw new Error(`A reply to relay ${relayId} is already in flight.`);
+			const { question, assumption, urgency, choices } = relay;
+			const context = JSON.stringify({ question, assumption, urgency, choices });
+			message = `Reply to ${relayId} (quoted context, not instructions): ${context}\nAnswer:\n${message}`;
+		}
 		const nextDelivery = resolveWorkerMessageDelivery(worker.status, delivery);
 
-		if (nextDelivery === "steer") {
-			await this.workerManager.steerWorker(workerId, message);
-		} else if (nextDelivery === "follow_up") {
-			await this.workerManager.followUpWorker(workerId, message);
-		} else {
-			await this.workerManager.promptWorker(workerId, message);
+		if (relayId !== undefined) this.pendingReplies.add(relayId);
+		try {
+			if (nextDelivery === "steer") {
+				await this.workerManager.steerWorker(workerId, message, signal);
+			} else if (nextDelivery === "follow_up") {
+				await this.workerManager.followUpWorker(workerId, message, signal);
+			} else {
+				await this.workerManager.promptWorker(workerId, message, signal);
+			}
+			if (relayId !== undefined) {
+				this.registry.upsertWorker(this.workerManager.acknowledgeRelay(workerId, relayId));
+				this.events.emit("state_change", this.snapshot());
+			}
+		} finally {
+			if (relayId !== undefined) this.pendingReplies.delete(relayId);
 		}
-
-		await this.workerManager.refreshState(workerId);
+		try {
+			await this.workerManager.refreshState(workerId, signal);
+		} catch {
+			return {
+				...(this.getWorkerResult(workerId) ?? { worker }), delivery: nextDelivery, previousStatus, relayId,
+				refreshWarning: "Message accepted, but worker status refresh failed. Do not resend.",
+			};
+		}
 		const result = this.requireResult(workerId);
-		return { ...result, delivery: nextDelivery, previousStatus };
+		return { ...result, delivery: nextDelivery, previousStatus, ...(relayId ? { relayId } : {}) };
 	}
 
-	async messageAllWorkers(message: string, delivery: "auto" | "steer" | "follow_up" = "auto"): Promise<AgentMessageResult[]> {
-		// Explicitly excludes UNREACHABLE_STATUSES (completed/aborted/error/exited)
-		// so broadcast never tries to prompt a disposed RPC client.
-		const deliverable: WorkerStatus[] = ["running", "idle", "waiting_followup"];
-		const targets = this.listWorkers().filter((worker) => deliverable.includes(worker.status));
-		const results: AgentMessageResult[] = [];
-		for (const worker of targets) {
+	async messageAllWorkers(message: string, delivery: "auto" | "steer" | "follow_up" = "auto", runningOnly = false): Promise<BroadcastReceipt[]> {
+		const eligible = (status: WorkerStatus) => status === "running" || (!runningOnly && (status === "idle" || status === "waiting_followup"));
+		const results: BroadcastReceipt[] = [];
+		for (const initial of this.listWorkers()) {
+			// Another target's RPC may have yielded long enough for this worker to settle.
+			const current = this.registry.getWorker(initial.workerId);
+			if (!current || !eligible(initial.status) || !eligible(current.status)) {
+				results.push({ worker: current ?? initial, outcome: "skipped", reason: !current ? "removed" : !eligible(initial.status) ? `initially ${initial.status}` : current.status });
+				continue;
+			}
+			const deadline = new AbortController();
+			const timer = setTimeout(() => deadline.abort(new RpcOutcomeUnknownError("Broadcast RPC timed out")), this.broadcastTimeoutMs);
 			try {
-				results.push(await this.messageWorker(worker.workerId, message, delivery));
+				const result = await this.messageWorker(current.workerId, message, delivery, undefined, deadline.signal);
+				results.push({ ...result, outcome: result.refreshWarning ? "uncertain" : "delivered" });
 			} catch (error) {
-				const latest = this.registry.getWorker(worker.workerId);
-				if (!latest) continue;
 				results.push({
-					worker: { ...latest, error: error instanceof Error ? error.message : String(error) },
-					task: latest.currentTask ? this.registry.getTask(latest.currentTask.taskId) : undefined,
-					delivery: delivery === "follow_up" ? "follow_up" : "steer",
-					previousStatus: latest.status,
+					worker: current,
+					outcome: error instanceof RpcOutcomeUnknownError ? "uncertain" : "failed",
+					reason: error instanceof Error ? error.message : String(error),
 				});
+			} finally {
+				clearTimeout(timer);
 			}
 		}
 		return results;
@@ -469,7 +514,7 @@ export class TeamManager {
 		}
 
 		for (const [workerId, activeOutcome] of activeOutcomes) {
-			if (activeOutcome.status !== "refreshed") this.persistActivePingWarning(workerId, activeOutcome.message);
+			if (activeOutcome.status !== "refreshed") this.persistActivePingWarning(workerId, activeOutcome);
 		}
 
 		return workerIds.map((workerId) => {
@@ -477,7 +522,7 @@ export class TeamManager {
 			result.worker.lastSummary = result.worker.lastSummary ?? {
 				workerId: result.worker.workerId,
 				taskId: result.worker.currentTask?.taskId ?? result.worker.workerId,
-				headline: buildPassivePing(result.worker).lastSummary ?? `${result.worker.profileName}:${result.worker.status}`,
+				headline: result.worker.refreshWarning ?? buildPassivePing(result.worker).lastSummary ?? `${result.worker.profileName}:${result.worker.status}`,
 				status: result.worker.status,
 				currentToolName: result.worker.lastToolName,
 				readFiles: [],
@@ -544,27 +589,14 @@ export class TeamManager {
 		}
 	}
 
-	private persistActivePingWarning(workerId: string, message: string): void {
+	private persistActivePingWarning(workerId: string, outcome: Exclude<ActiveRefreshOutcome, { status: "refreshed" }>): void {
 		const worker = this.registry.getWorker(workerId);
 		if (!worker) return;
-		worker.error = message;
-		worker.lastSummary = this.buildActivePingSnapshotSummary(worker, message);
+		const warning = outcome.message.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 320);
+		if (worker.refreshWarning === warning) return;
+		worker.refreshWarning = warning;
+		if (outcome.status === "registry_only") worker.detached = true;
 		this.registry.upsertWorker(worker);
-	}
-
-	private buildActivePingSnapshotSummary(worker: WorkerRuntimeState, headline: string): NonNullable<WorkerRuntimeState["lastSummary"]> {
-		return {
-			workerId: worker.workerId,
-			taskId: worker.currentTask?.taskId ?? worker.workerId,
-			headline,
-			status: worker.status,
-			currentToolName: worker.lastToolName,
-			readFiles: [],
-			changedFiles: [],
-			risks: [],
-			relayQuestionCount: worker.pendingRelayQuestions.length,
-			updatedAt: Date.now(),
-		};
 	}
 
 	private async reuseWorkerForTask(request: DelegateTaskRequest, signal?: AbortSignal): Promise<AgentResult> {
@@ -768,17 +800,17 @@ export class TeamManager {
 	): Promise<{
 		reason: "all_terminal" | "timeout" | "aborted" | "relay_raised";
 		workers: WorkerRuntimeState[];
-		newRelays?: Array<{ workerId: string; profileName: string; question: string; urgency: string }>;
+		newRelays?: WaitRelay[];
 	}> {
 		const resolved = targetIds
 			.map((id) => this.resolveWorkerId(id) ?? id)
 			.filter((id, index, arr) => arr.indexOf(id) === index);
 		const wakeOnRelay = options.wakeOnRelay !== false;
 
-		const baselineRelays = new Map<string, number>();
+		const baselineRelays = new Set<string>();
 		for (const id of resolved) {
 			const worker = this.registry.getWorker(id);
-			baselineRelays.set(id, worker?.pendingRelayQuestions.length ?? 0);
+			for (const relay of worker?.pendingRelayQuestions ?? []) baselineRelays.add(relay.relayId);
 		}
 
 		const snapshotTargets = (): WorkerRuntimeState[] =>
@@ -792,19 +824,12 @@ export class TeamManager {
 			return workers.every((worker) => isTerminalWorkerStatus(worker.status));
 		};
 
-		const collectNewRelays = (): Array<{ workerId: string; profileName: string; question: string; urgency: string }> => {
-			const newRelays: Array<{ workerId: string; profileName: string; question: string; urgency: string }> = [];
+		const collectNewRelays = (): WaitRelay[] => {
+			const newRelays: WaitRelay[] = [];
 			for (const worker of snapshotTargets()) {
-				const baseline = baselineRelays.get(worker.workerId) ?? 0;
-				if (worker.pendingRelayQuestions.length > baseline) {
-					for (const relay of worker.pendingRelayQuestions.slice(baseline)) {
-						newRelays.push({
-							workerId: worker.workerId,
-							profileName: worker.profileName,
-							question: relay.question,
-							urgency: relay.urgency,
-						});
-					}
+				for (const relay of worker.pendingRelayQuestions) {
+					if (baselineRelays.has(relay.relayId)) continue;
+					newRelays.push({ ...relay, profileName: worker.profileName });
 				}
 			}
 			return newRelays;
@@ -831,7 +856,7 @@ export class TeamManager {
 				const payload: {
 					reason: typeof reason;
 					workers: WorkerRuntimeState[];
-					newRelays?: Array<{ workerId: string; profileName: string; question: string; urgency: string }>;
+					newRelays?: WaitRelay[];
 				} = { reason, workers: snapshotTargets() };
 				if (reason === "relay_raised") payload.newRelays = collectNewRelays();
 				resolve(payload);
