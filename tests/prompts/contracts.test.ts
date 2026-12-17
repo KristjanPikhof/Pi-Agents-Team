@@ -14,8 +14,9 @@ import {
 } from "../../src/prompts/contracts";
 
 test("prompt contract loader resolves orchestrator and worker prompts", () => {
-	assert.match(getOrchestratorPromptPath(), /prompts\/orchestrator\.md$/);
-	assert.match(getWorkerPromptPath("fixer"), /prompts\/agents\/fixer\.md$/);
+	const prompts = join(import.meta.dirname, "..", "..", "prompts");
+	assert.equal(getOrchestratorPromptPath(), join(prompts, "orchestrator.md"));
+	assert.equal(getWorkerPromptPath("fixer"), join(prompts, "agents", "fixer.md"));
 	assert.match(loadOrchestratorPrompt(), /orchestrator/i);
 	assert.match(loadWorkerPrompt("reviewer"), /reviewer/i);
 });

@@ -1,15 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { cp, glob, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { isolatedPiEnv } from "./integration/isolated-pi-env";
 
 const projectRoot = resolve(import.meta.dirname, "..");
 const PACK_TIMEOUT_MS = 45_000;
 const OFFLINE_INSTALL_TIMEOUT_MS = 45_000;
-const CONSUMER_IMPORT_TIMEOUT_MS = 15_000;
+const CONSUMER_IMPORT_TIMEOUT_MS = 30_000;
 const PI_PACKAGE_RESPONSE_TIMEOUT_MS = 25_000;
 const PI_CHILD_STDIN_GRACE_MS = 1_000;
 const PI_CHILD_TERM_GRACE_MS = 2_000;
@@ -17,7 +19,7 @@ const PI_CHILD_KILL_GRACE_MS = 2_000;
 const PI_PACKAGE_LOAD_TIMEOUT_MS =
 	PI_PACKAGE_RESPONSE_TIMEOUT_MS + PI_CHILD_STDIN_GRACE_MS + PI_CHILD_TERM_GRACE_MS + PI_CHILD_KILL_GRACE_MS;
 const SETUP_CLEANUP_MARGIN_MS = 30_000;
-const PACKAGE_TEST_TIMEOUT_MS = 180_000;
+const PACKAGE_TEST_TIMEOUT_MS = 210_000;
 const BUDGETED_TEST_DURATION_MS =
 	PACK_TIMEOUT_MS +
 	OFFLINE_INSTALL_TIMEOUT_MS +
@@ -39,32 +41,6 @@ function subprocessEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 		Object.entries(process.env).filter(([key]) => !["npm_config_dry_run", "npm_config_allow_scripts", "npm_config_userconfig"].includes(key.toLowerCase())),
 	);
 	return { ...env, npm_config_dry_run: "false", npm_config_userconfig: devNull, ...overrides };
-}
-
-function isolatedPiEnv(isolationRoot: string): NodeJS.ProcessEnv {
-	const configKeys = new Set([
-		"HOME",
-		"USERPROFILE",
-		"APPDATA",
-		"LOCALAPPDATA",
-		"XDG_CONFIG_HOME",
-		"XDG_DATA_HOME",
-	]);
-	const inheritedRuntimeEnv = Object.fromEntries(
-		Object.entries(subprocessEnv()).filter(([key]) => !key.toUpperCase().startsWith("PI_") && !configKeys.has(key.toUpperCase())),
-	);
-	return {
-		...inheritedRuntimeEnv,
-		PI_CODING_AGENT_DIR: join(isolationRoot, "pi-agent"),
-		PI_OFFLINE: "1",
-		HOME: join(isolationRoot, "home"),
-		USERPROFILE: join(isolationRoot, "user-profile"),
-		APPDATA: join(isolationRoot, "app-data"),
-		LOCALAPPDATA: join(isolationRoot, "local-app-data"),
-		XDG_CONFIG_HOME: join(isolationRoot, "xdg-config"),
-		XDG_DATA_HOME: join(isolationRoot, "xdg-data"),
-		NO_UPDATE_NOTIFIER: "1",
-	};
 }
 
 function runNpm(args: string[], cwd: string, timeoutMs: number) {
@@ -101,7 +77,9 @@ type RpcResponse = {
 };
 
 async function loadPackageCommandsWithPi(consumer: string, isolationRoot: string): Promise<RpcResponse> {
-	const piCli = join(consumer, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js");
+	const agent = join(consumer, "node_modules", "@earendil-works", "pi-coding-agent");
+	const { bin } = JSON.parse(await readFile(join(agent, "package.json"), "utf8"));
+	const piCli = join(agent, bin.pi);
 	const child = spawn(
 		process.execPath,
 		[
@@ -238,21 +216,27 @@ test("the package publish timeout covers every subprocess budget and filesystem 
 	);
 });
 
-test("package docs declare Pi 1.1.0 for development and supported runtime", async () => {
-	const [readme, contributing, operations, architecture] = await Promise.all(
-		["README.md", "CONTRIBUTING.md", "docs/operations.md", "docs/architecture.md"].map((path) =>
+test("package docs distinguish the Pi 1.10.0 target from the 1.1.0 minimum", async () => {
+	const [readme, contributing, operations, architecture, compatibility, changelog] = await Promise.all(
+		["README.md", "CONTRIBUTING.md", "docs/operations.md", "docs/architecture.md", "docs/pi-compatibility.md", "CHANGELOG.md"].map((path) =>
 			readFile(join(projectRoot, path), "utf8"),
 		),
 	);
-	const combinedDocumentation = [readme, contributing, operations, architecture].join("\n");
+	const combinedDocumentation = [readme, contributing, operations, architecture, compatibility, changelog].join("\n");
+	assert.doesNotMatch(combinedDocumentation, /\b2026\.10\.8\b/);
+	for (const notes of [compatibility, changelog]) {
+		assert.match(notes, /\b1\.10\.0\b/);
+		assert.match(notes, /\b1\.1\.0\b/);
+	}
 
 	assert.doesNotMatch(combinedDocumentation, /\b0\.80\.7\b/);
 	assert.doesNotMatch(combinedDocumentation, /pi -e \.\/extensions\/index\.ts -p ["']\/team["']/);
 	assert.doesNotMatch(combinedDocumentation, /That smoke command exercises the shipped package entrypoint/);
+	assert.match(readme, /`>=1\.1\.0` \(tested with `1\.10\.0`\)/);
 	assert.match(readme, /This checks the source path only; it does not validate the compiled or published package entrypoint\./);
 	assert.match(
 		contributing,
-		/Development validation uses exactly Pi `1\.1\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\.[\s\S]*Do not use `-p "\/team"` as an overlay check/,
+		/Development validation uses exactly Pi `1\.10\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\.[\s\S]*Do not use `-p "\/team"` as an overlay check/,
 	);
 	assert.match(
 		operations,
@@ -260,15 +244,20 @@ test("package docs declare Pi 1.1.0 for development and supported runtime", asyn
 	);
 	assert.match(
 		operations,
-		/Development validation uses exactly Pi `1\.1\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
+		/Development validation uses exactly Pi `1\.10\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
 	);
 	assert.match(
 		architecture,
-		/Repository development dependencies and validation use exactly Pi `1\.1\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
+		/Repository development dependencies and validation use exactly Pi `1\.10\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
 	);
 });
 
-test("a clean publish artifact installs and imports in an offline consumer", { timeout: PACKAGE_TEST_TIMEOUT_MS }, async () => {
+for (const [fixture, version] of [["minimum-consumer", "1.1.0"], ["target-consumer", "1.10.0"]] as const) {
+	test(`clean publish artifact loads offline with Pi ${version}`, { timeout: PACKAGE_TEST_TIMEOUT_MS }, () =>
+		verifyConsumer(fixture, version));
+}
+
+async function verifyConsumer(fixture: string, version: string) {
 	const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-agents-team-publish-"));
 	const cleanSource = join(temporaryRoot, "source");
 	const artifacts = join(temporaryRoot, "artifacts");
@@ -277,7 +266,7 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 	try {
 		await Promise.all([mkdir(cleanSource), mkdir(artifacts), mkdir(consumer)]);
 
-		for (const file of ["package.json", "README.md", "LICENSE", "tsconfig.json", "tsconfig.publish.json"]) {
+		for (const file of ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "tsconfig.json", "tsconfig.publish.json"]) {
 			await cp(join(projectRoot, file), join(cleanSource, file));
 		}
 		for (const directory of ["extensions", "src", "prompts", "profiles", "scripts"]) {
@@ -290,19 +279,15 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 		const tarballs = (await readdir(artifacts)).filter((entry) => entry.endsWith(".tgz"));
 		assert.equal(tarballs.length, 1, "npm pack should create exactly one tarball");
 
-		await writeFile(
-			join(consumer, "package.json"),
-			JSON.stringify({
-				name: "publish-contract-consumer",
-				private: true,
-				type: "module",
-				dependencies: {
-					"@earendil-works/pi-coding-agent": "1.1.0",
-					"@earendil-works/pi-tui": "1.1.0",
-					"typebox": "1.3.27",
-				},
-			}),
-		);
+		const fixturePath = join(import.meta.dirname, "fixtures", fixture, "package.json");
+		const expected = [
+			version === "1.1.0" ? "chord" : "pi-schema",
+			"pi-agent-core", "pi-ai", "pi-codemode", "pi-coding-agent", "pi-mcp", "pi-telemetry", "pi-tui",
+		].map((name) => `@earendil-works/${name}@${version}`);
+		expected.push("typebox@1.3.27");
+		const { dependencies } = JSON.parse(await readFile(fixturePath, "utf8"));
+		assert.deepEqual(Object.entries(dependencies).map(([name, pin]) => `${name}@${pin}`).sort(), expected.sort());
+		await cp(fixturePath, join(consumer, "package.json"));
 		const tarball = join(artifacts, tarballs[0]!);
 		runNpm(
 			["install", "--offline", "--ignore-scripts", "--no-package-lock", "--no-save", tarball],
@@ -312,6 +297,8 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 
 		const installedPackage = join(consumer, "node_modules", "pi-agents-team");
 		assert.equal(existsSync(join(installedPackage, "dist", "extensions", "index.js")), true);
+		assert.equal(existsSync(join(installedPackage, "dist", "extensions", "index.d.ts")), true);
+		assert.equal(await readFile(join(installedPackage, "CHANGELOG.md"), "utf8"), await readFile(join(projectRoot, "CHANGELOG.md"), "utf8"));
 		assert.equal(existsSync(join(installedPackage, "src")), false, "source must not leak into the package");
 		const installedManifest = JSON.parse(await readFile(join(installedPackage, "package.json"), "utf8")) as {
 			version?: string;
@@ -320,21 +307,25 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 			version?: string;
 		};
 		assert.equal(installedManifest.version, sourceManifest.version);
-		for (const piPackage of ["pi-coding-agent", "pi-tui"]) {
-			const manifest = JSON.parse(
-				await readFile(join(consumer, "node_modules", "@earendil-works", piPackage, "package.json"), "utf8"),
-			) as { version?: string };
-			assert.equal(manifest.version, "1.1.0", `${piPackage} consumer validation version drifted`);
+		// The minimum host may retain its own older copy. Check resolution from the extension.
+		const requireInstalled = createRequire(join(installedPackage, "dist/extensions/index.js"));
+		const spawnVersion = requireInstalled("cross-spawn/package.json").version as string;
+		const [major, minor, patch] = spawnVersion.split(".").map(Number);
+		assert.ok(major === 7 && (minor > 1 || (minor === 1 && patch >= 2)), spawnVersion);
+		// Inspect the installed tree, including nested copies that could shadow a root pin.
+		const installedVersions: string[] = [];
+		for await (const path of glob("**/node_modules/{@earendil-works/*,typebox}/package.json", { cwd: consumer })) {
+			const manifest = JSON.parse(await readFile(join(consumer, path), "utf8")) as { name: string; version: string };
+			installedVersions.push(`${manifest.name}@${manifest.version}`);
 		}
-		const consumerTypeBoxManifest = JSON.parse(
-			await readFile(join(consumer, "node_modules", "typebox", "package.json"), "utf8"),
-		) as { version?: string };
-		assert.equal(consumerTypeBoxManifest.version, "1.3.27", "consumer TypeBox validation version drifted");
+		assert.deepEqual(installedVersions.sort(), expected);
 
+		const piIsolationRoot = join(temporaryRoot, "pi-isolation");
+		await mkdir(join(piIsolationRoot, "agent"), { recursive: true });
 		const imported = spawnSync(
 			process.execPath,
 			["--input-type=module", "--eval", 'import extension from "pi-agents-team"; if (typeof extension !== "function") process.exit(1)'],
-			{ cwd: consumer, encoding: "utf8", timeout: CONSUMER_IMPORT_TIMEOUT_MS },
+			{ cwd: consumer, env: isolatedPiEnv(piIsolationRoot), encoding: "utf8", timeout: CONSUMER_IMPORT_TIMEOUT_MS },
 		);
 		assert.equal(
 			imported.status,
@@ -342,19 +333,7 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 			`consumer import failed for ${basename(tarball)} (timeout=${CONSUMER_IMPORT_TIMEOUT_MS}ms; status=${String(imported.status)}; signal=${String(imported.signal)}; error=${imported.error?.message ?? "none"})\nstdout:\n${imported.stdout}\nstderr:\n${imported.stderr}`,
 		);
 
-		const piIsolationRoot = join(temporaryRoot, "pi-isolation");
-		await Promise.all([
-			...[
-				"pi-agent",
-				"home",
-				"user-profile",
-				"app-data",
-				"local-app-data",
-				"xdg-config",
-				"xdg-data",
-			].map((directory) => mkdir(join(piIsolationRoot, directory), { recursive: true })),
-			mkdir(join(consumer, ".pi")),
-		]);
+		await mkdir(join(consumer, ".pi"));
 		await writeFile(
 			join(consumer, ".pi", "settings.json"),
 			JSON.stringify({ packages: [installedPackage] }),
@@ -382,4 +361,4 @@ test("a clean publish artifact installs and imports in an offline consumer", { t
 	} finally {
 		await rm(temporaryRoot, { recursive: true, force: true });
 	}
-});
+}

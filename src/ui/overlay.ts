@@ -1851,7 +1851,7 @@ export async function openTeamDashboardOverlay(
 			this.child.dispose?.();
 			this.child = child;
 		}
-		render(width: number): string[] {
+		render(width: number) {
 			return this.child.render(width);
 		}
 		invalidate(): void {

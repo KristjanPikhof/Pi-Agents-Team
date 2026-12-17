@@ -8,8 +8,8 @@ Pi main session acts as the coordinator, while background RPC workers execute th
 </p>
 
 - **Repo:** [`git@github.com:KristjanPikhof/pi-agents-team.git`](https://github.com/KristjanPikhof/Pi-Agents-Team)
-- **Release:** `2026.10.8`. See the [Pi compatibility review](docs/pi-compatibility.md) for changes since Pi 0.85.1.
-- **Requires:** Pi ([`@earendil-works/pi-coding-agent`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)) `>=1.1.0` (tested with `1.1.0`), Node `>=22.19.0`, and Git. npm and `package-lock.json` are the authoritative dependency workflow for this repository.
+- **Updates:** See the [changelog](CHANGELOG.md) and [Pi compatibility matrix](docs/pi-compatibility.md) for upgrade and recovery steps.
+- **Requires:** Pi ([`@earendil-works/pi-coding-agent`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)) `>=1.1.0` (tested with `1.10.0`), Node `>=22.19.0`, and Git. npm and `package-lock.json` are the authoritative dependency workflow for this repository.
 
 Workers keep running through Pi retries and compaction. When Pi settles, the team reports unresolved provider failures, aborts, and output-limit stops instead of treating them as successful idle workers. Cancelling a worker clears its queued messages before aborting it.
 
@@ -55,7 +55,7 @@ npm run build
 npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts
 ```
 
-The focused package tests check the `dist/` manifest contract, run `npm pack`, install the tarball offline, and import it from a clean consumer.
+[Prime both npm fixture caches](CONTRIBUTING.md#local-setup) before running package tests. They pack from clean source, install offline, and check the compiled extension’s seven commands with Pi `1.1.0` and `1.10.0`.
 
 ## Operator commands
 
@@ -78,6 +78,8 @@ In TUI sessions that support editor autocomplete, type `@` to complete tracked w
 Pi Agents Team writes compact worker transitions to Pi's append-only JSONL session. It persists bounded worker/profile identity, terminal status and timestamps, compact summaries, and Pi-reported usage. Task metadata, prompts, paths, relays, final answers, transcripts, stream deltas, activity/tool output, process IDs, raw runtime errors, and lifecycle guards stay out of the persisted payload.
 
 Runtime churn and timestamp-only refreshes add no records. A terminal transition or substantive terminal summary/usage revision writes a v2 `worker_terminal` record; prune writes `worker_pruned`. Each compact record is at most 16 KiB of serialized UTF-8, with Unicode-safe trimming. Reload replays the active branch only, deduplicates records by ID, ignores malformed or future entries, and reads legacy v1 state through the compact allowlist. Restored live or reusable workers become `exited` because their RPC processes are not attached, while saved summaries and authoritative usage remain available.
+
+**If compact persistence is disabled:** Stop Pi and check the session JSONL offline. Reopen a verified session or start a new one. `/reload` alone cannot clear a session integrity block.
 
 **Storage warning:** Pi session JSONL is append-only. Reload, prune, tree navigation, and fork do not physically shrink the session file. At 10,000 recognized compact records or 64 MiB of compact payloads on the active branch, the extension warns once and recommends a genuinely new session. To reclaim disk space, start a new session or perform an offline migration while Pi is stopped. This release does not repair existing multi-gigabyte legacy sessions, which may be unsafe to resume. See [operations](https://github.com/KristjanPikhof/Pi-Agents-Team/blob/main/docs/operations.md#manage-persisted-session-growth) for the recovery procedure and measurement details.
 

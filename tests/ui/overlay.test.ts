@@ -235,6 +235,51 @@ function makeComponent(opts: {
 	return { component, state, tui, manager, calls: managerOpts.calls! };
 }
 
+test("stacked dashboard loaders preserve cached rows and independent focus across resize and disposal", async () => {
+	const options: FakeManagerOptions = { state: makeState(), activityListeners: [] };
+	const manager = makeFakeManager(options);
+	const stack: Array<OverlayComponent & { invalidate(): void }> = [];
+	const ctx = {
+		mode: "tui",
+		ui: {
+			custom: async (factory: (...args: unknown[]) => unknown) => {
+				const tui = { terminal: { rows: 30, columns: 120 }, requestRender() {} };
+				const wrapper = factory(tui, makeFakeTheme(), {}, () => {}) as typeof stack[number] & {
+					child: { render(width: number): readonly string[]; invalidate(): void };
+				};
+				stack.push(wrapper);
+				const cached = Object.freeze(["\x1b[32m界\x1b[0m"]);
+				let invalidated = false;
+				wrapper.child.render = (width) => width === 2 ? cached : [];
+				wrapper.child.invalidate = () => { invalidated = true; };
+				assert.equal(wrapper.render(2), cached);
+				assert.deepEqual(wrapper.render(1), []);
+				wrapper.invalidate();
+				assert.ok(invalidated);
+				assert.equal(wrapper.render(2), cached);
+			},
+		},
+	} as unknown as Parameters<typeof openTeamDashboardOverlay>[0];
+	try {
+		for (const initialWorkerId of ["w1", "w2"]) await openTeamDashboardOverlay(ctx, manager, { initialWorkerId });
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.equal(options.activityListeners?.length, 2);
+		for (const index of [1, 0]) {
+			const wrapper = stack[index];
+			for (const width of [110, 44, 110]) {
+				const rows = wrapper.render(width);
+				assert.ok(rows.every((line) => visibleWidth(line) <= width));
+				assert.ok(plainLines(rows).join("\n").includes(`Task ${index + 1}`));
+			}
+			wrapper.dispose?.();
+			wrapper.dispose?.();
+			assert.equal(options.activityListeners?.length, index);
+		}
+	} finally {
+		for (const wrapper of stack) wrapper.dispose?.();
+	}
+});
+
 test("openTeamDashboardOverlay uses the widened responsive overlay options", async () => {
 	const state = makeState();
 	const manager = makeFakeManager({ state });

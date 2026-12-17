@@ -2,12 +2,11 @@
 
 ## Quick start
 
-Requires Node `>=22.19.0`. Development validation uses exactly Pi `1.1.0`. The supported host and worker minimum is Pi `1.1.0`. Upgrade both the host Pi and any custom `rpc.command` before using this release. Use npm and `package-lock.json` as the authoritative dependency and lock workflow.
+Requires Node `>=22.19.0`. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`. Upgrade both the host Pi and any custom `rpc.command` before using this release. Use npm and `package-lock.json` as the authoritative dependency and lock workflow.
 
-Install dependencies and run the checks:
+For development, [install dependencies and prime both npm fixture caches](../CONTRIBUTING.md#local-setup), then run the checks:
 
 ```bash
-npm install
 npm run typecheck
 npm test
 ```
@@ -40,9 +39,9 @@ Run one test file:
 tsx --test tests/runtime/worker-manager.test.ts
 ```
 
-## Pi 1.1.0 upgrade
+## Pi 1.10.0 upgrade
 
-This extension release is `2026.10.8`. See the [compatibility review](pi-compatibility.md) for the changes from Pi 0.85.1 through 1.1.0.
+Install with `pi install npm:pi-agents-team`. On Pi 1.10.0, use `pi update --extensions` to refresh configured packages. Check `pi list`, restart Pi and open `/team`. See the [compatibility matrix and recovery steps](pi-compatibility.md) if commands are missing or worker probes fail.
 
 - Upgrade the host and any custom worker command to Pi `>=1.1.0`, then restart Pi.
 - Pi now defaults to fullscreen. `/team` uses the same overlay; select `tuiMode: "regular"` in Pi settings if you want terminal scrollback.
@@ -69,6 +68,8 @@ Writes follow `prepare → synchronous append → commit`. Append failures keep 
 ```text
 Pi Agents Team: a compact persistence append still failed during final retry; the uncommitted transition could not be saved before teardown.
 ```
+
+If Pi reports **compact persistence is disabled**, stop Pi and back up the JSONL before inspecting it offline. A failed append can leave Pi's index out of sync even when the extension removed a verified partial record. Unidentified bytes are left untouched. Reopen only a verified file with complete JSON lines and valid parent links, or start a new session. `/reload` reuses the blocked manager. Unsaved transitions may be lost.
 
 Tree navigation retries pending data on the origin branch before moving. Cancelled or aborted navigation leaves that data retryable there. Once navigation is confirmed, unresolved old-branch records are discarded rather than written to the new branch, and the extension warns that they were isolated.
 
@@ -630,7 +631,7 @@ npm run build
 pi -e ./dist/extensions/index.js
 ```
 
-Check the published package contract by packing, installing offline, and importing from a clean consumer:
+[Prime both fixture caches](../CONTRIBUTING.md#local-setup) first. Check the published package contract by packing, installing offline, and importing in clean Pi `1.1.0` and `1.10.0` consumers:
 
 ```bash
 npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts

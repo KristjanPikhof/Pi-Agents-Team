@@ -122,10 +122,12 @@ not copied into runtime diagnostics; only their counts are retained.
 
 `WorkerManager.launchWorker` probes the selected worker command with `--version` before creating the RPC process. The host version comes from Pi's exported `VERSION`; workers must report a parseable Pi version at or above `1.1.0`. An old version, missing command, failed probe, or unparseable output rejects the launch before `pi --mode rpc` starts, with guidance to update the selected command or `rpc.command`.
 
+The probe and RPC launch use the same spawn selector: Node on POSIX and the extension’s direct `cross-spawn` dependency (`^7.1.2`) on Windows. The executable and argument array stay separate. Only the probe replaces the RPC suffix with `--version`. Pi `1.1.0` can retain its own older `cross-spawn`; the extension does not override host dependencies.
+
 The probe keeps a promise cache keyed by the resolved command and any CLI entrypoint prefix. Concurrent first launches share that promise, and later launches reuse the result rather than spawning another version check. This applies to the default and custom worker commands, so injected test launchers must also inject a probe and never fall through to a machine-global `pi`.
 
 Exact host/worker patch equality is not required. A supported worker version that differs from the host emits one non-fatal warning per extension session; an exact match emits none. This is a minimum-version gate, not an upper-bound policy.
-Repository development dependencies and validation use exactly Pi `1.1.0`. The supported host and worker minimum is Pi `1.1.0`.
+Repository development dependencies and validation use exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`.
 
 Worker prompts read Pi's RPC input disposition. If a fresh prompt returns `handled`, no model run started, so the runtime records an actionable error and rejects the prompt. It does not wait for a settlement that will never arrive. A handled input during an existing run leaves that run's settlement guard intact.
 
@@ -297,9 +299,11 @@ Legacy v1 full snapshots remain readable for recovery. The compatibility reader 
 
 The write boundary is `prepare → synchronous appendEntry → commit`. `prepare` retains an ordered pending batch. A successful append is committed immediately; if an append in the middle fails, the committed prefix stays committed and only the failed record plus untouched suffix are retried. New observations can replace a pending terminal revision with newer summary or usage data. A flush handles at most two batches: one retained suffix and one batch derived from the latest state.
 
+A rejected navigation guard never enters append recovery. For a thrown persisted append, the extension checks the original manager, parent or exact attempted child, file identity, saved boundary bytes and bounded byte delta. Pi 1.1 can retain a phantom child; Pi 1.10 can roll back its index before throwing. Only an exact custom-entry prefix through the record ID is eligible for truncation on the pinned descriptor. A clean no-write with unchanged leaf remains retryable. A matching complete line is committed once; a missing in-memory child still blocks further writes. If the original boundary is intact and the entire appended delta lacks the attempted child's ID in any valid JSON line, the extension moves that child’s active leaf back to its parent even when the delta is unrelated. This keeps ordinary host messages attached to durable history without deleting uncertain bytes. Partial repairs, phantom entries and uncertain changes disable compact writes for that manager. No newly created file is removed.
+
 Shutdown keeps the state listener attached while `TeamManager.dispose()` publishes final `exited` transitions. It then performs the final bounded flush, detaches the listener, and warns explicitly if an uncommitted transition is still unsaved.
 
-Tree navigation gives pending data one bounded retry before the tree changes, with every append guarded to the origin branch. Cancelled or aborted navigation emits no confirmed tree event, so pending data remains retryable on that branch. Confirmed navigation discards any unresolved old-branch suffix, warns once, and restores the new active branch. Old records are never cross-written to the new branch.
+Tree navigation gives pending data one bounded retry before the tree changes, with every append guarded to the origin branch. Cancelled or aborted navigation emits no confirmed tree event, so pending data remains retryable on that branch. Confirmed navigation discards any unresolved old-branch suffix, warns once, and restores the new active branch. Old records are never cross-written to the new branch. A process-wide weak set keys the integrity block by manager, not leaf: cancellation, confirmed navigation and a new extension factory on `/reload` cannot release it. Reopening from verified JSONL builds a fresh manager and journal from the durable branch, not from the old manager's private index.
 
 ### Growth telemetry
 

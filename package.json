@@ -41,6 +41,7 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "publishConfig": {
@@ -53,6 +54,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts tests/**/*.test.ts",
     "check": "npm run typecheck && npm test",
+    "check:matrix": "node scripts/check-matrix.mjs",
     "build": "node scripts/build-publish.mjs",
     "build:publish": "node scripts/build-publish.mjs",
     "prepack": "npm run build:publish",
@@ -67,7 +69,7 @@
     "prompts": []
   },
   "dependencies": {
-    "cross-spawn": "^7.0.6"
+    "cross-spawn": "^7.1.2"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.1.0",
@@ -75,9 +77,9 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.1.0",
-    "@earendil-works/pi-coding-agent": "1.1.0",
-    "@earendil-works/pi-tui": "1.1.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
     "@types/node": "^25.6.0",
     "tsx": "^4.22.4",
     "typebox": "1.3.27",

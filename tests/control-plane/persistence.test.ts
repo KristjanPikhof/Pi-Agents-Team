@@ -259,6 +259,25 @@ test("prepare requires append commit and retries an uncommitted transition exact
 	assert.deepEqual(journal.prepare(state, DEFAULT_TEAM_CONFIG), []);
 });
 
+test("a confirmed failed append stays committed after reopening its branch, not a sibling", () => {
+	const state = createDefaultTeamState();
+	state.activeWorkers.w1 = worker("completed");
+	const journal = new CompactPersistenceJournal();
+	const [record] = journal.prepare(state, DEFAULT_TEAM_CONFIG);
+	assert.ok(record);
+	journal.resolveAmbiguousAppend(record);
+	assert.deepEqual(journal.prepare(state, DEFAULT_TEAM_CONFIG), []);
+
+	const reopened = new CompactPersistenceJournal();
+	const restore = (branch: ReturnType<typeof entry>[]) => {
+		reopened.reset(restorePersistedTeamState(branch, DEFAULT_TEAM_CONFIG.persistence.stateCustomType), DEFAULT_TEAM_CONFIG);
+	};
+	restore([entry(record)]);
+	assert.deepEqual(reopened.prepare(state, DEFAULT_TEAM_CONFIG), [], "durable terminal is not retried");
+	restore([]);
+	assert.deepEqual(reopened.prepare(createDefaultTeamState(), DEFAULT_TEAM_CONFIG), [], "no inherited suffix or prune");
+});
+
 test("pending terminal observation updates revision and prune usage to the latest value", () => {
 	const state = createDefaultTeamState();
 	state.activeWorkers.w1 = worker("running");

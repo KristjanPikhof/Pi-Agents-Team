@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -179,6 +179,18 @@ test("session_start refreshes scoped model guidance without enforcing an enum", 
 	} as unknown as ExtensionContext;
 	await handlers.get("session_start")?.({ reason: "startup" }, ctx);
 
+	// Custom turns have no prompt field. Preserve the current model's system prompt on both paths.
+	const beforeStart = handlers.get("before_agent_start")!;
+	for (const turn of [
+		{ messageType: "user", prompt: "review", systemPrompt: "model: first" },
+		{ messageType: "custom", message: { role: "custom", customType: "fixture", content: "continue", display: false }, systemPrompt: "model: second" },
+	]) {
+		const result = await beforeStart({ type: "before_agent_start", ...turn }, ctx) as { systemPrompt: string };
+		assert.ok(result.systemPrompt.startsWith(turn.systemPrompt));
+		if (turn.messageType === "custom") assert.doesNotMatch(result.systemPrompt, /model: first/);
+		await handlers.get("agent_settled")?.({}, ctx);
+	}
+
 	const modelSchema = tools.find((tool) => tool.name === "delegate_task")?.parameters?.properties?.model;
 	assert.match(modelSchema?.description ?? "", /openai\/gpt-5/);
 	assert.match(modelSchema?.description ?? "", /anthropic\/claude-sonnet/);
@@ -259,6 +271,9 @@ test("extension registers control-plane tools and operator commands", () => {
 		assert.deepEqual(validate(toolName, { ...required, ...Object.fromEntries(parameterNames.map((key) => [key, null])) }), required);
 		for (const key of parameterNames) assert.ok(!tool.parameters?.required?.includes(key));
 	}
+	assert.deepEqual(validate("wait_for_agents", { workerIds: "w1", timeoutMs: "150", wakeOnRelay: "false" }),
+		{ workerIds: ["w1"], timeoutMs: 150, wakeOnRelay: false });
+	assert.throws(() => validate("wait_for_agents", { timeoutMs: "not a number" }), /Validation failed/);
 	assert.deepEqual(validate("wait_for_agents", { workerIds: [], timeoutMs: 0, wakeOnRelay: false }),
 		{ workerIds: [], timeoutMs: 0, wakeOnRelay: false });
 	assert.deepEqual(validate("delegate_task", { title: "Read", goal: "Check", profileName: "custom-role", contextHints: ["Keep scope"], skills: [], pathScopeAllowWrite: false }),
@@ -524,26 +539,128 @@ test("leaf-advance append failure is resolved once and later durable state gets 
 	}
 });
 
-test("partial persisted tail stays blocked across a same-manager factory reload and clears for a reopened manager", async () => {
+// Use a disposable writer for the rolled-back model: the host manager sees
+// neither a new leaf nor an indexed entry, independently of the installed SDK.
+for (const model of ["indexed", "rolled back"] as const) {
+	for (const fault of ["partial", "complete", "no write", "foreign", "unrelated valid line", "extra line", "changed boundary", "replaced", "short prefix", "wrong payload", "moved branch", "rewritten prefix", "partial metadata"] as const) {
+		test(`failed persisted append (${model}): ${fault}`, async (t) => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-team-boundary-"));
+			const manager = SessionManager.create(process.cwd(), dir);
+			const anchor = manager.appendMessage(assistantMessage("anchor"));
+			const path = manager.getSessionFile()!;
+			const original = readFileSync(path);
+			const writer = model === "indexed" ? manager : SessionManager.open(path, dir);
+			let expected = original;
+			const persist = writer._persist.bind(writer);
+			writer._persist = (entry) => {
+				writer._persist = persist;
+				const line = JSON.stringify(entry) + "\n";
+				const prefix = line.slice(0, line.indexOf(',"id":') - 3);
+				switch (fault) {
+					case "no write": return;
+					case "partial": appendFileSync(path, prefix); return;
+					case "partial metadata": appendFileSync(path, line.slice(0, -6)); return;
+					case "moved branch": appendFileSync(path, prefix); manager.resetLeaf(); break;
+					case "rewritten prefix": writeFileSync(path, original.toString().replace("anchor", "edited") + prefix); break;
+					case "complete": appendFileSync(path, line); break;
+					case "foreign": appendFileSync(path, '{"partial":'); break;
+					case "unrelated valid line": SessionManager.open(path, dir).appendCustomEntry("other", {}); break;
+					case "extra line": appendFileSync(path, '{}\n' + line); break;
+					case "changed boundary": writeFileSync(path, original.toString().replace("anchor", "edited")); break;
+					case "replaced": renameSync(path, path + ".old"); writeFileSync(path, original); appendFileSync(path, prefix); break;
+					case "short prefix": appendFileSync(path, line.slice(0, 20)); break;
+					case "wrong payload": appendFileSync(path, line.replace('"completed"', '"different"')); break;
+				}
+				expected = readFileSync(path);
+			};
+			let observe!: (state: PersistedTeamState) => void;
+			t.mock.method(TeamManager.prototype, "onStateChange", (listener: typeof observe) => {
+				observe = listener;
+				return () => {};
+			});
+			let attempts = 0;
+			let start!: (event: unknown, ctx: ExtensionContext) => Promise<void>;
+			const warnings: string[] = [];
+			extension({
+				registerCommand() {}, registerTool() {}, sendMessage() {},
+				on(event: string, handler: typeof start) { if (event === "session_start") start = handler; },
+				appendEntry(type: string, data: unknown) {
+					attempts++;
+					if (attempts === 1) {
+						writer.appendCustomEntry(type, data);
+						throw new Error("injected failure");
+					}
+					manager.appendCustomEntry(type, data);
+				},
+			} as unknown as ExtensionAPI);
+			const ctx = {
+				cwd: process.cwd(), sessionManager: manager, hasUI: true,
+				ui: { notify(message: string) { warnings.push(message); }, setStatus() {}, setWidget() {}, setTitle() {}, addAutocompleteProvider() {} },
+			} as unknown as ExtensionContext;
+			await start({ reason: "startup" }, ctx);
+			const state = makeWidgetState();
+			state.activeWorkers.w1!.status = "completed";
+			observe(state);
+			assert.deepEqual(readFileSync(path), expected);
+			if (fault === "partial" || fault === "no write") assert.equal(manager.getLeafId(), anchor);
+			const retry = fault === "no write" && model === "rolled back";
+			const accepted = fault === "complete" && model === "indexed";
+			assert.equal(warnings.some((m) => m.includes("compact persistence is disabled")), !retry && !accepted);
+			observe(state);
+			assert.equal(attempts, retry ? 2 : 1);
+			if (!retry) assert.deepEqual(readFileSync(path), expected);
+			if (fault === "moved branch") assert.equal(manager.getLeafId(), null);
+			if (fault === "extra line" && model === "indexed") {
+				assert.equal(manager.getLeafId(), SessionManager.open(path, dir).getLeafId(), "a durable child is not rolled back");
+			}
+			if (fault === "unrelated valid line") {
+				const message = manager.appendMessage(assistantMessage("ordinary host message"));
+				assert.deepEqual(readFileSync(path).subarray(0, expected.length), expected);
+				const reopened = SessionManager.open(path, dir);
+				assert.equal(reopened.getEntry(message)?.parentId, anchor);
+				assert.deepEqual(reopened.getBranch().map((item) => item.id), [anchor, message]);
+			}
+			if (fault === "short prefix") {
+				const restore = t.mock.method(TeamManager.prototype, "restore");
+				await start({ reason: "reload" }, ctx);
+				assert.equal(restore.mock.calls.at(-1)!.arguments[0].activeWorkers.w1, undefined);
+				assert.equal(manager.getLeafId(), anchor);
+				observe(state);
+				assert.equal(attempts, 1);
+				assert.deepEqual(readFileSync(path), expected);
+			}
+			if (fault === "complete" || retry) {
+				assert.equal(SessionManager.open(path, dir).getBranch().filter((e) => e.type === "custom").length, 1);
+			}
+		});
+	}
+}
+
+for (const model of ["native", "indexed", "rolled back"] as const) {
+	test(`partial append (${model}) stays blocked through reload and navigation until reopen`, () => checkPartialReopen(model));
+}
+
+async function checkPartialReopen(model: "native" | "indexed" | "rolled back") {
 	type Handler = (event: unknown, ctx: ExtensionContext) => Promise<unknown> | unknown;
 	const listeners: Array<(state: PersistedTeamState) => void> = [];
 	const warnings: string[] = [];
 	const sessionDir = mkdtempSync(join(tmpdir(), "pi-agent-team-persisted-append-"));
 	const sessionManager = SessionManager.create(process.cwd(), sessionDir);
+	const rootId = sessionManager.appendMessage(assistantMessage("root"));
+	const destinationId = sessionManager.appendMessage(assistantMessage("other branch"));
+	sessionManager.branch(rootId);
 	const anchorId = sessionManager.appendMessage(assistantMessage("durable anchor"));
 	const sessionFile = sessionManager.getSessionFile();
 	assert.ok(sessionFile);
-	const originalFileSize = statSync(sessionFile).size;
-	const originalPersist = sessionManager._persist.bind(sessionManager);
-	let failPersist = true;
-	sessionManager._persist = (entry) => {
-		if (failPersist) {
-			failPersist = false;
-			appendFileSync(sessionFile, "{\"partial\":");
-			throw new Error("partial disk write failed after SessionManager mutation");
-		}
-		originalPersist(entry);
+	const original = readFileSync(sessionFile);
+	const writer = model === "rolled back" ? SessionManager.open(sessionFile, sessionDir) : sessionManager;
+	const originalPersist = writer._persist.bind(writer);
+	writer._persist = (entry) => {
+		writer._persist = originalPersist;
+		appendFileSync(sessionFile, JSON.stringify(entry).slice(0, -4));
+		if (model === "native") throw new Error("partial disk write");
 	};
+	let attempts = 0;
 	const makeContext = (manager: SessionManager) => ({
 		cwd: process.cwd(),
 		hasUI: true,
@@ -568,7 +685,11 @@ test("partial persisted tail stays blocked across a same-manager factory reload 
 		extension({
 			registerTool() {}, registerCommand() {}, sendMessage() {},
 			on(event: string, handler: Handler) { firstHandlers.set(event, handler); },
-			appendEntry(type: string, data: unknown) { sessionManager.appendCustomEntry(type, data); },
+			appendEntry(type: string, data: unknown) {
+				attempts++;
+				writer.appendCustomEntry(type, data);
+				throw new Error("partial disk write");
+			},
 		} as unknown as ExtensionAPI);
 		const ctx = makeContext(sessionManager);
 		await firstHandlers.get("session_start")?.({ reason: "startup" }, ctx);
@@ -578,21 +699,20 @@ test("partial persisted tail stays blocked across a same-manager factory reload 
 		const firstListener = listeners.at(-1)!;
 		assert.doesNotThrow(() => firstListener(state));
 		assert.equal(sessionManager.getLeafId(), anchorId, "non-durable phantom leaf is rolled back to the safe parent");
-		assert.equal(statSync(sessionFile).size, originalFileSize, "partial JSONL bytes are truncated to the pre-append boundary");
+		assert.deepEqual(readFileSync(sessionFile), original, "only the attempted partial line is removed");
 		const integrityWarning = warnings.find((message) => message.includes("compact persistence is disabled"));
 		assert.ok(integrityWarning);
 		assert.match(integrityWarning, /Restart Pi, reopen the session, or start a new session/);
 		assert.match(integrityWarning, /plain \/reload is not sufficient/);
-		assert.equal(
-			sessionManager.getEntries().filter((item) =>
-				item.type === "custom" && item.customType === DEFAULT_TEAM_CONFIG.persistence.stateCustomType).length,
-			1,
-			"the failed entry remains indexed in memory and therefore cannot be treated as rolled back",
-		);
-
+		assert.equal(sessionManager.getBranch().at(-1)?.id, anchorId);
+		const controller = new AbortController();
+		await firstHandlers.get("session_before_tree")?.({ preparation: { oldLeafId: anchorId }, signal: controller.signal }, ctx);
+		controller.abort();
+		await firstHandlers.get("agent_start")?.({}, ctx);
 		firstListener(state);
-		assert.equal(sessionManager.getLeafId(), anchorId, "same-factory retry remains blocked");
-		assert.equal(statSync(sessionFile).size, originalFileSize);
+		assert.equal(attempts, 1, "cancelling navigation cannot release the integrity block");
+		assert.equal(sessionManager.getLeafId(), anchorId);
+		assert.deepEqual(readFileSync(sessionFile), original);
 
 		const reloadHandlers = new Map<string, Handler>();
 		let sameManagerReloadAppendCalls = 0;
@@ -609,9 +729,17 @@ test("partial persisted tail stays blocked across a same-manager factory reload 
 			2,
 			"the rebuilt factory repeats actionable recovery guidance instead of implying another /reload is safe",
 		);
-		assert.equal(statSync(sessionFile).size, originalFileSize);
+		await reloadHandlers.get("session_before_tree")?.({ preparation: { oldLeafId: anchorId } }, ctx);
+		sessionManager.branch(destinationId);
+		listeners.at(-1)!(state);
+		await reloadHandlers.get("session_tree")?.({ oldLeafId: anchorId, newLeafId: destinationId }, ctx);
+		listeners.at(-1)!(state);
+		assert.equal(sameManagerReloadAppendCalls, 0, "neither dispatch nor confirmed movement unblocks writes");
+		assert.equal(sessionManager.getLeafId(), destinationId);
+		assert.deepEqual(readFileSync(sessionFile), original);
 
 		const reopened = SessionManager.open(sessionFile, sessionDir);
+		assert.equal(reopened.getLeafId(), anchorId, "disk retained its last durable parent");
 		const restored = restorePersistedTeamState(reopened.getBranch(), DEFAULT_TEAM_CONFIG.persistence.stateCustomType);
 		assert.equal(restored.activeWorkers.w1, undefined, "a reopened manager agrees with disk and contains no phantom state");
 		assert.equal(
@@ -632,11 +760,22 @@ test("partial persisted tail stays blocked across a same-manager factory reload 
 		} as unknown as ExtensionAPI);
 		await reopenedHandlers.get("session_start")?.({ reason: "resume" }, makeContext(reopened));
 		listeners.at(-1)!(state);
-		assert.equal(reopenedAppendCalls, 1, "a genuinely reopened SessionManager receives fresh persistence state");
+		listeners.at(-1)!(state);
+		assert.equal(reopenedAppendCalls, 1, "only a genuinely reopened manager can retry, exactly once");
+		const disk = readFileSync(sessionFile);
+		assert.deepEqual(disk.subarray(0, original.length), original);
+		const line = disk.subarray(original.length).toString();
+		assert.equal(line.split("\n").length, 2);
+		assert.equal(JSON.parse(line).parentId, anchorId);
+		const verified = SessionManager.open(sessionFile, sessionDir);
+		const restore = () => restorePersistedTeamState(verified.getBranch(), DEFAULT_TEAM_CONFIG.persistence.stateCustomType);
+		assert.equal(restore().activeWorkers.w1?.status, "completed");
+		verified.branch(destinationId);
+		assert.equal(restore().activeWorkers.w1, undefined, "the sibling branch never receives the retry");
 	} finally {
 		TeamManager.prototype.onStateChange = originalOnStateChange;
 	}
-});
+}
 
 test("failed phantom-leaf rollback remains blocked across before_tree and session_tree", async () => {
 	type Handler = (event: unknown, ctx: ExtensionContext) => Promise<unknown> | unknown;
@@ -650,8 +789,8 @@ test("failed phantom-leaf rollback remains blocked across before_tree and sessio
 	assert.ok(sessionFile);
 	const originalFileSize = statSync(sessionFile).size;
 	const originalPersist = sessionManager._persist.bind(sessionManager);
-	sessionManager._persist = () => {
-		appendFileSync(sessionFile, "{\"partial\":");
+	sessionManager._persist = (entry) => {
+		appendFileSync(sessionFile, JSON.stringify(entry).slice(0, -4));
 		throw new Error("partial disk write failed after SessionManager mutation");
 	};
 	const originalBranch = sessionManager.branch.bind(sessionManager);
@@ -717,7 +856,7 @@ test("failed phantom-leaf rollback remains blocked across before_tree and sessio
 	}
 });
 
-test("non-ENOENT session-file stat failure blocks before append without unlinking data", async () => {
+test("non-ENOENT session-file open failure blocks before append without unlinking data", async () => {
 	type Handler = (event: unknown, ctx: ExtensionContext) => Promise<unknown> | unknown;
 	const handlers = new Map<string, Handler>();
 	const listeners: Array<(state: PersistedTeamState) => void> = [];
@@ -764,14 +903,15 @@ test("non-ENOENT session-file stat failure blocks before append without unlinkin
 
 		const state = createDefaultTeamState();
 		state.activeWorkers.w1 = { ...makeWidgetState().activeWorkers.w1!, status: "completed" };
-		chmodSync(sessionDir, 0);
+		// Windows honors the file read-only bit, not POSIX directory search permissions.
+		chmodSync(sessionFile, 0o400);
 		try {
 			listeners.at(-1)!(state);
 		} finally {
-			chmodSync(sessionDir, 0o700);
+			chmodSync(sessionFile, 0o600);
 		}
 		assert.equal(appendCalls, 0, "an unusable persisted boundary blocks before pi.appendEntry");
-		assert.deepEqual(readFileSync(sessionFile), originalContents, "a non-ENOENT stat failure never unlinks or truncates data");
+		assert.deepEqual(readFileSync(sessionFile), originalContents, "a non-ENOENT open failure never unlinks or truncates data");
 		assert.equal(warnings.filter((message) => message.includes("boundary could not be captured or restored")).length, 1);
 
 		state.activeWorkers.w1.usage.inputTokens += 1;
@@ -779,7 +919,7 @@ test("non-ENOENT session-file stat failure blocks before append without unlinkin
 		assert.equal(appendCalls, 0, "restoring permissions alone does not clear the same-file integrity block");
 		assert.deepEqual(readFileSync(sessionFile), originalContents);
 	} finally {
-		chmodSync(sessionDir, 0o700);
+		chmodSync(sessionFile, 0o600);
 		TeamManager.prototype.onStateChange = originalOnStateChange;
 	}
 });

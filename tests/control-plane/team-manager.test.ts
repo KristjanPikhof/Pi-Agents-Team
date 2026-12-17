@@ -659,7 +659,7 @@ test("active ping refreshes live workers when restored stale workers are registr
 	assert.equal(refreshed?.worker.usage.outputTokens, 22);
 });
 
-test("active ping times out stuck refreshes, surfaces warning in snapshots, and reuses in-flight refresh", async () => {
+test("active ping times out stuck refreshes, surfaces warning in snapshots, and reuses in-flight refresh", async (t) => {
 	const workerManager = new WorkerManager(() => new MockWorkerHandle(new MockWorkerTransport({ autoCompletePrompt: false })));
 	const teamManager = new TeamManager({ workerManager, activePingTimeoutMs: 5 });
 	const delegated = await teamManager.delegateTask({
@@ -671,7 +671,11 @@ test("active ping times out stuck refreshes, surfaces warning in snapshots, and 
 	let refreshCalls = 0;
 	(workerManager as unknown as { refreshState: (workerId: string) => Promise<unknown> }).refreshState = async () => {
 		refreshCalls += 1;
-		return new Promise(() => {});
+		// A real RPC socket keeps Node alive while the unref'd ping deadline runs.
+		return new Promise((_, reject) => {
+			const deadline = setTimeout(() => reject(new Error("mock RPC deadline exceeded")), 2_000);
+			t.after(() => clearTimeout(deadline));
+		});
 	};
 
 	const first = await teamManager.pingWorkers({ workerIds: [delegated.worker.workerId], mode: "active" });

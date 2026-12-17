@@ -1,4 +1,5 @@
-import { closeSync, existsSync, fstatSync, openSync, readSync, statSync, truncateSync, unlinkSync } from "node:fs";
+import { closeSync } from "node:fs";
+import { captureSessionFileBoundary, recoverSessionAppend } from "../../src/control-plane/session-boundary.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { CURRENT_SCAFFOLD_VERSION, DEFAULT_TEAM_CONFIG, createDefaultTeamState } from "../../src/config.js";
@@ -98,8 +99,7 @@ const PERSISTENCE_FLUSH_WARNING = "Pi Agents Team: a compact persistence append 
 const PERSISTENCE_TREE_DROP_WARNING = "Pi Agents Team: compact persistence still failed before tree navigation; unresolved old-branch records were isolated and will not be written onto the new branch.";
 const PERSISTENCE_LIVE_WARNING = "Pi Agents Team: a compact persistence append failed; the bounded uncommitted suffix was retained for a later retry.";
 const PERSISTENCE_AMBIGUOUS_APPEND_WARNING = "Pi Agents Team: a compact persistence append threw after Pi advanced the session leaf; the durably confirmed tail record was treated as accepted and will not be retried beneath that leaf.";
-const PERSISTENCE_AMBIGUOUS_BLOCKED_WARNING = "Pi Agents Team: compact persistence is disabled because this session manager's disk and in-memory state may differ or the session-file boundary could not be captured or restored safely. Restart Pi, reopen the session, or start a new session before retrying persistence; plain /reload is not sufficient.";
-const PERSISTENCE_TAIL_READ_BYTES = 32 * 1024;
+const PERSISTENCE_AMBIGUOUS_BLOCKED_WARNING = "Pi Agents Team: compact persistence is disabled because this session manager's disk and in-memory state may differ or the session-file boundary could not be captured or restored safely. Stop Pi and check the JSONL file offline before resuming. Restart Pi, reopen the session, or start a new session before retrying persistence; plain /reload is not sufficient.";
 const PREFERRED_JSON_SCHEMA_SAMPLING = { type: "json_schema", strict: "prefer" } as const;
 
 function createPersistenceGrowthMonitor(notify: (message: string) => void) {
@@ -228,76 +228,6 @@ interface PersistenceSessionEntry {
 	data?: unknown;
 }
 
-
-interface SessionFileBoundary {
-	path: string;
-	existed: boolean;
-	size: number;
-}
-
-function captureSessionFileBoundary(sessionFile: string | undefined): SessionFileBoundary | undefined {
-	if (!sessionFile) return undefined;
-	try {
-		return { path: sessionFile, existed: true, size: statSync(sessionFile).size };
-	} catch (error) {
-		if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-			return { path: sessionFile, existed: false, size: 0 };
-		}
-		return undefined;
-	}
-}
-
-function restoreSessionFileBoundary(boundary: SessionFileBoundary | undefined): boolean {
-	if (!boundary) return false;
-	try {
-		if (boundary.existed) {
-			truncateSync(boundary.path, boundary.size);
-			return statSync(boundary.path).size === boundary.size;
-		}
-		if (existsSync(boundary.path)) unlinkSync(boundary.path);
-		return !existsSync(boundary.path);
-	} catch {
-		return false;
-	}
-}
-
-function persistedTailContainsRecord(
-	sessionFile: string,
-	leafId: string,
-	stateCustomType: string,
-	recordId: string,
-): boolean {
-	let descriptor: number | undefined;
-	try {
-		descriptor = openSync(sessionFile, "r");
-		const size = fstatSync(descriptor).size;
-		if (size <= 0) return false;
-		const length = Math.min(size, PERSISTENCE_TAIL_READ_BYTES);
-		const buffer = Buffer.allocUnsafe(length);
-		const bytesRead = readSync(descriptor, buffer, 0, length, size - length);
-		const rawTail = buffer.subarray(0, bytesRead).toString("utf8").trimEnd().split("\n").at(-1);
-		if (!rawTail) return false;
-		const tail: unknown = JSON.parse(rawTail);
-		if (!tail || typeof tail !== "object" || Array.isArray(tail)) return false;
-		if (!("id" in tail) || tail.id !== leafId
-			|| !("type" in tail) || tail.type !== "custom"
-			|| !("customType" in tail) || tail.customType !== stateCustomType
-			|| !("data" in tail) || !tail.data || typeof tail.data !== "object" || Array.isArray(tail.data)
-			|| !("recordId" in tail.data)) return false;
-		return tail.data.recordId === recordId;
-	} catch {
-		return false;
-	} finally {
-		if (descriptor !== undefined) {
-			try {
-				closeSync(descriptor);
-			} catch {
-				// A completed read remains usable; descriptor cleanup cannot change
-				// whether the exact record was already present at the file tail.
-			}
-		}
-	}
-}
 
 function restoreLatestState(
 	ctx: ExtensionContext,
@@ -809,76 +739,70 @@ export default function (pi: ExtensionAPI): void {
 				: persistenceJournal.prepare(teamState, activeProjectConfig.config);
 			if (records.length === 0) return true;
 			for (const record of records) {
-				const leafBeforeAppend = currentLeafId();
-				const sessionManagerBeforeAppend = currentSessionManager();
-				const explicitlyPersisted = sessionManagerBeforeAppend?.isPersisted?.() === true;
-				const sessionFileBeforeAppend = explicitlyPersisted
-					? sessionManagerBeforeAppend.getSessionFile?.()
-					: undefined;
-				const fileBoundary = captureSessionFileBoundary(sessionFileBeforeAppend);
-				if (explicitlyPersisted && (!sessionFileBeforeAppend || !fileBoundary)) {
-					persistenceIntegrityBlockedManagers.add(sessionManagerBeforeAppend);
+				const manager = currentSessionManager();
+				if (manager !== sessionManagerAtStart || (manager && persistenceIntegrityBlockedManagers.has(manager))) return false;
+				const parent = currentLeafId();
+				const customType = activeProjectConfig.config.persistence.stateCustomType;
+				const block = () => {
+					if (manager) persistenceIntegrityBlockedManagers.add(manager);
 					warnPersistenceFailure(PERSISTENCE_AMBIGUOUS_BLOCKED_WARNING);
 					return false;
+				};
+				// A rejected navigation guard never attempted I/O. Keep the suffix retryable.
+				try {
+					assertPersistenceAppendStillOnOriginBranch();
+				} catch {
+					return false;
+				}
+				let boundary: ReturnType<typeof captureSessionFileBoundary> | undefined;
+				try {
+					if (manager?.isPersisted?.()) {
+						const path = manager.getSessionFile?.();
+						if (!path || parent === undefined) return block();
+						boundary = captureSessionFileBoundary(path);
+					}
+				} catch {
+					return block();
 				}
 				try {
-					// Keep this guard adjacent to appendEntry: prepare may have run while an
-					// asynchronous tree summary was still moving the active leaf.
-					assertPersistenceAppendStillOnOriginBranch();
-					pi.appendEntry(activeProjectConfig.config.persistence.stateCustomType, record);
+					pi.appendEntry(customType, record);
 				} catch {
-					const sessionManager = currentSessionManager();
-					const leafAfterFailure = sessionManager?.getLeafId?.();
-					const advancedLeafId = typeof leafAfterFailure === "string" ? leafAfterFailure : undefined;
-					const leafEntry = advancedLeafId ? sessionManager?.getEntry?.(advancedLeafId) : undefined;
-					const entryData = leafEntry?.data;
-					const entryRecordId = entryData && typeof entryData === "object" && "recordId" in entryData
-						? entryData.recordId
-						: undefined;
-					const advancedToAttemptedRecord = leafBeforeAppend !== undefined
-						&& advancedLeafId !== undefined
-						&& advancedLeafId !== leafBeforeAppend
-						&& leafEntry?.type === "custom"
-						&& leafEntry.customType === activeProjectConfig.config.persistence.stateCustomType
-						&& entryRecordId === record.recordId;
-					if (!advancedToAttemptedRecord || advancedLeafId === undefined) return false;
-
-					const persisted = sessionManager?.isPersisted?.() !== false;
-					const sessionFile = sessionManager?.getSessionFile?.();
-					const durablyConfirmed = !persisted
-						|| (typeof sessionFile === "string"
-							&& persistedTailContainsRecord(
-								sessionFile,
-								advancedLeafId,
-								activeProjectConfig.config.persistence.stateCustomType,
-								record.recordId,
-							));
-					if (!durablyConfirmed) {
-						// Truncating the partial write cannot remove the attempted entry from
-						// SessionManager's private index. Move its leaf back when possible so
-						// ordinary session writes remain rooted at a durable parent, but fail
-						// closed: only a clean reload can make memory match disk again.
-						restoreSessionFileBoundary(fileBoundary);
-						try {
-							if (leafBeforeAppend === null) sessionManager?.resetLeaf?.();
-							else sessionManager?.branch?.(leafBeforeAppend);
-						} catch {
-							// The integrity block below is required regardless of leaf repair.
-						}
-						if (sessionManager) persistenceIntegrityBlockedManagers.add(sessionManager);
-						else if (sessionManagerBeforeAppend) persistenceIntegrityBlockedManagers.add(sessionManagerBeforeAppend);
-						warnPersistenceFailure(PERSISTENCE_AMBIGUOUS_BLOCKED_WARNING);
-						return false;
+					try {
+						if (manager !== currentSessionManager()) return block();
+						const leaf = currentLeafId();
+						const entry = typeof leaf === "string" && leaf !== parent ? manager?.getEntry?.(leaf) : undefined;
+						if (leaf !== parent && (!entry || entry.id !== leaf || entry.parentId !== parent
+							|| entry.type !== "custom" || entry.customType !== customType
+							|| JSON.stringify(entry.data) !== JSON.stringify(record))) return block();
+						if (boundary) {
+							if (!manager?.isPersisted?.() || manager.getSessionFile?.() !== boundary.path || parent === undefined) return block();
+							const outcome = recoverSessionAppend(boundary, customType, record, parent, entry);
+							if (outcome === "unchanged" && !entry) return false;
+							if (outcome === "uncertain") return block();
+							if (outcome !== "complete") {
+								// Even an unrelated tail can leave legacy Pi pointing at an absent
+								// child. Restore its parent without disturbing a navigated branch.
+								if (entry && manager === currentSessionManager() && currentLeafId() === leaf) {
+									if (parent === null) manager.resetLeaf?.();
+									else manager.branch?.(parent);
+								}
+								return block();
+							}
+						} else if (!entry) return false;
+						persistenceJournal.resolveAmbiguousAppend(record);
+						persistenceGrowth.recordAppended(compactPersistenceRecordPayloadBytes(record));
+						// Pi rolled back a complete write. Do not fork subsequent writes off its parent.
+						if (!entry) return block();
+						observePersistenceAppendLeaf();
+						warnPersistenceFailure(PERSISTENCE_AMBIGUOUS_APPEND_WARNING);
+						continue;
+					} catch {
+						return block();
 					}
-
-					// Pi 0.80.6/0.80.7 update SessionManager's leaf before synchronous
-					// persistence and extension emission complete. Commit only when the
-					// exact in-memory entry is also the durable file tail.
-					observePersistenceAppendLeaf();
-					persistenceJournal.resolveAmbiguousAppend(record);
-					persistenceGrowth.recordAppended(compactPersistenceRecordPayloadBytes(record));
-					warnPersistenceFailure(PERSISTENCE_AMBIGUOUS_APPEND_WARNING);
-					continue;
+				} finally {
+					if (boundary?.fd !== undefined) {
+						try { closeSync(boundary.fd); } catch { block(); }
+					}
 				}
 				observePersistenceAppendLeaf();
 				persistenceJournal.commit(record);

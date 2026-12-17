@@ -4,14 +4,18 @@ Thanks for helping out. This guide covers local setup, the test discipline, and 
 
 ## Local setup
 
-Use Node `>=22.19.0`. Development validation uses exactly Pi `1.1.0`. The supported host and worker minimum is Pi `1.1.0`. npm and `package-lock.json` are the only supported dependency and lock workflow; do not add or regenerate a Bun lock.
+Use Node `>=22.19.0`. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`. npm and `package-lock.json` are the only supported dependency and lock workflow; do not add or regenerate a Bun lock.
 
 ```bash
 git clone git@github.com:KristjanPikhof/pi-agents-team.git
 cd pi-agents-team
-npm install
+npm ci
+npm install --prefix tests/fixtures/target-consumer --ignore-scripts --no-package-lock --no-save --no-audit --no-fund
+npm install --prefix tests/fixtures/minimum-consumer --ignore-scripts --no-package-lock --no-save --no-audit --no-fund
 npm run check            # typecheck + all tests, must be green before you push
 ```
+
+On clean CI and locally, run both fixture installs online with the same npm cache used by the tests. `npm ci` alone does not fetch both Pi families. After clearing the cache or changing pins, remove each fixture’s `node_modules` and repeat both installs. Keep both fixture `node_modules` directories for the [mixed RPC tests](docs/pi-compatibility.md#offline-interoperability-checks). The package tests separately copy only each fixture manifest, install the packed extension with `--offline`, and run that consumer’s own Pi CLI. Exact sibling pins prevent mixing Pi releases through caret ranges.
 
 Run the source shim against your working copy without going through `pi install`:
 
@@ -30,6 +34,33 @@ npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts
 ```
 
 Installed consumers use the compiled npm package. The focused package tests check the `dist/` manifest contract, pack the package, install it offline, and import it from a clean consumer. Direct Git package installs are not supported because `dist/` is ignored and Pi's Git install flow does not build it.
+
+## Compatibility runner (no push required)
+
+`.github/workflows/pi-compatibility.yml` runs `npm run check:matrix` on Ubuntu and native Windows with Node `22.19.0` and `24.x`. Run it in a clean, disposable checkout: it runs `npm ci`, reinstalls both fixture dependency trees, runs `npm run check --offline` once (including package imports and all four RPC pairs), builds, then audits production dependencies. Registry access is required for bootstrap and audit. No Pi login, model credentials, GitHub token or paid provider is needed. Use a Windows account that can create file symlinks (Developer Mode or equivalent) for the existing self-extension tests.
+
+To test a local commit on another machine without publishing a branch, run these commands on the source machine and transfer the archive plus the printed commit ID and SHA-256 through an approved channel:
+
+```bash
+git rev-parse HEAD
+git archive --format=zip -o ../pi-matrix.zip HEAD
+shasum -a 256 ../pi-matrix.zip
+```
+
+On **native Windows**, install Node `22.19.0`, npm and Git. From PowerShell in a clean directory containing the archive, compare the hash with the sender’s before extracting, then run:
+
+```powershell
+Get-FileHash .\pi-matrix.zip -Algorithm SHA256
+Expand-Archive .\pi-matrix.zip -DestinationPath '.\Pi matrix'
+Set-Location '.\Pi matrix'
+$env:npm_config_cache = Join-Path $env:TEMP ('pi-cache-' + [guid]::NewGuid())
+npm.cmd run check:matrix *> ..\windows-matrix.log
+$code = $LASTEXITCODE
+Get-Content ..\windows-matrix.log
+if ($code -ne 0) { throw "Matrix failed: $code" }
+```
+
+For POSIX use `npm run check:matrix` at the same revision. Report the full SHA, OS, Node/npm versions, exit status, test totals, both offline package imports, four host/worker rows, spaced command and worker/child/grandchild cleanup results, build and audit. Redact local paths before sharing logs. A workflow definition, simulated platform or WSL run is not native Windows evidence.
 
 ## Commands
 
