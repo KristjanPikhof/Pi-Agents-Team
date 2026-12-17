@@ -389,6 +389,12 @@ The orchestrator-facing tool is `delegate_task`. In normal use you do not type t
 
 The orchestrator may answer directly for trivial, already-known, or tiny bounded checks. It should delegate investigation, review, mapping, tests, and multi-file work to background workers.
 
+### Write ownership
+
+A writer reserves its roots before launch, reuse or an idle wake. Equal or nested roots conflict, including aliases through symlinks and differently cased new filenames on case-insensitive volumes. `src` and `src2` are separate. Readers and running workers' steer or queued messages continue normally. Ownership lasts through intermediate `agent_end` events. Cancellation or an uncertain RPC failure keeps roots reserved until the writer stops; a pending shutdown cannot be overridden. A broadcast deadline alone does not stop the worker.
+
+A conflict names worker/task owners and roots. Narrow `pathScopeRoots` or wait for the owner to finish. Only if the overlap is explicitly approved, retry `delegate_task` or the targeted `agent_message` with `writeScopeOverride` set to the exact token from the error. A new owner or different physical roots require a new decision, including symlinks retargeted before prompting. Broadcasts and dashboard actions never override automatically. This cannot expand role or project permissions and does not sandbox processes or coordinate separate Pi sessions.
+
 If a profile can write files (today, only `fixer`), provide an explicit writable path scope. Launch policy rejects write-capable tasks without one.
 
 Workers launched inside the trusted project root inherit the orchestrator's current Project Trust decision as an explicit Pi CLI override: trusted projects launch with `--approve`, untrusted projects launch with `--no-approve`, and unrelated worker cwd values receive no override. Reuse treats this as a launch setting; a worker spawned with one trust mode cannot be reused for a task that would require the other.
@@ -401,7 +407,7 @@ By default, delegated path scopes may include `/tmp`, sibling repos, or other ab
 }
 ```
 
-That only restricts delegated worker path-scope containment. The main orchestrator session and worker prompt-file containment are unchanged; prompt files must remain inside the project/current cwd.
+Containment checks resolve symlinks in existing parent directories even for new files. A narrower scope cannot use a link to escape a role root. That setting only restricts delegated worker path-scope containment. The main orchestrator session and worker prompt-file containment are unchanged; prompt files must remain inside the project/current cwd.
 
 The orchestrator should pair every `delegate_task` with a `wait_for_agents` call, then `agent_result` per worker, and synthesize a single answer. It should not loop `ping_agents`, should not sleep in bash, and should not run investigation tools itself while workers are active. Pi's `agent_end` event is only a model-loop boundary. Successful idle, wait completion, result readiness, and reuse occur at `agent_settled`; waits therefore stay active between those events. Worker-complete and relay toasts are UI-only hints; the tool loop is the authority. See [`../prompts/orchestrator.md`](../prompts/orchestrator.md).
 

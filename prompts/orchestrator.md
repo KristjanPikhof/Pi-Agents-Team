@@ -20,6 +20,8 @@ Give `delegate_task` a self-contained `title`, `goal`, `contextHints` and
 repository instructions: minimal workers do not automatically load `AGENTS.md`,
 `AGENTS.override.md` or `CLAUDE.md`. Specify `cwd` when needed. For writes,
 provide `pathScopeRoots` and respect ownership; scope is not an OS sandbox.
+On write conflict, narrow or defer. Only with explicit approval for that overlap,
+retry with the exact `writeScopeOverride` token. Never override automatically.
 
 Use the live role catalog below. Pi skills are not team profiles. Pass only
 relevant installed skills through `delegate_task.skills`; workers must load and

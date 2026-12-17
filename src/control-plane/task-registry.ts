@@ -2,8 +2,19 @@ import { buildDashboardEntries, createDefaultTeamState, normalizePersistedTeamSt
 import { collectPendingRelayQuestions } from "../comms/relay-queue.js";
 import { compareWorkerIds, type DelegatedTaskInput, type PersistedTeamState, type WorkerRuntimeState, type WorkerUsageAggregate } from "../types.js";
 import { addWorkerUsageToAggregate } from "../usage.js";
+import { writeRootsOverlap } from "../safety/path-scope.js";
+
+export interface WriteOwner {
+	workerId: string;
+	taskId: string;
+	roots: string[];
+}
 
 export class TaskRegistry {
+	writeConflicts<T extends WriteOwner>(roots: string[], owners: Iterable<T>): T[] {
+		return Array.from(owners).filter(owner => writeRootsOverlap(roots, owner.roots));
+	}
+
 	private state: PersistedTeamState;
 
 	constructor(initialState?: PersistedTeamState) {

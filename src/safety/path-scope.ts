@@ -1,20 +1,65 @@
-import { realpathSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { lstatSync, opendirSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { TeamPathScope } from "../types.js";
 
-/**
- * Resolve `path` through symlinks if it exists; otherwise return the lexical
- * resolution. Used for containment checks where we want to detect "lexically
- * inside root but the real inode is outside" (a symlink-escape). For paths that
- * don't yet exist (pathScope roots may be created at runtime by the worker)
- * the lexical result is the only safe answer.
- */
-function realpathOrSelf(path: string): string {
-	try {
-		return realpathSync.native(path);
-	} catch {
-		return path;
+// Resolve the deepest existing ancestor, including for files a worker will create.
+// A dangling link is an existing entry: fail closed rather than treating it as absent.
+function existingAncestor(path: string): string {
+	let ancestor = path;
+	while (!lstatSync(ancestor, { throwIfNoEntry: false })) {
+		const parent = dirname(ancestor);
+		if (parent === ancestor) throw new Error(`Cannot resolve path scope: ${path}`);
+		ancestor = parent;
 	}
+	return ancestor;
+}
+
+function physicalPath(path: string): string {
+	const ancestor = existingAncestor(path);
+	return resolve(realpathSync.native(ancestor), relative(ancestor, path));
+}
+
+export function writeRoots(scope: TeamPathScope | undefined, cwd: string): string[] {
+	if (!scope?.allowWrite) return [];
+	const roots = scope.roots.map(root => resolve(cwd, root));
+	return [...new Set([...roots, ...roots.map(physicalPath)])];
+}
+
+// Compare an existing entry with a case variant, never create a probe file.
+// A mount point's own name belongs to its parent volume, so look inside it.
+function ignoresCase(path: string): boolean {
+	let entry = realpathSync.native(existingAncestor(path));
+	while (dirname(entry) !== entry && lstatSync(entry).dev === lstatSync(dirname(entry)).dev) {
+		if (/[a-z]/i.test(basename(entry))) return aliasesCaseVariant(entry);
+		entry = dirname(entry);
+	}
+	const dir = opendirSync(entry);
+	try {
+		for (let item = dir.readSync(); item; item = dir.readSync()) {
+			if (/[a-z]/i.test(item.name)) return aliasesCaseVariant(join(entry, item.name));
+		}
+	} finally {
+		dir.closeSync();
+	}
+	// No observable case distinction on an empty volume: conservatively conflict.
+	return true;
+}
+
+function aliasesCaseVariant(path: string): boolean {
+	const variant = basename(path).replace(/[a-z]/i, c => c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase());
+	const actual = lstatSync(path);
+	const other = lstatSync(join(dirname(path), variant), { throwIfNoEntry: false });
+	return actual.dev === other?.dev && actual.ino === other.ino;
+}
+
+export function writeRootsOverlap(left: string[], right: string[]): boolean {
+	return left.some(a => right.some(b => {
+		if (isAbsolutePathWithinRoot(a, b) || isAbsolutePathWithinRoot(b, a)) return true;
+		// Case folding is for coordination only, never for scope authorization.
+		const x = a.toLowerCase();
+		const y = b.toLowerCase();
+		return (isAbsolutePathWithinRoot(x, y) || isAbsolutePathWithinRoot(y, x)) && ignoresCase(a);
+	}));
 }
 
 export function normalizePathScope(pathScope: TeamPathScope | undefined, cwd: string): TeamPathScope | undefined {
@@ -28,7 +73,8 @@ export function normalizePathScope(pathScope: TeamPathScope | undefined, cwd: st
 }
 
 function isAbsolutePathWithinRoot(targetPath: string, root: string): boolean {
-	return targetPath === root || targetPath.startsWith(`${root}${sep}`);
+	const suffix = relative(root, targetPath);
+	return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
 }
 
 /**
@@ -41,10 +87,11 @@ function isAbsolutePathWithinRoot(targetPath: string, root: string): boolean {
  */
 function isAbsolutePathWithinRootWithRealpath(targetPath: string, root: string): boolean {
 	if (!isAbsolutePathWithinRoot(targetPath, root)) return false;
-	const realTarget = realpathOrSelf(targetPath);
-	const realRoot = realpathOrSelf(root);
-	if (realTarget === targetPath && realRoot === root) return true;
-	return isAbsolutePathWithinRoot(realTarget, realRoot);
+	try {
+		return isAbsolutePathWithinRoot(physicalPath(targetPath), physicalPath(root));
+	} catch {
+		return false;
+	}
 }
 
 export function isPathWithinScope(targetPath: string, pathScope: TeamPathScope, cwd: string): boolean {
@@ -75,7 +122,7 @@ export function isPathScopeNarrowerOrEqual(
 	if (normalizedCandidate.allowWrite && !normalizedBaseline.allowWrite) return false;
 	if (normalizedCandidate.allowReadOutsideRoots && !normalizedBaseline.allowReadOutsideRoots) return false;
 	return normalizedCandidate.roots.every((candidateRoot) =>
-		normalizedBaseline.roots.some((baselineRoot) => isAbsolutePathWithinRoot(candidateRoot, baselineRoot)),
+		normalizedBaseline.roots.some((baselineRoot) => isAbsolutePathWithinRootWithRealpath(candidateRoot, baselineRoot)),
 	);
 }
 
