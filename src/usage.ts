@@ -23,6 +23,7 @@ export function normalizeWorkerUsageAggregate(value: unknown): WorkerUsageAggreg
 	}
 	const record = value as Record<string, unknown>;
 	return {
+		...(record.bestEffort === true && { bestEffort: true }),
 		workers: numericField(record.workers),
 		turns: numericField(record.turns),
 		inputTokens: numericField(record.inputTokens),
@@ -40,6 +41,7 @@ export function addWorkerUsageToAggregate(
 	workerCount = 1,
 ): WorkerUsageAggregate {
 	return {
+		...((aggregate.bestEffort || usage.bestEffort) && { bestEffort: true }),
 		workers: aggregate.workers + workerCount,
 		turns: aggregate.turns + usage.turns,
 		inputTokens: aggregate.inputTokens + usage.inputTokens,
@@ -63,7 +65,7 @@ export function aggregateWorkerUsage(
 }
 
 export function hasWorkerUsage(usage: WorkerUsageAggregate): boolean {
-	return usage.turns !== 0
+	return usage.bestEffort === true || usage.turns !== 0
 		|| usage.inputTokens !== 0
 		|| usage.outputTokens !== 0
 		|| usage.cacheReadTokens !== 0

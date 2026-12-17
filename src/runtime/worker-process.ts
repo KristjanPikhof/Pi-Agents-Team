@@ -2,7 +2,9 @@ import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:ch
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import type { Readable, Writable } from "node:stream";
+import { sanitizeTerminalText } from "../ui/theme.js";
 import { createDeferred } from "./deferred.js";
+import { acquireWindowsWorkerJob, WINDOWS_JOB_SETUP_MS, WINDOWS_JOB_STOP_MS } from "./windows-worker-job.js";
 import type { ThinkingLevel, WorkerExtensionMode, WorkerProjectTrustOverride } from "../types.js";
 
 const require = createRequire(import.meta.url);
@@ -72,10 +74,14 @@ export interface WorkerProcessHandle {
 
 export type SpawnWorkerProcess = (options: WorkerProcessOptions) => WorkerProcessHandle;
 
+// Pi MCP stdio shutdown allows two 500 ms intervals before killing a server.
+const PROCESS_EOF_GRACE_MS = 1_250;
 const PROCESS_TERMINATION_GRACE_MS = 250;
 const PROCESS_EXIT_WAIT_MS = 500;
 const WINDOWS_TREE_KILL_TIMEOUT_MS = 500;
-export const WORKER_PROCESS_DISPOSE_MAX_MS = WINDOWS_TREE_KILL_TIMEOUT_MS + PROCESS_EXIT_WAIT_MS;
+export const WORKER_PROCESS_DISPOSE_MAX_MS = PROCESS_EOF_GRACE_MS
+	+ (process.platform === "win32" ? WINDOWS_JOB_SETUP_MS + WINDOWS_JOB_STOP_MS + WINDOWS_TREE_KILL_TIMEOUT_MS : PROCESS_TERMINATION_GRACE_MS)
+	+ PROCESS_EXIT_WAIT_MS;
 
 interface KillableProcess {
 	pid?: number;
@@ -147,16 +153,29 @@ function signalPosixProcessGroup(processHandle: KillableProcess, signal: NodeJS.
 }
 
 async function waitForExitBounded(exitPromise: Promise<ExitInfo>, timeoutMs: number): Promise<ExitInfo | undefined> {
-	return Promise.race([
-		exitPromise,
-		delay(timeoutMs).then(() => undefined),
-	]);
+	const timeout = createDeferred<undefined>();
+	const timer = setTimeout(() => timeout.resolve(undefined), timeoutMs);
+	try {
+		return await Promise.race([exitPromise, timeout.promise]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+const STDERR_BYTES = 8 * 1024;
+
+function byteTail(bytes: Buffer): Buffer {
+	let start = Math.max(0, bytes.length - STDERR_BYTES);
+	while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+	return bytes.subarray(start);
 }
 
 class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandle {
-	private stderr = "";
+	private stderr: Buffer = Buffer.alloc(0);
 	private readonly exitPromise: Promise<ExitInfo>;
 	private disposePromise?: Promise<ExitInfo>;
+	private exited = false;
+	private readonly spawnedBy = Date.now();
 
 	constructor(
 		readonly transport: WorkerTransport,
@@ -164,16 +183,19 @@ class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandl
 	) {
 		super();
 		this.transport.stderr.on("data", (chunk) => {
-			this.stderr += chunk.toString();
+			this.appendStderr(chunk);
 		});
 		this.transport.stdin.on("error", () => {
 			// Child process launch failures are reported through the process "error" event below.
 		});
 		const { promise, resolve } = createDeferred<ExitInfo>();
 		this.exitPromise = promise;
-		this.transport.on("exit", (code, signal) => resolve({ code, signal }));
+		this.transport.on("exit", (code, signal) => {
+			this.exited = true;
+			resolve({ code, signal });
+		});
 		this.transport.on("error", (error) => {
-			this.stderr += `${error.message}\n`;
+			this.appendStderr(`${error.message}\n`);
 			resolve({ code: null, signal: null, error });
 		});
 	}
@@ -182,8 +204,15 @@ class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandl
 		return this.transport.pid;
 	}
 
+	private appendStderr(chunk: Buffer | string): void {
+		const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+		// Copy the retained slice so a large write cannot pin its backing store.
+		this.stderr = Buffer.from(byteTail(bytes.length >= STDERR_BYTES ? bytes : Buffer.concat([this.stderr, bytes])));
+	}
+
 	get stderrBuffer(): string {
-		return this.stderr;
+		// Decode after concatenation: UTF-8 and terminal sequences can straddle writes.
+		return byteTail(Buffer.from(sanitizeTerminalText(this.stderr.toString()))).toString();
 	}
 
 	waitForExit(): Promise<ExitInfo> {
@@ -196,15 +225,55 @@ class NodeWorkerProcessHandle extends EventEmitter implements WorkerProcessHandl
 			: signalPosixProcessGroup(this.transport, signal);
 	}
 
-	dispose(signal: NodeJS.Signals = "SIGTERM"): Promise<ExitInfo> {
+	dispose(signal?: NodeJS.Signals): Promise<ExitInfo> {
 		if (!this.disposePromise) this.disposePromise = this.disposeProcess(signal);
 		return this.disposePromise;
 	}
 
-	private async disposeProcess(signal: NodeJS.Signals): Promise<ExitInfo> {
+	private hasProcessGroup(): boolean {
+		if (!this.pid) return false;
+		try {
+			process.kill(-this.pid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	private async disposeProcess(signal?: NodeJS.Signals): Promise<ExitInfo> {
 		if (this.platform === "win32") {
-			await terminateWindowsWorkerTree(this.transport);
+			if (this.exited) return this.exitPromise;
+			const finishJob = !signal && this.pid ? await acquireWindowsWorkerJob(this.pid, this.spawnedBy) : undefined;
+			if (finishJob) {
+				// Never act on a job acquired after the original root disappeared.
+				if (this.exited) {
+					await finishJob(false);
+					return this.exitPromise;
+				}
+				this.transport.stdin.end();
+				await delay(PROCESS_EOF_GRACE_MS);
+				if (!await finishJob(true)) {
+					if (this.exited) throw new Error("Windows worker job cleanup failed after wrapper exit");
+					await terminateWindowsWorkerTree(this.transport);
+				}
+			} else if (!this.exited) {
+				await terminateWindowsWorkerTree(this.transport);
+			}
 		} else {
+			if (!signal) {
+				const deadline = performance.now() + PROCESS_EOF_GRACE_MS;
+				this.transport.stdin.end();
+				const exit = await waitForExitBounded(this.exitPromise, PROCESS_EOF_GRACE_MS);
+				if (exit) {
+					// EOF can close a wrapper well before its children finish cleaning up.
+					while (this.hasProcessGroup()) {
+						const remaining = deadline - performance.now();
+						if (remaining <= 0) break;
+						await delay(Math.min(50, remaining));
+					}
+					if (!this.hasProcessGroup()) return exit;
+				}
+			}
 			this.kill(signal);
 			await delay(PROCESS_TERMINATION_GRACE_MS);
 			this.kill("SIGKILL");

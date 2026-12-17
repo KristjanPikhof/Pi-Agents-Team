@@ -63,5 +63,8 @@ test("fractional retained RPC cost keeps four-decimal display formatting and dis
 
 	const visible = buildTeamWidgetLines(state, { displayCost: true }).map(stripAnsi).join("\n");
 	assert.match(visible, /\$0\.0199/);
+	assert.doesNotMatch(visible, /best effort/);
+	state.prunedWorkerUsageTotals.bestEffort = true;
+	assert.match(buildTeamWidgetLines(state, { displayCost: true }).map(stripAnsi).join("\n"), /best effort/);
 	assert.deepEqual(buildTeamWidgetLines(state, { displayCost: false }), []);
 });

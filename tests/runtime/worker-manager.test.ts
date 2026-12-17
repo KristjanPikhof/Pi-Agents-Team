@@ -228,9 +228,9 @@ test("WorkerManager launches a worker, prompts it, and tracks compact state", as
 	assert.match(updatedWorker.state.lastSummary?.headline ?? "", /Completed build the runtime layer/);
 	assert.equal(updatedWorker.state.usage.turns, 1);
 	assert.equal(updatedWorker.state.usage.contextTokens, 15);
-	assert.equal(updatedWorker.state.usage.contextWindow, undefined);
-	assert.equal(updatedWorker.state.usage.contextPercent, undefined);
-	assert.equal(updatedWorker.state.usage.contextRemainingTokens, undefined);
+	assert.equal(updatedWorker.state.usage.contextWindow, 200000);
+	assert.equal(updatedWorker.state.usage.contextPercent, 0.01);
+	assert.equal(updatedWorker.state.usage.contextRemainingTokens, 199985);
 
 	await manager.steerWorker("worker-1", "focus on transport");
 	assert.equal(transports[0]?.commands.at(-1)?.type, "steer");
@@ -526,6 +526,7 @@ test("extension errors remain diagnostic until agent settlement transitions the 
 		"worker_message",
 		"worker_agent_end",
 		"worker_settled",
+		"worker_usage_updated",
 	]);
 	assert.equal(lifecycle.filter((entry) => entry.type === "worker_settled").length, 1);
 	assert.equal(lifecycle.at(-1)?.error, undefined);
@@ -787,6 +788,52 @@ test("refreshState advances recency only on live worker_state status changes", a
 	} finally {
 		Date.now = originalDateNow;
 	}
+});
+
+test("a timed out settlement read retains the answer and allows later warming costs", async () => {
+	const options = { hangCommands: ["get_session_stats"], sessionStats: { cost: 0.04234567 } };
+	const transport = new MockWorkerTransport(options);
+	const manager = new WorkerManager(() => new MockWorkerHandle(transport), undefined, { statsTimeoutMs: 10 });
+	await manager.launchWorker({ workerId: "slow", profileName: "reviewer", task: taskInput("a", "slow"), cwd: process.cwd() });
+	await manager.promptWorker("slow", "<final_answer>ready</final_answer>");
+	transport.writeEvent({ type: "agent_settled" });
+	await new Promise(resolve => setTimeout(resolve, 30));
+	assert.equal(manager.getWorker("slow")?.state.usage.costUsd, 0.01);
+	assert.match(manager.getWorker("slow")?.state.finalAnswer ?? "", /ready/);
+	options.hangCommands.length = 0;
+	transport.writeEvent({ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } });
+	await waitForMicrotasks();
+	assert.equal(manager.getWorker("slow")?.state.usage.costUsd, options.sessionStats.cost);
+	await manager.dispose();
+});
+
+test("late usage during a pending settlement refresh forces a trailing read; reuse invalidates old replies", async () => {
+	const transport = new MockWorkerTransport({ hangCommands: ["get_session_stats"] });
+	const manager = await launchRuntimeTestWorker("race", transport);
+	const requests = () => transport.commands.filter(c => c.type === "get_session_stats");
+	const reply = (index: number, cost: number) => transport.writeEvent({
+		type: "response", id: requests()[index]!.id, command: "get_session_stats", success: true, data: { cost },
+	});
+	await manager.promptWorker("race", "first");
+	transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	assert.equal(manager.getWorker("race")?.state.status, "idle");
+	assert.equal(requests().length, 1);
+	for (let i = 0; i < 10; i++) transport.writeEvent({ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } });
+	assert.equal(requests().length, 1);
+	reply(0, 0);
+	await waitForMicrotasks();
+	assert.equal(manager.getWorker("race")?.state.usage.costUsd, 0.01);
+	assert.equal(requests().length, 2);
+	reply(1, 0.123456789);
+	await waitForMicrotasks();
+	assert.equal(manager.getWorker("race")?.state.usage.costUsd, 0.123456789);
+	const stale = manager.refreshStats("race");
+	await manager.reuseWorker("race", "second", taskInput("next", "second"));
+	reply(2, 0);
+	await assert.rejects(stale, /stale/i);
+	assert.equal(manager.getWorker("race")?.state.usage.costUsd, 0.123456789 + 0.01);
+	await manager.dispose();
 });
 
 test("refreshStats passes through Pi RPC fractional cost without recomputing it from token counters", async () => {
@@ -1441,6 +1488,28 @@ test("launch cancellation covers pre-reservation, shared-probe, and post-spawn r
 	await refreshManager.dispose();
 });
 
+test("initial get_state has a 15 second deadline and startup dialogs shorten it once", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	for (const dialog of [false, true]) {
+		const transport = new MockWorkerTransport({ hangCommands: ["get_state"] });
+		const handle = new InstrumentedWorkerHandle(transport);
+		const manager = new WorkerManager(() => handle);
+		const launch = manager.launchWorker({ workerId: "stalled", profileName: "fixer", cwd: process.cwd(), task: taskInput("startup", "Startup") });
+		await new Promise<void>(resolve => setImmediate(resolve));
+		assert.equal(transport.commands[0]?.type, "get_state");
+		const request = { type: "extension_ui_request", id: "first", method: "confirm" };
+		if (dialog) transport.writeEvent(request);
+		t.mock.timers.tick(dialog ? 999 : 14_999);
+		if (dialog) transport.writeEvent({ ...request, id: "second" });
+		await new Promise<void>(resolve => setImmediate(resolve));
+		assert.equal(handle.disposeCalls, 0);
+		t.mock.timers.tick(1);
+		await assert.rejects(launch, dialog ? /Startup stalled/ : /get_state timed out/);
+		assert.equal(handle.disposeCalls, 1);
+		assert.equal(manager.hasWorker("stalled"), false);
+	}
+});
+
 test("hung abort and handle disposal settle within configured deadlines", async () => {
 	const transport = new MockWorkerTransport({ hangCommands: ["abort"] });
 	const handle = new InstrumentedWorkerHandle(transport, "hang");
@@ -1719,8 +1788,8 @@ test("assistant ring buffer caps line and byte budget", async () => {
 	assert.ok(last.index >= 299, `expected monotonic indexes preserved across cap, last=${last.index}`);
 });
 
-test("tool results stay out of assistant Activity, transcripts, relays, and usage", async () => {
-	const transport = new MockWorkerTransport({ autoCompletePrompt: false });
+test("tool results trigger cumulative stats without adding assistant Activity, transcripts, relays, or message usage", async () => {
+	const transport = new MockWorkerTransport({ autoCompletePrompt: false, sessionStats: { cost: 0.02345 } });
 	const manager = await launchRuntimeTestWorker("message-roles", transport);
 	try {
 		await manager.promptWorker("message-roles", "Inspect a file");
@@ -1741,7 +1810,10 @@ test("tool results stay out of assistant Activity, transcripts, relays, and usag
 		assert.equal(manager.getWorkerTranscript("message-roles"), transcript);
 		assert.equal(after.finalAnswer, before.finalAnswer);
 		assert.deepEqual(after.pendingRelayQuestions, before.pendingRelayQuestions);
-		assert.deepEqual(after.usage, before.usage);
+		assert.deepEqual(after.usage, { ...before.usage, costUsd: 0.02345, contextTokens: undefined,
+			contextWindow: undefined, contextPercent: undefined, contextRemainingTokens: undefined });
+		assert.equal(transport.commands.filter(command => command.type === "get_session_stats").length, 1);
+		assert.equal(after.status, "running");
 		const activity = manager.getWorkerActivity("message-roles")!;
 		assert.equal(activity.filter((event) => event.toolCallId === "read-1").length, 1);
 		assert.equal(activity.at(-1)?.toolName, "read");
@@ -2315,4 +2387,5 @@ test("hung queue clearing terminates the process without sending abort", async (
 		assert.equal(transport.commands.some((command) => command.type === "abort"), false);
 		assert.equal(manager.getWorker("hung-clear")?.state.status, "aborted");
 	} finally { await manager.dispose(); }
+	assert.equal(handle.disposeCalls, 1, "manager shutdown shares abort fallback cleanup");
 });

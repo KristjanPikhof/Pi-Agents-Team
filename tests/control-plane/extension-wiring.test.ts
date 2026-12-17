@@ -1020,6 +1020,33 @@ test("teardown flush retries a final pending transition without another state ev
 	}
 });
 
+test("same-session reload journals the final disposal charge before replay", async () => {
+	const sessionManager = SessionManager.inMemory(process.cwd());
+	const handlers = new Map<string, (...args: any[]) => unknown>();
+	const originalDispose = TeamManager.prototype.dispose;
+	const ctx = { cwd: process.cwd(), hasUI: false, sessionManager };
+	extension({
+		registerTool() {}, registerCommand() {}, sendMessage() {},
+		on(event: string, handler: (...args: any[]) => unknown) { handlers.set(event, handler); },
+		appendEntry(type: string, data: unknown) { sessionManager.appendCustomEntry(type, data); },
+	} as any);
+	try {
+		TeamManager.prototype.dispose = async function () {
+			const state = makeWidgetState();
+			state.activeWorkers.w1!.status = "exited";
+			state.activeWorkers.w1!.usage.costUsd = 0.091234567;
+			this.restore(state);
+			await originalDispose.call(this);
+		};
+		await handlers.get("session_start")?.({ reason: "reload" }, ctx);
+		const replay = restorePersistedTeamState(sessionManager.getBranch(), DEFAULT_TEAM_CONFIG.persistence.stateCustomType);
+		assert.equal(replay.activeWorkers.w1?.usage.costUsd, 0.091234567);
+	} finally {
+		TeamManager.prototype.dispose = originalDispose;
+		await handlers.get("session_shutdown")?.({}, ctx);
+	}
+});
+
 test("shutdown keeps persistence attached through disposal-generated exited state", async () => {
 	const handlers = new Map<string, (...args: any[]) => Promise<unknown> | unknown>();
 	const listeners: Array<(state: ReturnType<typeof createDefaultTeamState>) => void> = [];
@@ -1035,6 +1062,7 @@ test("shutdown keeps persistence attached through disposal-generated exited stat
 		TeamManager.prototype.dispose = async function () {
 			currentState = structuredClone(currentState);
 			currentState.activeWorkers.w1!.status = "exited";
+			currentState.activeWorkers.w1!.usage.costUsd = 0.01987654321;
 			currentState.activeWorkers.w1!.lastEventAt += 1;
 			listeners.at(-1)!(currentState);
 		};
@@ -1051,6 +1079,7 @@ test("shutdown keeps persistence attached through disposal-generated exited stat
 			DEFAULT_TEAM_CONFIG.persistence.stateCustomType,
 		);
 		assert.equal(restored.activeWorkers.w1?.status, "exited");
+		assert.equal(restored.activeWorkers.w1?.usage.costUsd, 0.01987654321);
 	} finally {
 		TeamManager.prototype.snapshot = originalSnapshot;
 		TeamManager.prototype.dispose = originalDispose;

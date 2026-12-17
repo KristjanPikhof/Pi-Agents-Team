@@ -223,6 +223,12 @@ To clear every worker row: `/team-stop all` to stop every live worker, then `p` 
 
 ## See aggregate token usage and cost
 
+Assistant messages give a running estimate. After settlement, on usage entries and when a tool result or compaction reports usage, the team requests cumulative Pi statistics in the background. This includes charges for tools, summaries and idle cache warming when Pi reports them. The snapshot replaces the estimate; it is not an extra charge. A slow or failed read leaves the previous observation visible without delaying the answer. Refresh `/team` to try again.
+
+Close, prune and session shutdown (including reload) request a final snapshot from each attached worker. If a worker exits unexpectedly, needs a termination signal after ignoring EOF, is still running at shutdown or misses the deadline, **best effort** marks the last observed total in Cost and the footer. That flag survives pruning and reload. Reusing a worker continues the same cumulative session, not a second bill.
+
+Pi 1.10’s global `cacheWarming` setting defaults to `"idle"`. Eligible caches can stay warm for up to 30 minutes between runs, so a settled worker may still incur charges. `"streaming"` limits warming to active runs and `"off"` disables it. The team does not change these settings. Close an idle worker if you no longer need its session.
+
 Open `/team` and press `4` (or cycle to the **Cost** tab) to see one row per currently tracked worker (turns, input/output tokens, cost) plus a `Σ` aggregate row. Worker cost is the value Pi reports through RPC, including Pi's model/provider tier and long-context pricing. Pi Agents Team does not recompute cost from token counters; it retains, sums, and formats Pi-reported worker values. The `Σ` row includes active workers and retained usage from workers that were later pruned; when retained usage exists, the Cost tab adds a concise `retained/pruned` note so the aggregate is not confused with the visible per-worker rows. The orchestrator's own token usage stays in Pi's footer bar (`↑ input ↓ output $cost`), so the Cost tab focuses on the agent team.
 
 Large token counts are abbreviated to keep the overlay and footer readable: `k` means thousands (1,000), and `m` means millions (1,000,000). For example, `in=143.5k` is about 143,500 input tokens and `out=1.3m` is about 1,300,000 output tokens.
@@ -278,6 +284,8 @@ Inside the `/team` overlay, `s` steers the selected worker and `m` sends a messa
 
 ## Worker recovery and cancellation
 
+Check Console for startup stderr and extension notifications. They do not indicate completion or fail a responsive worker. Public launch errors omit stderr, command arguments and raw RPC failures because Pi can save tool errors. Check the worker configuration and extensions if the initial `get_state` fails or takes more than 15 seconds. Worker extensions cannot ask for interactive approval: select, confirm, input and editor requests are cancelled. If Pi is blocked in `session_start` and cannot read that response, the team starts forced cleanup after one second. Use an extension that supports noninteractive operation.
+
 Activity shows provider retries and compaction, including compaction between a
 tool result and the next response. These workers remain `running` until Pi
 settles. Keep using `wait_for_agents`; a quiet recovery interval does not mean
@@ -308,7 +316,7 @@ all tools, and a nonempty list selects exactly those tools. See
 Stops one worker or every non-terminal worker. The command automatically picks the right verb:
 
 - **Running / starting** workers: cancels — aborts the RPC session and shuts down the process. State is marked `exited`; a compact summary and authoritative usage can survive, but the final answer is live-session-only.
-- **Idle / waiting_followup** workers: closes — disposes the RPC session and flips status to `exited`. Use this when a worker is done and you want to free the process immediately rather than waiting for the next prune.
+- **Idle / waiting_followup** workers: closes — disposes the RPC session and flips status to `exited`. Closing stdin gives Pi up to 1.25 seconds to release resources, including MCP servers, before process-tree termination. An early wrapper exit does not shorten the grace for its descendants. On Windows, allow up to 2.5 seconds first for Windows PowerShell to contain the process tree in a job. If unavailable, the team terminates the live tree before closing stdin. Cancellation skips setup and grace.
 - **Already-terminal** workers (`completed`/`aborted`/`error`/`exited`): refused with a note. Open `/team` and press `p` to remove them from the dashboard.
 
 `all` processes every non-terminal worker in one call and prints a per-worker summary. Per-worker failures don't abort the broadcast.

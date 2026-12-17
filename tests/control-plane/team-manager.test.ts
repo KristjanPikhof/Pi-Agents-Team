@@ -214,9 +214,11 @@ test("wait, result readiness, terminal notification, and reuse stay blocked unti
 	});
 	const teamManager = new TeamManager({ workerManager });
 	let terminalTransitions = 0;
+	let previousStatus: WorkerRuntimeState["status"] | undefined;
 	teamManager.onStateChange((state) => {
 		const status = state.activeWorkers.w1?.status;
-		if (status && ["idle", "completed", "aborted", "error", "exited"].includes(status)) terminalTransitions += 1;
+		if (status && status !== previousStatus && ["idle", "completed", "aborted", "error", "exited"].includes(status)) terminalTransitions += 1;
+		previousStatus = status;
 	});
 
 	const { worker } = await teamManager.delegateTask({
@@ -1153,6 +1155,131 @@ async function createIdleReusableTeam(sessionStats?: Record<string, unknown> | (
 	return { teamManager, transports, workerId: first.worker.workerId };
 }
 
+test("settlement and idle usage entries replace estimates and notify the registry once per burst", async () => {
+	let cost = 0.01987654321;
+	const { teamManager, transports, workerId } = await createIdleReusableTeam(() => ({
+		cost, tokens: { input: 33, output: 12, cacheRead: 55, cacheWrite: 7 },
+	}));
+	const transport = transports[0]!;
+	const settled = teamManager.getWorkerStatus(workerId)!;
+	assert.equal(settled.usage.costUsd, cost);
+	assert.equal(settled.usage.cacheReadTokens, 55);
+	const observations: number[] = [];
+	teamManager.onStateChange(state => observations.push(state.activeWorkers[workerId]!.usage.costUsd));
+	transport.writeEvent({ type: "entry_appended", entry: { type: "custom" } });
+	transport.writeEvent({ type: "agent_settled" });
+	await waitForMicrotasks();
+	assert.equal(transport.commands.filter(c => c.type === "get_session_stats").length, 1);
+	cost = 0.03987654321;
+	for (const entry of [{ type: "message", message: { role: "toolResult", usage: {} } },
+		{ type: "compaction", usage: {} }, { type: "branch_summary", usage: {} }, { type: "usage", kind: "cache_warm" }]) {
+		transport.writeEvent({ type: "entry_appended", entry });
+	}
+	await waitForMicrotasks();
+	assert.deepEqual(observations, [cost]);
+	assert.equal(transport.commands.filter(c => c.type === "get_session_stats").length, 2);
+	assert.equal(teamManager.aggregateUsage().costUsd, cost);
+	assert.equal(teamManager.getWorkerStatus(workerId)?.lastEventAt, settled.lastEventAt);
+	assert.deepEqual(teamManager.getWorkerStatus(workerId)?.lastSummary, settled.lastSummary);
+	await teamManager.dispose();
+});
+
+test("close, concurrent prune and disposal take the last cumulative worker charge once", async () => {
+	for (const action of ["close", "prune", "dispose"]) {
+		let cost = 0.015;
+		const { teamManager, workerId, transports } = await createIdleReusableTeam(() => ({ cost }));
+		cost = 0.027654321;
+		if (action === "close") await teamManager.closeWorker(workerId);
+		if (action === "dispose") await teamManager.dispose();
+		if (action !== "prune") assert.equal(teamManager.getWorkerStatus(workerId)?.usage.costUsd, cost);
+		const removed = await Promise.all([teamManager.pruneTerminalWorkers(), teamManager.pruneTerminalWorkers()]);
+		assert.equal(removed.flat().length, 1);
+		assert.equal(teamManager.aggregateUsage().costUsd, cost);
+		assert.equal(teamManager.aggregateUsage().workers, 1);
+		assert.equal(transports[0]!.commands.filter(c => c.type === "get_session_stats").length, 2);
+		await teamManager.dispose();
+	}
+});
+
+test("pruning a reused worker retries a late warm signal and retains only the final Pi snapshot", async () => {
+	const options = { hangCommands: [] as string[], sessionStats: { cost: 0.021234567 } };
+	const transport = new MockWorkerTransport(options);
+	const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+	const task = { title: "reuse", goal: "retain usage", profileName: "reviewer", cwd: process.cwd() };
+	const { worker } = await team.delegateTask(task);
+	await settleTransport(transport);
+	await team.delegateTask({ ...task, reuseWorkerId: worker.workerId });
+	options.sessionStats.cost = 0.04234567;
+	await settleTransport(transport);
+	assert.equal(team.aggregateUsage().costUsd, options.sessionStats.cost);
+	options.hangCommands.push("get_session_stats");
+	const pruning = team.pruneTerminalWorkers();
+	const pending = transport.commands.at(-1)!;
+	assert.equal(pending.type, "get_session_stats");
+	transport.writeEvent({ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } });
+	options.hangCommands.length = 0;
+	options.sessionStats.cost = 0.05345678;
+	transport.writeEvent({ type: "response", command: pending.type, id: pending.id, success: true, data: { cost: 0.049 } });
+	await pruning;
+	assert.equal(team.aggregateUsage().costUsd, options.sessionStats.cost);
+	assert.equal(team.aggregateUsage().bestEffort, undefined);
+	const restored = new TeamManager();
+	restored.restore(team.snapshot());
+	await restored.pruneTerminalWorkers();
+	assert.deepEqual(restored.aggregateUsage(), team.aggregateUsage());
+	await team.dispose();
+});
+
+for (const pruning of [false, true]) {
+	test(pruning ? "idle compaction invalidates final prune read" : "charged toolResult invalidates pending warm read", async () => {
+		const options = { hangCommands: [] as string[], sessionStats: { cost: 0.02 } };
+		const transport = new MockWorkerTransport(options);
+		const team = new TeamManager({ workerManager: new WorkerManager(() => new MockWorkerHandle(transport)) });
+		const { worker } = await team.delegateTask({ title: "billing", goal: "late charges", profileName: "reviewer", cwd: process.cwd() });
+		await settleTransport(transport);
+		const observations: number[] = [];
+		team.onStateChange(() => observations.push(team.aggregateUsage().costUsd));
+		options.hangCommands.push("get_session_stats");
+		const removal = pruning ? team.pruneTerminalWorkers() : undefined;
+		if (!pruning) transport.writeEvent({ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } });
+		await waitForMicrotasks();
+		const pending = transport.commands.at(-1)!;
+		assert.equal(pending.type, "get_session_stats");
+		const usage = { input: 20, output: 5, cost: { total: 0.01455 } };
+		transport.writeEvent(pruning
+			? { type: "compaction_end", reason: "manual", result: { usage, summary: "not a worker result" }, aborted: false, willRetry: false }
+			: { type: "message_end", message: { role: "toolResult", toolName: "read", usage, content: [] } });
+		options.hangCommands.length = 0;
+		options.sessionStats.cost = 0.038;
+		transport.writeEvent({ type: "response", command: pending.type, id: pending.id, success: true, data: { cost: 0.02345 } });
+		await removal;
+		await waitForMicrotasks();
+		assert.equal(team.aggregateUsage().costUsd, 0.038);
+		assert.ok(!observations.includes(0.02345));
+		assert.equal(transport.commands.filter(c => c.type === "get_session_stats").length, 3);
+		assert.equal(team.getWorkerStatus(worker.workerId)?.status, pruning ? undefined : "idle");
+		await team.dispose();
+	});
+}
+
+test("forced exit and timed out final reads preserve best-effort charges through prune", async () => {
+	for (const forced of [true, false]) {
+		const options = { hangCommands: [] as string[], sessionStats: { cost: 0.054321 } };
+		const transport = new MockWorkerTransport(options);
+		const workerManager = new WorkerManager(() => new MockWorkerHandle(transport), undefined, { statsTimeoutMs: 15 });
+		const team = new TeamManager({ workerManager });
+		await team.delegateTask({ title: "timeout", goal: "retain", profileName: "reviewer", cwd: process.cwd() });
+		await settleTransport(transport);
+		options.hangCommands.push("get_session_stats");
+		if (forced) transport.kill("SIGKILL");
+		await waitForMicrotasks();
+		await team.pruneTerminalWorkers();
+		assert.equal(team.aggregateUsage().costUsd, 0.054321);
+		assert.equal(team.aggregateUsage().bestEffort, true);
+		await team.dispose();
+	}
+});
+
 test("TeamManager emits durable checkpoint state before fresh and reused prompt writes", async () => {
 	const order: string[] = [];
 	const transports: MockWorkerTransport[] = [];
@@ -1210,7 +1337,7 @@ test("reuse cancellation skips or interrupts stats without preparing a task or s
 		}, alreadyAborted.signal),
 		/abort/i,
 	);
-	assert.equal(alreadyAbortedTransport.commands.filter((command) => command.type === "get_session_stats").length, 0);
+	assert.equal(alreadyAbortedTransport.commands.filter((command) => command.type === "get_session_stats").length, 1, "settlement only");
 	assert.equal(alreadyAbortedTransport.commands.filter((command) => command.type === "prompt").length, 1);
 	assert.equal(alreadyAbortedTeam.teamManager.snapshot().taskRegistry["t2"], undefined);
 	assert.equal(alreadyAbortedTeam.teamManager.getWorkerStatus(alreadyAbortedTeam.workerId)?.status, "idle");
@@ -1235,7 +1362,7 @@ test("reuse cancellation skips or interrupts stats without preparing a task or s
 		reuseWorkerId: first.worker.workerId,
 	}, pendingAbort.signal);
 	await waitForMicrotasks();
-	assert.equal(pendingStatsTransport.commands.filter((command) => command.type === "get_session_stats").length, 1);
+	assert.equal(pendingStatsTransport.commands.filter((command) => command.type === "get_session_stats").length, 2, "settlement plus mandatory reuse check");
 	pendingAbort.abort();
 	await assert.rejects(pendingReuse, /reuse aborted/i);
 	assert.equal(pendingStatsTransport.commands.filter((command) => command.type === "prompt").length, 1);
@@ -1365,7 +1492,7 @@ test("delegateTask with reuseWorkerId clears stale context budget when refresh o
 	let refreshCount = 0;
 	const { teamManager, workerId } = await createIdleReusableTeam(() => {
 		refreshCount += 1;
-		if (refreshCount === 1) {
+		if (refreshCount <= 2) { // settlement and active ping
 			return {
 				sessionId: "mock-session",
 				totalMessages: 1,

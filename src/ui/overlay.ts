@@ -208,7 +208,7 @@ function usageFields(worker: WorkerRuntimeState, displayCost: boolean): string[]
 		fieldLine("Tokens", `${formatCompactTokenCount(usage.inputTokens)} input · ${formatCompactTokenCount(usage.outputTokens)} output`),
 		fieldLine("Turns", String(usage.turns)),
 	];
-	if (displayCost) fields.push(fieldLine("Cost", accentBold(`$${usage.costUsd.toFixed(4)}`)));
+	if (displayCost) fields.push(fieldLine("Cost", accentBold(`$${usage.costUsd.toFixed(4)}${usage.bestEffort ? " (best effort)" : ""}`)));
 	if (usage.cacheReadTokens || usage.cacheWriteTokens) fields.push(fieldLine("Cache", `${formatCompactTokenCount(usage.cacheReadTokens)} read · ${formatCompactTokenCount(usage.cacheWriteTokens)} written`));
 	if (usage.contextPercent !== undefined || usage.contextRemainingTokens !== undefined) {
 		const parts: string[] = [];
@@ -685,7 +685,7 @@ function buildCostLayout(state: PersistedTeamState, width: number, selectedId: s
 	const total = aggregateWorkerUsage(workers, state.prunedWorkerUsageTotals);
 	const retained = state.prunedWorkerUsageTotals;
 	const summary = [
-		`${accentBold("Σ Agent total")}  ${bold(`$${total.costUsd.toFixed(4)}`)}`,
+		`${accentBold("Σ Agent total")}  ${bold(`$${total.costUsd.toFixed(4)}`)}${total.bestEffort ? " (best effort)" : ""}`,
 		muted(`${total.workers} workers · ${total.turns} turns · orchestrator excluded`),
 		fieldLine("Tokens", `${formatCompactTokenCount(total.inputTokens)} input · ${formatCompactTokenCount(total.outputTokens)} output`),
 	];

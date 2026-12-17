@@ -290,6 +290,8 @@ test("pending terminal observation updates revision and prune usage to the lates
 	assert.equal(staleTerminal?.kind, "worker_terminal");
 
 	state.activeWorkers.w1.usage.inputTokens = 999;
+	state.activeWorkers.w1.usage.costUsd = 0.0321987654;
+	state.activeWorkers.w1.usage.bestEffort = true;
 	state.activeWorkers.w1.lastSummary!.headline = "latest";
 	const [latestTerminal] = journal.prepare(state, DEFAULT_TEAM_CONFIG);
 	assert.equal(latestTerminal?.kind, "worker_terminal");
@@ -304,7 +306,9 @@ test("pending terminal observation updates revision and prune usage to the lates
 	if (prune?.kind === "worker_pruned") assert.equal(prune.usage.inputTokens, 999);
 	journal.commit(prune!);
 
-	const restored = restorePersistedTeamState([entry(latestTerminal), entry(prune)], DEFAULT_TEAM_CONFIG.persistence.stateCustomType);
+	const restored = restorePersistedTeamState([entry(latestTerminal), entry(prune), entry(prune)], DEFAULT_TEAM_CONFIG.persistence.stateCustomType);
+	assert.equal(restored.prunedWorkerUsageTotals.costUsd, 0.0321987654);
+	assert.equal(restored.prunedWorkerUsageTotals.bestEffort, true);
 	assert.equal(restored.prunedWorkerUsageTotals.workers, 1);
 	assert.equal(restored.prunedWorkerUsageTotals.inputTokens, 999);
 });

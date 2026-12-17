@@ -10,6 +10,7 @@ import {
 import { RpcClient, type RpcSessionState, type RpcSessionStats } from "./rpc-client.js";
 import {
 	HOST_PI_VERSION,
+	MINIMUM_WORKER_PI_VERSION,
 	probeWorkerPiVersion,
 	type PiVersionProbeResult,
 	type ProbeWorkerPiVersion,
@@ -154,6 +155,7 @@ export interface WorkerLaunchSnapshot {
 
 export interface WorkerManagerLifecycleOptions {
 	abortTimeoutMs?: number;
+	statsTimeoutMs?: number;
 	handleDisposeTimeoutMs?: number;
 }
 
@@ -166,6 +168,8 @@ interface PendingWorkerLaunch {
 }
 
 const DEFAULT_ABORT_TIMEOUT_MS = 1_000;
+const INITIAL_STATE_TIMEOUT_MS = 15_000;
+const STARTUP_DIALOG_TIMEOUT_MS = 1_000;
 export const DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS = WORKER_PROCESS_DISPOSE_MAX_MS + 250;
 
 function launchAbortError(workerId: string): Error {
@@ -199,6 +203,9 @@ interface WorkerRuntimeRecord extends ManagedWorkerRecord {
 	// Only textBuffer is eligible for current summaries and answer discovery.
 	priorPromptText: string;
 	promptGeneration: number;
+	usageRevision: number;
+	usageDirty?: boolean;
+	refreshingUsage?: boolean;
 	relayRevision: number;
 	relayReferences: Map<string, string>;
 	textBuffer: string;
@@ -211,6 +218,9 @@ interface WorkerRuntimeRecord extends ManagedWorkerRecord {
 	finalAnswerMarkerCarry: string;
 	unsubscribers: Array<() => void>;
 	closing: boolean;
+	cleanup?: Promise<void>;
+	exited?: boolean;
+	finalUsageRevision?: number;
 	awaitingSettlement: boolean;
 	lateWake?: AbortController;
 	assistantFailure?: { status: "error" | "aborted"; message: string };
@@ -444,6 +454,7 @@ export class WorkerManager {
 	private readonly emitter = new EventEmitter();
 	private readonly probeVersion: ProbeWorkerPiVersion;
 	private readonly abortTimeoutMs: number;
+	private readonly statsTimeoutMs: number;
 	private readonly handleDisposeTimeoutMs: number;
 	private disposed = false;
 	private disposePromise?: Promise<void>;
@@ -467,6 +478,7 @@ export class WorkerManager {
 				mismatch: false,
 			}));
 		this.abortTimeoutMs = lifecycle.abortTimeoutMs ?? DEFAULT_ABORT_TIMEOUT_MS;
+		this.statsTimeoutMs = lifecycle.statsTimeoutMs ?? 1_000;
 		this.handleDisposeTimeoutMs = lifecycle.handleDisposeTimeoutMs ?? DEFAULT_HANDLE_DISPOSE_TIMEOUT_MS;
 	}
 
@@ -513,12 +525,18 @@ export class WorkerManager {
 		const launchSignal = options.signal
 			? AbortSignal.any([options.signal, pending.abortController.signal])
 			: pending.abortController.signal;
-		const version = await waitForAbort(this.probeVersion({
-			command: options.command,
-			baseArgs: options.baseArgs,
-			cwd: options.cwd,
-			env: options.env,
-		}), launchSignal, () => launchAbortError(options.workerId));
+		let version: PiVersionProbeResult;
+		try {
+			version = await waitForAbort(this.probeVersion({
+				command: options.command,
+				baseArgs: options.baseArgs,
+				cwd: options.cwd,
+				env: options.env,
+			}), launchSignal, () => launchAbortError(options.workerId));
+		} catch {
+			throwIfLaunchAborted(options.workerId, launchSignal);
+			throw new Error("Worker launch failed: Pi version probe failed. Check rpc.command.");
+		}
 		if (pending.cancelled || this.disposed) {
 			throw new Error(`Worker launch cancelled for ${options.workerId}: WorkerManager is disposed`);
 		}
@@ -533,7 +551,12 @@ export class WorkerManager {
 			} satisfies WorkerPiVersionMismatchEvent);
 		}
 		throwIfLaunchAborted(options.workerId, launchSignal);
-		const handle = this.spawnProcess(createWorkerProcessOptions(options));
+		let handle: WorkerProcessHandle;
+		try {
+			handle = this.spawnProcess(createWorkerProcessOptions(options));
+		} catch {
+			throw new Error("Worker launch failed: cannot start Pi. Check rpc.command and the working directory.");
+		}
 		pending.handle = handle;
 		const client = new RpcClient(handle.transport);
 		const requestedThinkingLevel = options.thinkingLevel ?? "medium";
@@ -544,6 +567,7 @@ export class WorkerManager {
 			state: createInitialState(options),
 			priorPromptText: "",
 			promptGeneration: 0,
+			usageRevision: 0,
 			relayRevision: 0,
 			relayReferences: new Map(),
 			textBuffer: "",
@@ -583,8 +607,19 @@ export class WorkerManager {
 		};
 		this.workers.set(options.workerId, record);
 
+		let launchCommitted = false;
+		let lostBeforeCommit = false;
+		const watchdog = new AbortController();
+		const initialSignal = AbortSignal.any([launchSignal, watchdog.signal]);
+		const startupTimer = setTimeout(() => watchdog.abort(), INITIAL_STATE_TIMEOUT_MS);
+		let dialogTimer: NodeJS.Timeout | undefined;
 		record.unsubscribers.push(
 			client.onEvent((event) => {
+				// Pi may await session_start before attaching its stdin reader. Sending
+				// cancellation cannot unblock that case; repeated dialogs must not reset the clock.
+				if (!launchCommitted && !dialogTimer && event.type === "extension_dialog_cancelled") {
+					dialogTimer = setTimeout(() => watchdog.abort(), STARTUP_DIALOG_TIMEOUT_MS);
+				}
 				for (const normalizedEvent of normalizeRpcEvent(event)) {
 					this.applyNormalizedEvent(record, normalizedEvent);
 				}
@@ -592,6 +627,11 @@ export class WorkerManager {
 		);
 		record.unsubscribers.push(
 			client.onError((error) => {
+				if (!launchCommitted) {
+					// The initial ACK can already be resolved when the same read fails.
+					lostBeforeCommit = true;
+					return;
+				}
 				if (record.closing || UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) return;
 				const normalizedEvent: NormalizedWorkerEvent = {
 					type: "worker_error",
@@ -602,11 +642,12 @@ export class WorkerManager {
 			}),
 		);
 
-		let launchCommitted = false;
 		const exitPromise = handle.waitForExit().then((exitInfo) => {
-			if (launchCommitted) {
+			if (launchCommitted && this.workers.get(record.workerId) === record) {
 				const event = createWorkerExitEvent(exitInfo.code, exitInfo.signal, handle.stderrBuffer, exitInfo.error?.message);
 				this.applyNormalizedEvent(record, event);
+			} else {
+				lostBeforeCommit = true;
 			}
 			return exitInfo;
 		});
@@ -617,27 +658,39 @@ export class WorkerManager {
 				exitPromise.then((exitInfo) => {
 					throw exitInfo.error ?? new Error("Worker exited before launch completed");
 				}),
-			]), launchSignal, () => launchAbortError(options.workerId));
-			throwIfLaunchAborted(options.workerId, launchSignal);
+			]), initialSignal, () => launchAbortError(options.workerId));
+			throwIfLaunchAborted(options.workerId, initialSignal);
+			if (lostBeforeCommit) throw new Error("Worker transport lost before launch completed");
 			launchCommitted = true;
+			const diagnostic = handle.stderrBuffer.trim();
+			if (diagnostic) {
+				this.applyNormalizedEvent(record, {
+					type: "worker_diagnostic", message: `Startup stderr: ${diagnostic.slice(-400)}`, timestamp: Date.now(),
+				});
+			}
 			this.detectThinkingClamp(record, state);
 			return this.snapshot(options.workerId)!;
 		} catch (error) {
+			// Pi persists thrown tool messages. Never include worker-controlled errors,
+			// command arguments, stderr, or nested causes in a public launch failure.
+			let reason = "Pi did not complete get_state. Check worker configuration and extensions.";
+			if (launchSignal.aborted) reason = "Launch aborted.";
+			else if (watchdog.signal.aborted) reason = dialogTimer
+				? "Startup stalled after cancelling an extension dialog. Disable interactive worker extensions."
+				: "Initial get_state timed out. Check worker configuration and extensions.";
+			else if (error instanceof Error && error.message.includes("ENOENT")) reason = "spawn ENOENT. Check rpc.command and the working directory.";
 			for (const off of record.unsubscribers) off();
 			record.client.dispose("Worker launch failed");
 			this.workers.delete(options.workerId);
-			let cleanupError: unknown;
 			try {
 				await this.disposePendingHandleBounded(pending, `launch cleanup for ${options.workerId}`);
-			} catch (disposeError) {
-				cleanupError = disposeError;
+			} catch {
+				reason += " Process cleanup also failed.";
 			}
-			const errorMessage = error instanceof Error ? error.message : String(error);
-			if (cleanupError) {
-				const cleanupMessage = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
-				throw new AggregateError([error, cleanupError], `Worker launch failed for ${options.workerId}: ${errorMessage}; ${cleanupMessage}`);
-			}
-			throw new Error(`Worker launch failed for ${options.workerId}: ${errorMessage}`, { cause: error });
+			throw new Error(`Worker launch failed for ${options.workerId}: ${reason}`);
+		} finally {
+			clearTimeout(startupTimer);
+			clearTimeout(dialogTimer);
 		}
 	}
 
@@ -658,13 +711,12 @@ export class WorkerManager {
 	async removeWorker(workerId: string): Promise<void> {
 		const record = this.workers.get(workerId);
 		if (!record) return;
-		if (REUSABLE_STATUSES.has(record.state.status)) {
-			try {
-				await this.closeWorker(workerId, "Worker auto-closed on removal.");
-			} catch {
-				// Best-effort: still drop the map entry below.
-			}
+		try {
+			await this.finishWorker(record);
+		} catch {
+			// A failed process cleanup must not prevent retention of observed charges.
 		}
+		if (this.workers.get(workerId) !== record) return;
 		for (const off of record.unsubscribers) off();
 		record.client.dispose("Worker removed");
 		this.workers.delete(workerId);
@@ -672,11 +724,12 @@ export class WorkerManager {
 
 	prepareWorkerReuse(workerId: string, task: DelegatedTaskInput): ManagedWorkerRecord {
 		const record = this.requireWorker(workerId);
-		if (!REUSABLE_STATUSES.has(record.state.status)) {
+		if (record.closing || !REUSABLE_STATUSES.has(record.state.status)) {
 			throw new Error(
 				`Worker ${workerId} cannot be reused (status=${record.state.status}). Only idle and waiting_followup workers retain a live RPC session.`,
 			);
 		}
+		record.usageRevision++;
 		record.state.currentTask = task;
 		record.state.finalAnswer = undefined;
 		record.state.lastToolName = undefined;
@@ -718,9 +771,8 @@ export class WorkerManager {
 				`Worker ${workerId} cannot be closed (status=${record.state.status}). Only idle and waiting_followup workers can be closed; running workers need /team-stop.`,
 			);
 		}
-		record.closing = true;
 		record.state.error = reason;
-		await record.handle.dispose();
+		await this.finishWorker(record);
 	}
 
 	private endSettlement(record: WorkerRuntimeRecord): void {
@@ -742,6 +794,7 @@ export class WorkerManager {
 			record.state.finalAnswer = undefined;
 			record.finalSummaryKeys.clear();
 			record.promptGeneration++;
+			record.usageRevision++;
 			record.relayReferences.clear();
 			record.finalAnswerStreamOpen = false;
 			record.finalAnswerMarkerCarry = "";
@@ -873,7 +926,9 @@ export class WorkerManager {
 				// TeamManager cannot reach its follow-up shutdown when abort rejects
 				// or hangs. Bounded disposal prevents either failure from stranding
 				// the cancellation call forever.
-				await this.disposeHandleBounded(record.handle, `abort cleanup for ${workerId}`);
+				record.closing = true;
+				record.cleanup ??= this.disposeHandleBounded(record.handle, `abort cleanup for ${workerId}`, "SIGTERM");
+				await record.cleanup;
 			} catch (errorDuringShutdown) {
 				shutdownError = errorDuringShutdown;
 			}
@@ -914,12 +969,39 @@ export class WorkerManager {
 	async refreshState(workerId: string, signal?: AbortSignal): Promise<RpcSessionState> {
 		const record = this.requireWorker(workerId);
 		const state = await record.client.getState(signal);
+		if (this.workers.get(workerId) !== record || record.closing) throw new Error(`Worker ${workerId} is closing`);
 		this.applyNormalizedEvent(record, createWorkerStateEvent(state));
 		return state;
 	}
 
+	private scheduleUsageRefresh(record: WorkerRuntimeRecord): void {
+		record.usageRevision++;
+		record.usageDirty = true;
+		if (record.refreshingUsage || record.closing) return;
+		record.refreshingUsage = true;
+		// Collapse a burst, but preserve signals received during the RPC for a trailing read.
+		queueMicrotask(async () => {
+			while (record.usageDirty && !record.closing && this.workers.get(record.workerId) === record) {
+				try {
+					await this.refreshStats(record.workerId, AbortSignal.timeout(this.statsTimeoutMs));
+				} catch {
+					// Keep the last observation. Stats must never delay or fail a result.
+				}
+			}
+			record.refreshingUsage = false;
+		});
+	}
+
 	async refreshStats(workerId: string, signal?: AbortSignal): Promise<RpcSessionStats> {
 		const record = this.requireWorker(workerId);
+		if (record.closing) throw new Error(`Worker ${workerId} is closing`);
+		return this.readStats(record, signal);
+	}
+
+	private async readStats(record: WorkerRuntimeRecord, signal?: AbortSignal): Promise<RpcSessionStats> {
+		const { workerId } = record;
+		record.usageDirty = false;
+		const revision = ++record.usageRevision;
 		let stats: RpcSessionStats;
 		try {
 			stats = await record.client.getSessionStats(signal);
@@ -929,9 +1011,17 @@ export class WorkerManager {
 			abortError.name = "AbortError";
 			throw abortError;
 		}
+		if (signal?.aborted || record.usageRevision !== revision || this.workers.get(workerId) !== record) {
+			throw new Error(`Stale usage snapshot for ${workerId}`);
+		}
 		record.state.usage = this.updateUsage(record.state.usage, stats);
-		record.state.lastSummary = buildSummary(record.state, record.textBuffer);
+		if (record.closing && stats.cost !== undefined && !record.awaitingSettlement) record.finalUsageRevision = revision;
+		this.publishUsage(record);
 		return stats;
+	}
+
+	private publishUsage(record: WorkerRuntimeRecord): void {
+		this.emitter.emit("event", this.snapshot(record.workerId), { type: "worker_usage_updated", timestamp: Date.now() });
 	}
 
 	getWorker(workerId: string): ManagedWorkerRecord | undefined {
@@ -1094,8 +1184,40 @@ export class WorkerManager {
 	}
 
 	async shutdownWorker(workerId: string, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
-		const record = this.requireWorker(workerId);
-		await this.disposeHandleBounded(record.handle, `shutdown for ${workerId}`, signal);
+		await this.finishWorker(this.requireWorker(workerId), signal);
+	}
+
+	private finishWorker(record: WorkerRuntimeRecord, signal?: NodeJS.Signals): Promise<void> {
+		// Wrapper exit ends RPC, not ownership of the worker process group.
+		record.closing = true;
+		return record.cleanup ??= this.reconcileAndDispose(record, signal);
+	}
+
+	private async reconcileAndDispose(record: WorkerRuntimeRecord, signal?: NodeJS.Signals): Promise<void> {
+		// Supersede any pre-close snapshot. A late usage entry gets one trailing
+		// read under the same deadline, never a new timeout per signal.
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), Math.min(250, this.statsTimeoutMs));
+		try {
+			for (let attempt = 0; attempt < 2 && !record.exited && !controller.signal.aborted; attempt++) {
+				try {
+					await this.readStats(record, controller.signal);
+				} catch {
+					// A missing final observation is marked below, not a cleanup failure.
+				}
+				if (!record.usageDirty) break;
+			}
+		} finally {
+			clearTimeout(timer);
+		}
+		try {
+			if (!record.exited && record.finalUsageRevision !== record.usageRevision) {
+				record.state.usage.bestEffort = true;
+				this.publishUsage(record);
+			}
+		} finally {
+			await this.disposeHandleBounded(record.handle, `worker cleanup for ${record.workerId}`, signal);
+		}
 	}
 
 	dispose(): Promise<void> {
@@ -1121,7 +1243,7 @@ export class WorkerManager {
 			this.disposePendingHandleBounded(launch, "pending launch cleanup"));
 		for (const record of this.workers.values()) {
 			if (pendingHandles.has(record.handle)) continue;
-			cleanupAttempts.push(this.disposeHandleBounded(record.handle, `worker cleanup for ${record.workerId}`));
+			cleanupAttempts.push(this.finishWorker(record));
 		}
 		const launchSettlements = pending.flatMap((launch) => launch.promise ? [launch.promise] : []);
 		const results = await Promise.allSettled([...cleanupAttempts, ...launchSettlements]);
@@ -1136,7 +1258,7 @@ export class WorkerManager {
 	private disposePendingHandleBounded(pending: PendingWorkerLaunch, label: string): Promise<void> {
 		if (!pending.disposePromise) {
 			pending.disposePromise = pending.handle
-				? this.disposeHandleBounded(pending.handle, label)
+				? this.disposeHandleBounded(pending.handle, label, "SIGTERM")
 				: Promise.resolve();
 		}
 		return pending.disposePromise;
@@ -1145,7 +1267,7 @@ export class WorkerManager {
 	private async disposeHandleBounded(
 		handle: WorkerProcessHandle,
 		label: string,
-		signal: NodeJS.Signals = "SIGTERM",
+		signal?: NodeJS.Signals,
 	): Promise<void> {
 		await this.withDeadline(handle.dispose(signal), this.handleDisposeTimeoutMs, label);
 	}
@@ -1205,6 +1327,10 @@ export class WorkerManager {
 			return;
 		}
 
+		if (event.type === "worker_usage_entry") {
+			this.scheduleUsageRefresh(record);
+			return;
+		}
 		if (event.type !== "worker_state") {
 			record.state.lastEventAt = event.timestamp;
 		}
@@ -1213,6 +1339,7 @@ export class WorkerManager {
 			case "worker_started":
 			case "worker_running":
 				if (UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) break;
+				record.usageRevision++;
 				record.awaitingSettlement = true;
 				record.state.status = "running";
 				this.flushPendingText(record);
@@ -1287,6 +1414,8 @@ export class WorkerManager {
 				}
 				const messageUsage = event.message.usage as Record<string, unknown> | undefined;
 				if (messageUsage) {
+					record.usageRevision++;
+					if (record.closing) record.usageDirty = true;
 					record.state.usage.inputTokens += Number(messageUsage.input ?? 0);
 					record.state.usage.outputTokens += Number(messageUsage.output ?? 0);
 					record.state.usage.cacheReadTokens += Number(messageUsage.cacheRead ?? 0);
@@ -1490,6 +1619,7 @@ export class WorkerManager {
 				break;
 			case "worker_settled":
 				this.endSettlement(record);
+				this.scheduleUsageRefresh(record);
 				record.state.status = event.aborted ? "aborted" : record.assistantFailure?.status ?? "idle";
 				record.state.error = event.aborted ? "Worker run was aborted." : record.assistantFailure?.message;
 				record.state.lastSummary = buildSummary(record.state, record.state.error ?? record.textBuffer);
@@ -1506,6 +1636,14 @@ export class WorkerManager {
 					sourceEvent: event.type,
 				});
 				break;
+			case "worker_diagnostic":
+				this.appendConsole(record, { ts: event.timestamp, kind: "status", text: event.message });
+				this.appendActivity(record, {
+					id: this.nextActivityId(record, event.type, event.timestamp),
+					ts: event.timestamp, updatedAt: event.timestamp, actionKind: "status", status: "info",
+					label: "Worker diagnostic", summary: trimSummary(event.message, 260), sourceEvent: event.type,
+				});
+				break;
 			case "worker_extension_error":
 				// Pi extension errors are diagnostic-only. They must not clear the
 				// settlement guard or terminate an otherwise live RPC session. Once a
@@ -1513,7 +1651,6 @@ export class WorkerManager {
 				// keep the late diagnostic visible without replacing either one.
 				if (!UNREACHABLE_TERMINAL_STATUSES.has(record.state.status)) {
 					record.state.error = event.error;
-					record.state.lastSummary = buildSummary(record.state, event.error);
 				}
 				this.appendConsole(record, { ts: event.timestamp, kind: "error", text: event.error });
 				this.appendActivity(record, {
@@ -1568,6 +1705,12 @@ export class WorkerManager {
 			case "thinking_clamped":
 				break;
 			case "worker_exit": {
+				record.exited = true;
+				if (record.finalUsageRevision !== record.usageRevision || event.signal !== null || event.error || event.code) {
+					record.state.usage.bestEffort = true;
+				}
+				record.usageRevision++;
+				record.usageDirty = false;
 				this.endSettlement(record);
 				const preserveTerminalStatus = UNREACHABLE_TERMINAL_STATUSES.has(record.state.status);
 				if (!preserveTerminalStatus) {
@@ -1580,10 +1723,10 @@ export class WorkerManager {
 						record.state.status = event.signal === "SIGTERM" ? "aborted" : "exited";
 						if (event.code && event.code !== 0) {
 							record.state.status = "error";
-							record.state.error = event.stderr || `Worker exited with code ${event.code}`;
+							record.state.error = `Worker exited with code ${event.code}`;
 						}
 					}
-					record.state.lastSummary = buildSummary(record.state, record.textBuffer || event.stderr || "Worker exited");
+					record.state.lastSummary = buildSummary(record.state, record.textBuffer || "Worker exited");
 				}
 				this.flushPendingText(record);
 				this.appendConsole(record, {
@@ -1630,6 +1773,9 @@ export class WorkerManager {
 
 	private updateUsage(current: WorkerUsageStats, stats: RpcSessionStats): WorkerUsageStats {
 		const tokens = stats.tokens;
+		for (const value of [stats.assistantMessages, stats.cost, tokens?.input, tokens?.output, tokens?.cacheRead, tokens?.cacheWrite]) {
+			if (value !== undefined && (!Number.isFinite(value) || value < 0)) throw new Error("Invalid Pi usage snapshot");
+		}
 		const contextUsage = stats.contextUsage;
 		const contextTokens = contextUsage ? finiteNumber(contextUsage.tokens) : current.contextTokens;
 		const contextWindow = contextUsage ? finiteNumber(contextUsage.contextWindow) : undefined;
@@ -1641,7 +1787,7 @@ export class WorkerManager {
 			: undefined;
 
 		return {
-			turns: current.turns,
+			turns: stats.assistantMessages ?? current.turns,
 			inputTokens: tokens?.input ?? current.inputTokens,
 			outputTokens: tokens?.output ?? current.outputTokens,
 			cacheReadTokens: tokens?.cacheRead ?? current.cacheReadTokens,
@@ -1656,7 +1802,7 @@ export class WorkerManager {
 
 	private assertSupportedWorkerVersion(version: PiVersionProbeResult, workerId: string): void {
 		if (!version.supported) {
-			const detail = version.message ?? `Cannot launch Pi worker: unsupported Pi version from ${version.command}.`;
+			const detail = `Version check failed. RPC workers require Pi ${MINIMUM_WORKER_PI_VERSION} or newer. Check rpc.command.`;
 			throw new Error(`Worker launch failed for ${workerId}: ${detail}`);
 		}
 	}

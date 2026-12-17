@@ -551,8 +551,6 @@ export class TeamManager {
 				try {
 					await this.workerManager.refreshState(workerId);
 					await this.workerManager.refreshStats(workerId);
-					const refreshed = this.workerManager.getWorker(workerId);
-					if (refreshed) this.registry.upsertWorker(refreshed.state);
 					return { status: "refreshed" };
 				} catch (error) {
 					return {
@@ -669,7 +667,6 @@ export class TeamManager {
 		await this.workerManager.refreshStats(resolvedId, signal);
 		const refreshedWorker = this.workerManager.getWorker(resolvedId);
 		if (refreshedWorker) {
-			this.registry.upsertWorker(refreshedWorker.state);
 			rejectSaturatedReuse(refreshedWorker.state);
 		} else {
 			throw new Error(`Cannot reuse worker ${resolvedId}: runtime record missing after stats refresh. Delegate fresh.`);
@@ -691,8 +688,8 @@ export class TeamManager {
 			createdAt: Date.now(),
 		};
 
-		this.registry.registerTask(task);
 		const preparedWorker = this.workerManager.prepareWorkerReuse(resolvedId, task);
+		this.registry.registerTask(task);
 		this.registry.upsertWorker(preparedWorker.state);
 		try {
 			signal?.throwIfAborted();
@@ -771,16 +768,15 @@ export class TeamManager {
 
 	async pruneTerminalWorkers(): Promise<WorkerRuntimeState[]> {
 		const terminal = this.registry.listWorkers().filter((worker) => isTerminalWorkerStatus(worker.status));
+		// Reserve all attached targets before yielding. Slow stats reads share
+		// the cleanup window instead of multiplying the deadline by team size.
+		await Promise.allSettled(terminal.map(({ workerId }) => {
+			this.activeRefreshes.delete(workerId);
+			return this.workerManager.removeWorker(workerId);
+		}));
 		const removed: WorkerRuntimeState[] = [];
 		for (const worker of terminal) {
-			this.activeRefreshes.delete(worker.workerId);
-			if (this.workerManager.hasWorker(worker.workerId)) {
-				try {
-					await this.workerManager.removeWorker(worker.workerId);
-				} catch {
-					// Best-effort: don't let runtime cleanup failure block dashboard prune.
-				}
-			}
+			// The runtime may have published a newer total during disposal.
 			const result = this.registry.removeWorker(worker.workerId);
 			if (result) removed.push(result);
 		}

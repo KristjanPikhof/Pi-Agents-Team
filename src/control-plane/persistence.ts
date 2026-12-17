@@ -71,6 +71,7 @@ function finite(value: unknown): number {
 
 function compactUsage(usage: Partial<WorkerUsageStats> | undefined): WorkerUsageStats {
 	const result: WorkerUsageStats = {
+		...(usage?.bestEffort === true && { bestEffort: true }),
 		turns: finite(usage?.turns),
 		inputTokens: finite(usage?.inputTokens),
 		outputTokens: finite(usage?.outputTokens),
@@ -178,11 +179,13 @@ function sanitizeUsage(value: unknown): WorkerUsageStats | undefined {
 	if (!isPlainRecord(value)) return undefined;
 	const required = ["turns", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "costUsd"] as const;
 	const optional = ["contextTokens", "contextWindow", "contextPercent", "contextRemainingTokens"] as const;
-	if (!hasExactKeys(value, required, optional)) return undefined;
+	if (!hasExactKeys(value, required, [...optional, "bestEffort"])) return undefined;
+	if (Object.hasOwn(value, "bestEffort") && typeof value.bestEffort !== "boolean") return undefined;
 	for (const key of required) {
 		if (!isBoundedNumber(value[key])) return undefined;
 	}
 	const usage: WorkerUsageStats = {
+		...(value.bestEffort === true && { bestEffort: true }),
 		turns: value.turns as number,
 		inputTokens: value.inputTokens as number,
 		outputTokens: value.outputTokens as number,
@@ -529,6 +532,7 @@ function sameUsage(left: WorkerUsageStats, right: WorkerUsageStats): boolean {
 		&& left.outputTokens === right.outputTokens
 		&& left.cacheReadTokens === right.cacheReadTokens
 		&& left.cacheWriteTokens === right.cacheWriteTokens
+		&& left.bestEffort === right.bestEffort
 		&& left.costUsd === right.costUsd
 		&& left.contextTokens === right.contextTokens
 		&& left.contextWindow === right.contextWindow

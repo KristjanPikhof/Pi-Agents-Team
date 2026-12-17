@@ -56,7 +56,7 @@ export class MockWorkerTransport extends EventEmitter implements WorkerTransport
 
 	kill(signal?: NodeJS.Signals): boolean {
 		queueMicrotask(() => {
-			this.emit("exit", signal === "SIGTERM" ? 0 : 1, signal ?? null);
+			this.emit("exit", signal ? null : 0, signal ?? null);
 			this.stdout.end();
 			this.stderr.end();
 		});
@@ -204,7 +204,7 @@ export class MockWorkerHandle implements WorkerProcessHandle {
 		return this.transport.kill(signal);
 	}
 
-	dispose(signal: NodeJS.Signals = "SIGTERM"): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+	dispose(signal?: NodeJS.Signals): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
 		this.transport.kill(signal);
 		return this.exitPromise;
 	}

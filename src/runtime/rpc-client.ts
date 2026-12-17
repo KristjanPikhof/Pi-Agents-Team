@@ -154,7 +154,10 @@ export class RpcClient {
 	constructor(private readonly transport: RpcTransport) {
 		this.parser = new StrictJsonlParser(
 			(record) => this.handleRecord(record),
-			(error, line) => this.handleParseError(error, line),
+			(_error, line) => {
+				// Ignore non-protocol startup chatter; JSON.parse messages can quote private payloads.
+				if (line.trimStart().startsWith("{")) this.failTransport("Failed to parse RPC line: invalid JSON");
+			},
 		);
 
 		this.transport.stdout.on("data", this.handleStdoutData);
@@ -315,6 +318,21 @@ export class RpcClient {
 			return;
 		}
 
+		if (record.type === "extension_ui_request" && typeof record.method === "string"
+			&& ["select", "confirm", "input", "editor"].includes(record.method)) {
+			if (this.disposed || this.transport.stdin.writableEnded) return;
+			if (typeof record.id !== "string" || !record.id) {
+				this.failTransport("Missing extension dialog request ID");
+				return;
+			}
+			// These responses have no ACK and must never consume a pending command ID.
+			const response = { type: "extension_ui_response", id: record.id, cancelled: true };
+			this.transport.stdin.write(`${JSON.stringify(response)}\n`, (error) => {
+				if (error) this.failTransport("Failed to cancel worker extension dialog");
+			});
+			this.emitter.emit("event", { type: "extension_dialog_cancelled", method: record.method });
+			return;
+		}
 		this.emitter.emit("event", record);
 	}
 
@@ -338,12 +356,12 @@ export class RpcClient {
 			return;
 		}
 
+		// State refresh failures can be included in launch errors and ping receipts.
+		if (deferred.command === "get_state") {
+			deferred.reject(new Error("Pi rejected get_state. Check worker configuration and extensions."));
+			return;
+		}
 		deferred.reject(new Error(response.error ?? `RPC command failed: ${response.command}`));
-	}
-
-	private handleParseError(error: Error, line: string): void {
-		if (!line.trimStart().startsWith("{")) return; // Non-protocol stdout noise.
-		this.failTransport(`Failed to parse RPC line: ${error.message}`);
 	}
 
 	private nextId(): string {

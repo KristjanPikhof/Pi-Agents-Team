@@ -1,4 +1,5 @@
 import type { RpcEvent, RpcSessionState } from "./rpc-client.js";
+import { sanitizeTerminalText } from "../ui/theme.js";
 import type { ThinkingLevel } from "../types.js";
 
 export interface WorkerStartedEvent {
@@ -152,7 +153,9 @@ export type NormalizedWorkerEvent =
 	| WorkerCompactionEvent
 	| WorkerRetryEvent
 	| WorkerSettledEvent
+	| { type: "worker_usage_entry" | "worker_usage_updated"; timestamp: number }
 	| WorkerErrorEvent
+	| { type: "worker_diagnostic"; message: string; timestamp: number }
 	| WorkerExtensionErrorEvent
 	| WorkerStateEvent
 	| WorkerThinkingClampedEvent
@@ -188,8 +191,17 @@ export function normalizeRpcEvent(event: RpcEvent): NormalizedWorkerEvent[] {
 			const delta = assistantMessageEvent.delta;
 			return typeof delta === "string" ? [{ type: "worker_text_delta", delta, timestamp: now() }] : [];
 		}
+		case "entry_appended": {
+			const entry = asRecord(event.entry);
+			const message = asRecord(entry.message);
+			const charged = entry.type === "usage"
+				|| ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage)
+				|| (entry.type === "message" && message.role === "toolResult" && message.usage);
+			return charged ? [{ type: "worker_usage_entry", timestamp: now() }] : [];
+		}
 		case "message_end": {
 			const message = asRecord(event.message);
+			if (message.role === "toolResult" && message.usage) return [{ type: "worker_usage_entry", timestamp: now() }];
 			return Object.keys(message).length > 0 ? [{ type: "worker_message", message, timestamp: now() }] : [];
 		}
 		case "tool_execution_start":
@@ -227,8 +239,8 @@ export function normalizeRpcEvent(event: RpcEvent): NormalizedWorkerEvent[] {
 		case "agent_end":
 			return [{ type: "worker_agent_end", messages: Array.isArray(event.messages) ? event.messages : undefined, timestamp: now() }];
 		case "compaction_start":
-		case "compaction_end":
-			return [{
+		case "compaction_end": {
+			const events: NormalizedWorkerEvent[] = [{
 				type: event.type === "compaction_start" ? "worker_compaction_started" : "worker_compaction_finished",
 				reason: event.reason === "manual" || event.reason === "threshold" || event.reason === "overflow" ? event.reason : undefined,
 				aborted: event.aborted === true,
@@ -236,6 +248,12 @@ export function normalizeRpcEvent(event: RpcEvent): NormalizedWorkerEvent[] {
 				errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : undefined,
 				timestamp: now(),
 			}];
+			// Usage is independent of the lifecycle diagnostic, even for idle manual compaction.
+			if (event.type === "compaction_end" && asRecord(event.result).usage) {
+				events.push({ type: "worker_usage_entry", timestamp: now() });
+			}
+			return events;
+		}
 		case "auto_retry_start":
 		case "auto_retry_end": {
 			const error = event.type === "auto_retry_start" ? event.errorMessage : event.finalError;
@@ -275,11 +293,19 @@ export function normalizeRpcEvent(event: RpcEvent): NormalizedWorkerEvent[] {
 			return [{ type: "worker_summarization_retry_finished", timestamp: now() }];
 		case "agent_settled":
 			return [{ type: "worker_settled", aborted: event.aborted === true, timestamp: now() }];
+		case "extension_dialog_cancelled":
+			return [{ type: "worker_diagnostic", message: "Cancelled unsupported worker extension dialog", timestamp: now() }];
+		case "extension_ui_request": {
+			if (event.method !== "notify" || typeof event.message !== "string") return [];
+			const level = event.notifyType === "warning" || event.notifyType === "error" ? event.notifyType : "info";
+			const text = sanitizeTerminalText(event.message.slice(0, 1024)).replace(/\s+/g, " ").trim().slice(0, 400);
+			return [{ type: "worker_diagnostic", message: `Extension ${level}: ${text}`, timestamp: now() }];
+		}
 		case "extension_error":
 			return [
 				{
 					type: "worker_extension_error",
-					error: typeof event.error === "string" ? event.error : "Unknown extension error",
+					error: typeof event.error === "string" ? sanitizeTerminalText(event.error.slice(0, 1024)).slice(0, 400) : "Unknown extension error",
 					timestamp: now(),
 				},
 			];

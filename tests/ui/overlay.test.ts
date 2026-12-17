@@ -1736,6 +1736,7 @@ test("cost tab includes retained pruned usage in aggregate and note", () => {
 test("cost tab shows retained-only aggregate after all workers are pruned", () => {
 	const state = makeState(0);
 	state.prunedWorkerUsageTotals = {
+		bestEffort: true,
 		workers: 2,
 		turns: 4,
 		inputTokens: 20_000,
@@ -1749,6 +1750,7 @@ test("cost tab shows retained-only aggregate after all workers are pruned", () =
 	component.handleInput("4");
 	const lines = renderPlain(component, 100);
 	assert.ok(lines.some((line) => line.includes("20k input") && line.includes("1.3m output")), "expected retained-only aggregate totals");
+	assert.ok(lines.some(line => line.includes("best effort")));
 	assert.ok(lines.some((line) => line.includes("Pruned (2)")), "expected retained/pruned note");
 	assert.ok(!lines.some((line) => /\bw\d+\b/.test(line)), "expected no per-worker rows");
 });
