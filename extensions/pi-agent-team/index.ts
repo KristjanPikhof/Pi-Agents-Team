@@ -1036,14 +1036,17 @@ export default function (pi: ExtensionAPI): void {
 			liveModel: () => activeContext?.model ? `${activeContext.model.provider}/${activeContext.model.id}` : undefined,
 			approveCheck: async ({ cwd, required, workerId, taskId }) => {
 				const host = activeContext;
-				if (!host?.hasUI || host.mode !== "tui" || host.cwd !== cwd || !getProjectTrustDecisionForContext(host)) return;
+				const manager = teamManager;
+				if (!host?.hasUI || host.mode !== "tui" || !getProjectTrustDecisionForContext(host)) return;
+				const allowed = () => host.cwd === cwd || manager.ownsCheckWorkspace(host.cwd, cwd);
+				if (!allowed()) return;
 				const input = await host.ui.input(`Local check ${workerId}/${taskId} ${quoted(required)} in ${quoted(cwd)}. Enter JSON argv or Esc to skip`, '["/absolute/program","argument"]');
 				if (!input || input.length > 8192) return;
 				let argv: unknown;
 				try { argv = JSON.parse(input); } catch { return; }
 				if (!Array.isArray(argv) || !argv.length || !argv.every(arg => typeof arg === "string" && !arg.includes("\0"))) return;
 				if (await host.ui.confirm("Run local check?", `${quoted(cwd)}: ${quoted(argv)}`)
-					&& activeContext === host && !reloading && getProjectTrustDecisionForContext(host)) return argv;
+					&& activeContext === host && manager === teamManager && !reloading && getProjectTrustDecisionForContext(host) && allowed()) return argv;
 			},
 		});
 		attachTeamManagerListener(teamManager);

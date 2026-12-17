@@ -126,6 +126,29 @@ export function isPathScopeNarrowerOrEqual(
 	);
 }
 
+// For exclusion (not authorization), either lexical or physical containment is
+// sufficient. Include read scopes and ancestors that grant access to the tree.
+export function touchesWorktree(tree: string, cwd: string, scope?: TeamPathScope): boolean {
+	const path = resolve(cwd);
+	if (isAbsolutePathWithinRoot(path, tree) || isAbsolutePathWithinRoot(physicalPath(path), tree)) return true;
+	return !!scope && writeRootsOverlap([tree], writeRoots({ ...scope, allowWrite: true }, path));
+}
+
+export function mapWorktreeScope(scope: TeamPathScope | undefined, source: string, cwd: string): TeamPathScope | undefined {
+	if (!scope) return;
+	const roots = scope.roots.map(root => {
+		const original = resolve(source, root);
+		const suffix = relative(source, original);
+		const mapped = resolve(cwd, suffix);
+		if (suffix.split(sep).some(part => part.toLowerCase() === ".git") || !isAbsolutePathWithinRoot(original, source)
+			|| physicalPath(original) !== original || physicalPath(mapped) !== mapped) {
+			throw new Error("Isolated roots must be physical paths inside the repository, outside Git metadata.");
+		}
+		return mapped;
+	});
+	return { ...scope, roots };
+}
+
 export function ensureWriteScope(pathScope: TeamPathScope | undefined, cwd: string): TeamPathScope {
 	const normalized = normalizePathScope(pathScope, cwd);
 	if (!normalized || normalized.roots.length === 0 || !normalized.allowWrite) {

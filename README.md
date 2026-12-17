@@ -81,6 +81,10 @@ Optional [model routing](docs/profiles.md#task-class-model-routing) previews exp
 
 Set `"workerBudgetUsd": 2.5` in `agents-team.json` for a one-time advisory warning at $2.50 of worker spending. It never stops work. `/team` → **Cost** separates attributable task and workflow costs from shared sessions. [Cost reporting](docs/operations.md#see-aggregate-token-usage-and-cost)
 
+For isolated review, open `/team` → `l`, preview a one-step or multi-step plan, press `i`, then confirm with uppercase `I`. All steps share the detached checkout, not the original. Prerequisites: a trusted, clean Git repository root with a committed HEAD and no gitlinks or hidden index flags, permission for paths outside the project, and explicit confirmation. See [worktree safeguards](docs/operations.md#worktree-safeguards).
+
+Inspect shows location and base. Use `/team worktrees` for explicit cleanup after manual integration, verification and pruning. Cleanup refuses gitlinks, active or retained workers and overlapping scopes, including aliases. Cancellation, reload and prune never remove a checkout. After reload use `git worktree list --porcelain` to rediscover it; ownership is not restored.
+
 ## Session persistence and recovery
 
 Pi Agents Team writes compact worker transitions to Pi's append-only JSONL session. It persists bounded worker/profile identity, terminal status and timestamps, compact summaries, and Pi-reported usage. Task metadata, prompts, paths, relays, final answers, transcripts, stream deltas, activity/tool output, process IDs, raw runtime errors, and lifecycle guards stay out of the persisted payload.
