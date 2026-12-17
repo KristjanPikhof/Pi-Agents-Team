@@ -30,6 +30,13 @@ Tool and dashboard launches share session guards, trust, model and thinking defa
 
 ## Write scope comparisons
 
+Resolve roots before checking permissions or overlap:
+
+| Source | Resolution |
+|---|---|
+| Explicit task roots (`delegate_task.pathScopeRoots`) | Relative to the effective cwd. `~` and `~/…` expand to the current user's home. Other leading-tilde forms such as `~user` are rejected. |
+| Configured `roles.<name>.access.pathScope.roots` | The loader resolves relative names literally against the layer root (project root or global config directory). `~/src` names a `src` directory under a literal `~` folder. |
+
 `TaskRegistry` compares proposed writable roots with transient worker/task owners. It checks both absolute names under the effective cwd and physical paths through the deepest existing ancestor, so a not-yet-created file under a symlink can conflict. Equal roots and ancestors in either direction overlap; siblings such as `src` and `src2` do not. For missing names differing only in case, the conflict check compares existing case variants on the volume by device and inode without creating probe files. This never relaxes authorization. Readers supply no write roots. This coordination check grants no permissions and provides no filesystem sandbox.
 
 `TeamManager` reserves synchronously before spawning, refreshing reuse stats or waking an idle worker. It checks authorization, physical root identity and each root’s type (file, folder, new or other) again at the prompt boundary, so replacing an approved file with a folder during startup stops the prompt. Reservations and conflict tokens are process-local, never persisted. A stats update for the prior idle task cannot release a pending reuse. Overlap approvals bind the peer generation and its physical roots; the prompt checkpoint rejects any newly conflicting or retargeted peer. A definite prompt rejection or settlement releases ownership. A timed-out broadcast receipt does not release a still-running wake. Cancellation reserves through queue clearing, abort and process cleanup, regardless of interim status. An unknown transport outcome forces bounded writer shutdown; a failed teardown keeps the reservation until confirmed exit.
@@ -66,7 +73,7 @@ Package entrypoint (dist/extensions/index.js for npm; extensions/index.ts for lo
       ├─ Widget                 (buildTeamWidgetLines)
       ├─ Dashboard overlay      (Workers/Inspect/Console/Cost tab bar with action bar + inline modal)
       ├─ Natural autocomplete   (@worker and $role suggestions when Pi exposes the provider API)
-      ├─ Terminal-status toasts (debounced batch per wake)
+      ├─ Worker toasts          (batched starts/stops, user escalations)
       └─ Slash commands         (/team, /team-steer, /team-stop, /team-copy, /team-result, /team-enable, /team-init)
 ```
 
@@ -103,7 +110,7 @@ delegate_task (tool, with reuseWorkerId)
   → TeamManager.delegateTask
       → reuseWorkerForTask
           → registry.getWorker     (must exist)
-          → status check           (idle | waiting_followup; reject otherwise)
+          → eligibility check      (live idle | waiting_followup; no pending decisions)
           → profile match          (same profileName)
           → applyLaunchPolicy      (compute would-be plan)
           → launch-snapshot diff   (model, tools, cwd, systemPromptPath,
@@ -121,7 +128,7 @@ delegate_task (tool, with reuseWorkerId)
 
 Reuse re-prompts an idle/waiting_followup worker over its live RPC client. Process-launch flags (model, tools, cwd, prompt path, extension mode, explicit worker extension sources, skill discovery, and project-trust override) are baked at spawn and can't change between tasks. `WorkerManager` snapshots them at launch and `reuseWorkerForTask` rejects mismatches with a per-field error, so the orchestrator either aligns the request or drops `reuseWorkerId` and spawns fresh. Cross-profile reuse is rejected for the same reason: different role means different prompt path.
 
-After launch-setting checks, reuse refreshes worker stats and rejects saturated context before registering the new task or sending the prompt. The hard guard rejects `contextPercent >= 80` or `contextRemainingTokens <= 32768`, with an error that includes known budget values and says to delegate fresh. Unknown/null context does not hard-reject; the orchestrator prompt instead biases long, exploratory, or multi-lane work toward fresh workers. There is intentionally no auto-compact fallback.
+Reuse checks for pending decisions both before refreshing stats and again before switching tasks. A question that arrives during refresh blocks reuse too. The hard guard rejects `contextPercent >= 80` or `contextRemainingTokens <= 32768`, with an error that includes known budget values and says to delegate fresh. Unknown/null context does not hard-reject; the orchestrator prompt instead biases long, exploratory, or multi-lane work toward fresh workers. There is intentionally no auto-compact fallback.
 
 While the worker runs, RPC events flow through the event normalizer into `applyNormalizedEvent`, which mutates the worker's `WorkerRuntimeState` (status, textBuffer, lastToolName, usage, requested/effective thinking levels, lastSummary, pendingRelayQuestions, finalAnswer) and emits a snapshot. Pi's compaction, provider retry, and `summarization_retry_*` events are observational: the manager appends bounded Activity and Raw entries while settlement is pending, but does not change status, summaries, usage, or the internal settlement guard. A retry loop finishing does not imply success. `agent_settled` is normalized to `worker_settled`; `aborted: true` selects `aborted`, otherwise the latest assistant outcome selects `idle`, `error`, or `aborted`. It keeps that outcome only in the runtime record and resets it for a fresh prompt or reuse. Output-limit stops become `error` with an incomplete-result diagnostic. A later successful assistant response clears an earlier failure. `TeamManager` upserts the snapshot into the registry and re-emits `state_change`, which drives both persistence and UI listeners.
 
@@ -214,11 +221,13 @@ Boot freshness warnings read `LoadedTeamProjectConfig.activeConfigFreshness`, so
 
 Config writes (`/team-init`, `/team-enable`) are atomic: they stage to `<path>.tmp.<pid>.<ts>` and `renameSync` into place. Backups use `copyFileSync` with `COPYFILE_EXCL` so the original file stays in place until the new write succeeds and concurrent runs can't clobber each other's backups. A crash mid-write leaves the original file intact. Directories get mode `0o700` and files get mode `0o600` (noop on Windows).
 
-`safety.projectRoot` always has a value at launch time: the project config's root when a project-scope config exists, else `options.cwd`. Delegated worker path scopes may point outside that root by default, so global-only and no-config setups can accept operator-supplied roots such as `/tmp` or sibling repos. If the winning `agents-team.json` sets `workerAccess.allowPathsOutsideProject: false`, the launch-policy containment guard restricts delegated worker path scopes to the project root/current cwd. The visible orchestrator session and worker prompt files are unchanged: prompt-file containment always applies. When containment is enforced, path checks use `realpathSync.native` so symlink escapes are caught at both load and delegate time. **`pathScope` is a prompt convention, not an OS sandbox** — Pi's `bash` tool can still execute arbitrary shell commands in the worker's cwd regardless of the declared scope. See CLAUDE.md "Path scope is a prompt convention, not an OS sandbox" for the full framing.
+`safety.projectRoot` is the project config root, or `options.cwd` otherwise. Worker scopes may extend outside it by default. With `workerAccess.allowPathsOutsideProject: false`, containment checks include physical paths to catch symlink escapes. This setting does not relax prompt-file containment or change the visible orchestrator’s permissions.
 
 ### Write-capable profiles need path scope
 
-The `fixer` profile is intentionally stricter than the read-heavy roles. If `writePolicy` is `scoped-write`, `ensureWriteScope` requires explicit writable roots; launch policy throws without them. Read-only profiles use `normalizePathScope`, which permits broad inspection without write capability.
+Launch policy uses the task scope if supplied, otherwise the role scope. After [root resolution](#write-scope-comparisons), the task may narrow but never broaden the role's scope. Home expansion and overlap approval grant no authority. A `scoped-write` role or a launch with write tools requires writable roots; a read-only role cannot acquire write access through a task scope.
+
+**`pathScope` is a prompt convention, not an OS sandbox.** Launch checks reject invalid delegations but cannot confine shell commands.
 
 ### Session restore is honest
 
@@ -226,19 +235,26 @@ Persisted state survives reloads via custom-typed session entries, but live work
 
 ### Wait, don't poll: mid-flight relay wake
 
-`wait_for_agents` subscribes to `state_change` events on `TeamManager`. `TeamManager.waitForTerminal` resolves the four event-driven reasons (`all_terminal`, `relay_raised`, `timeout`, `aborted`), and the tool wrapper adds `no_workers` before subscribing when no targets are tracked. `details.reason` keeps that canonical machine value; the formatted text uses human-readable labels:
+`wait_for_agents` fixes its targets at call time. Omitted or empty `workerIds` selects all tracked workers. Unknown or removed targets raise an error. `TeamManager.waitForTerminal` checks the initial snapshot before subscribing to `state_change`.
 
-- `all_terminal`: every target reached a done/stopped status (`idle`, `completed`, `aborted`, `error`, `exited`). The formatted result starts with `Wait: all agents finished`, reports how many agents finished or stopped, and says to read results for the worker ids.
-- `relay_raised`: a live target has an unseen decision, even if it settled before the first wait. The response carries a `newRelays` list, and the formatted result starts with `Wait: relay question raised`, lists the profile, worker, question, urgency, choices, assumption and exact `relayId` for a targeted `agent_message` reply, and says to wait again after answering. Opt out with `wakeOnRelay: false`.
-- `timeout`: default 5 min. The formatted result starts with `Wait: timeout` and recommends waiting again or inspecting status.
-- `aborted`: external abort signal. The formatted result starts with `Wait: aborted` and recommends inspecting status or cancelling unwanted agents.
-- `no_workers`: no tracked workers matched the wait request. The formatted result starts with `Wait: no agents` and tells the orchestrator to delegate first.
+| `details.reason` | Trigger |
+|---|---|
+| `no_workers` | Tool only: the target list is empty, so no subscription starts. |
+| `aborted` | The wait signal was cancelled. This does not cancel workers. |
+| `relay_raised` | An attached `running`, `waiting_followup` or `idle` target has an unseen decision not marked `awaitingUser`. `details.newRelays` takes priority over `all_terminal` unless `wakeOnRelay: false`. |
+| `all_terminal` | Every target is `idle`, `completed`, `aborted`, `error` or `exited`. Already surfaced, user-deferred or explicitly ignored questions can still be pending. |
+| `timeout` | The deadline elapsed (default five minutes). |
 
-The extension passes a per-manager `DecisionInbox` to the wait. It tracks surfaced and notified decision IDs separately, forgetting removed IDs. Standalone manager waits without an inbox watch changes against the initial snapshot. Unknown or removed targets fail promptly rather than running to timeout. Idle TUI handoffs coalesce via `setImmediate`, recheck current manager, navigation, mode, idle state and queued input, and send a hidden custom message containing worker IDs only. Up to three automatic starts are allowed before another user turn. They are disabled after abort, on detach and outside interactive team mode.
+The extension's per-manager `DecisionInbox` catches decisions raised before the first wait, even if the worker has already settled. Returning a decision marks it surfaced, not answered. Standalone manager waits without an inbox compare against their initial snapshot instead.
 
-`agent_message.askUser` marks a specific live revision `awaitingUser` and offers the operator a choice or custom reply. Cancel or missing UI leaves the revision pending. Ordinary chat is interpreted by the orchestrator, not intercepted by a text matcher. `/team reply` and the overlay send through the same manager. Only the actor and revision, not the reply text, enter the in-memory decision receipt. Pending decisions block reuse, not settlement.
+**Decision lifecycle**
 
-Each wait snapshots pending relay references. The runtime compares the full question, assumption, choices and urgency within the current task and prompt generation. A new decision set supersedes the last one; unchanged decisions retain their references and an ordinary update does not clear pending questions. A replacement wakes even at the same count. Duplicate-only replays, including an answered subset, do not replace the decision set. The control plane quotes the matched decision metadata as JSON separately from the answer, reserves a reference before sending and releases it on success or failure. Only a successful targeted delivery acknowledges its matching revision. A `handled` queue disposition is not delivery; a subsequent status refresh failure is a warning, not a reason to retry an accepted reply. These references and deduplication records stay in memory. This is what lets the orchestrator juggle multiple in-flight workers: answer, go back to sleep, answer, go back to sleep, until `all_terminal`. The orchestrator does not poll between wakes. Active workers and cache warming can still generate billable usage.
+1. **Identify.** A change to the question, assumption, urgency or choices can replace a decision even at the same count. A new set supersedes the prior set, retaining unchanged IDs. Ordinary output and duplicate-only replays (including answered siblings) do not replace the set.
+2. **Route.** `agent_message` steers a running worker by default or queues `follow_up`. Either delivery wakes an eligible idle or waiting worker with a fresh prompt. An ordinary message does not acknowledge a decision. A targeted wake preserves decision history across the new prompt generation.
+3. **Escalate only if needed.** With `askUser: true`, supply the exact `workerId` and `relayId`, an explanation and no scope override. The manager marks the revision `awaitingUser`. A selection or custom answer goes directly to the worker. Cancellation, missing UI or a repeated request leaves it pending without reopening the same dialog. Chat is not intercepted; the orchestrator checks the current ID before forwarding an answer. `/team reply` and the overlay use the same manager.
+4. **Acknowledge.** The manager reserves the exact ID during delivery, quotes the matched metadata separately from the explicit answer and releases the reservation on success or failure. Only accepted targeted delivery clears that revision. `handled` is not delivery; a later refresh warning does not undo acceptance. The in-memory receipt records the actor and revision, not the reply text.
+
+**Idle supervision** is separate from waits and toasts. The inbox tracks notified and surfaced IDs independently and forgets removed IDs. A coalesced `setImmediate` callback rechecks manager, navigation, mode, idle state and queued input before sending a hidden supervision message identifying workers, not question text. Interactive team mode allows up to three automatic starts per user turn. Abort or detach stops them.
 
 ### Verification evidence
 
@@ -270,18 +286,20 @@ prompt accepted
   → agent_end                 (loop boundary; remain running)
   → get_state isStreaming=false / compaction / retry / continuation
                                 (remain running)
-  → agent_settled             (awaitingSettlement=false; idle)
+  → agent_settled             (awaitingSettlement=false; idle on success)
 ```
 
 `awaitingSettlement` is an internal `WorkerRuntimeRecord` guard. It is deliberately absent from `WorkerRuntimeState`, public status/result unions, persistence snapshots, and project config. While the guard is set, a `get_state` refresh with `isStreaming: false` remains `running`; refresh cannot bypass settlement and expose early completion.
 
 Terminal failures take precedence over successful settlement. Abort, fatal RPC/transport error, prompt rejection, and process exit clear the guard and set `aborted`, `error`, or `exited`; a late `agent_settled` cannot overwrite those statuses. Pi's `extension_error` is different: it normalizes to the diagnostic-only `worker_extension_error`, records the error for inspection, and leaves the settlement guard and live RPC session intact. A later valid `agent_settled` can therefore complete that run successfully. The first valid settlement clears the guard and emits the selected terminal status. Duplicate `agent_settled` events and other idle events received without an active guard are ignored, so one prompt cycle produces at most one successful completion transition.
 
-This timing carries through the control plane. Between `agent_end` and `agent_settled`, `wait_for_agents` cannot return `all_terminal`, `agent_result` is not terminal-ready, completion notifications do not fire, and `reuseWorkerId` is rejected because the worker is still `running`. After settlement, waits can resolve `all_terminal`, the result is ready, one completion notification can fire, and the live idle RPC session becomes eligible for same-settings reuse. Relay wake behavior is independent and remains available while the worker runs.
+While the run remains active, output is provisional: no `all_terminal`, terminal toast or reuse. A decision can wake the orchestrator during this interval.
+
+**Settlement ends the run, not necessarily the task.** An idle worker may lack a usable `<final_answer>` or still need a decision. Check `agent_result` and pending questions before handoff. Pending decisions do not prevent settlement, but they block reuse and suppress terminal toasts. A targeted reply can wake the same task; that starts a new answer generation.
 
 ### The starting → idle race (and why `worker_state` guards it)
 
-The initial `refreshState` fires before `promptWorker` is called, so the RPC session reports `isStreaming: false`. Naively that maps to `idle`, which is terminal and would trigger a "worker finished" toast before the worker has done anything. `applyNormalizedEvent`'s `worker_state` branch keeps a `starting` worker as `starting` while `isStreaming` is false. `flushTerminalNotifications` re-checks each queued entry's current status before firing the batched toast so any race that slips past is dropped.
+The initial `refreshState` fires before `promptWorker` is called, so the RPC session reports `isStreaming: false`. Naively that maps to `idle`, which is terminal and would trigger a "worker finished" toast before the worker has done anything. `applyNormalizedEvent`'s `worker_state` branch keeps a `starting` worker as `starting` while `isStreaming` is false. `flushWorkerNotifications` also [checks current status](#notifications) before showing a batch.
 
 ### Close vs cancel vs prune
 
@@ -290,7 +308,7 @@ Three verbs with different intents. Don't conflate them.
 | Verb | Target status | What it does | Final status |
 |---|---|---|---|
 | `/team-stop` (cancel path) | non-terminal (`starting`, `running`) | Aborts the active stream and SIGTERMs the worker process. | `exited` (or `aborted` if the abort raced) |
-| `/team-stop` (close path) | reusable (`idle`, `waiting_followup`) | Disposes the live RPC handle, sets the `closing` flag so `worker_exit` lands as `exited` not `aborted`. | `exited` |
+| `/team-stop` (close path) | live `idle` or `waiting_followup` | Disposes the live RPC handle, sets the `closing` flag so `worker_exit` lands as `exited` not `aborted`. | `exited` |
 | overlay `[p]` prune | terminal (`idle`, `completed`, `aborted`, `error`, `exited`) | Calls `WorkerManager.removeWorker` (which closes any leftover live handle for `idle`/`waiting_followup` entries), unsubscribes RPC listeners, folds the worker's usage into `prunedWorkerUsageTotals`, then drops the registry entry. | (entry removed) |
 
 Voluntary close and session disposal end stdin and allow 1,250 ms for Pi cleanup. Explicit cancellation and failed launches skip this grace period. POSIX process groups then receive TERM and, after 250 ms, KILL if needed, including survivors of an exited wrapper. An early POSIX wrapper exit does not shorten the group's remaining grace. Windows first gives a local Windows PowerShell helper 2,500 ms to assign the live root and existing descendants to a Job Object. It pins handles, checks the root against its recorded spawn time and validates child creation against parent and snapshot times. A fresh process snapshot after each growing pass catches grandchildren created before their parent joined the job. Ownership requires a stable pass within the same setup deadline. Ambiguous identities or exits during discovery release the helper without terminating its job. Only after ownership succeeds does it send EOF; after grace it allows 500 ms for job termination, even if the wrapper already exited. Setup failure or forced cancellation uses `taskkill /T /F` on the live root (500 ms, then direct fallback), never a saved orphan PID. Including a final 500 ms exit wait, POSIX and Windows disposal budgets are 2,000 and 5,250 ms respectively; manager deadlines add 250 ms. Repeated disposal shares one promise.
@@ -373,7 +391,10 @@ This is a lightweight growth guarantee, not file compaction. Pi JSONL sessions a
 
 ## Routing mode
 
-`TeamManager.routingMode` is `"team"` or `"solo"`. It gates `delegate_task`, replaces the full team contract, catalog and runtime notes with a short solo directive and existing-worker controls, and collapses the widget to a single `Pi Agents Team — solo` line when workers are tracked (or hides the widget entirely when none are). The bottom status line shows solo routing explicitly (`Orchestrator · Solo · Working...` / `Orchestrator · Solo · Idle`) and otherwise reports `Orchestrator · Working...` or `Orchestrator · Idle`, followed by a rotating app tip such as `Tip: Use /team to view workers`. `Working...` is set while the visible orchestrator turn is active, and also while worker/relay activity keeps the team surface active. `setRoutingMode` emits `state_change` so the extension's listener re-renders without reload.
+`TeamManager.routingMode` is `"team"` or `"solo"`. Switching to solo disables delegation and automatic supervision. Pi replaces the team contract, role catalog and runtime notes with a short directive and controls for existing workers. `setRoutingMode` emits `state_change` so the UI updates without a reload.
+
+- **Widget:** Solo keeps pending questions visible. Otherwise the widget shows `Pi Agents Team — solo` when workers are tracked and hides when none are tracked.
+- **Status line:** In either mode, a user escalation takes priority: `Awaiting you · Reply in chat or /team reply`. Otherwise Pi shows `Working...` during orchestrator, worker or decision activity and `Idle` between tasks, with a solo label when applicable and a rotating tip.
 
 The initial mode is derived once per `session_start` from the loaded config:
 
@@ -393,7 +414,7 @@ Routing only narrows behavior. It does not stop live workers; `agent_status`, `a
 
 Slash commands are supervision controls, not alternate chat channels:
 
-- `/team`, `/team <worker-id>` and `/team worktrees` (explicit owned checkout cleanup)
+- `/team` (dashboard), `/team <worker-id>` (Inspect), `/team reply` (answer a pending question) and `/team worktrees` (explicit checkout cleanup)
 - `/team-enable on|off` (session-only by default; `--local` / `--global` to persist)
 - `/team-steer <id|all> [--running-only] [--queue] <message>`: `all --running-only` rechecks eligibility before each RPC. Per-target receipts distinguish skipped targets, explicit rejections, accepted sends and uncertain transport or refresh outcomes.
 - `/team-stop <id|all>`
@@ -419,6 +440,7 @@ Internal worker prompts are packaged for runtime use only: `prompts/orchestrator
 `openTeamDashboardOverlay` (`src/ui/overlay.ts`):
 
 - **Top tab bar.** `Workers / Inspect / Console / Cost` with `1`–`4` hotkeys and `tab` / `shift+tab` cycling. The bar appends a `solo` badge when `teamManager.routingMode === "solo"`.
+- **Decisions.** In Workers and Inspect, Enter replies to a live question before opening details. Use `d` to inspect without replying. Esc cancels the draft. Ordinary messages and steers leave decisions pending.
 - **Footer actions.** Navigation hints and common actions appear in the footer. `?` expands shortcuts for the current view and agent status; existing hotkeys still work while hidden. In Console, `r` toggles Activity / Raw; elsewhere it refreshes. Worker actions call `TeamManager`. `s` and `m` open an inline input; `enter` submits, `esc` cancels. `n` opens a local draft with a scrollable preview. Both reuse the dashboard frame and row budget, replacing the tabs with the return view while the editor owns input. The preview reads copies of live reservations from `TeamManager`; only a typed write conflict can offer an override, confirmed separately and revalidated on retry.
 - **Cleanup warning.** `p` still routes through `TeamManager.pruneTerminalWorkers`. For terminal agents with pending questions, review steps or required checks, the overlay first shows the consequences and requires uppercase `P` after rendering the complete warning. Esc cancels. The overlay pins worker/task IDs when the warning opens and rechecks them on redraw and confirmation. A changed set requires a new warning.
 - **Right-side panel.** Pi limits the 80% width (68-column minimum) to the available terminal. At 80 inner cells, `Workers` shows the selected agent’s preview beside the task list. Below that it stacks the preview underneath, prioritizing the selection on very short terminals. Only the list scrolls. Inspect and Console use the full panel.
@@ -448,12 +470,11 @@ Task attribution tracks only the first task ID per live worker and a shared in-m
 Extension listeners issue these notifications:
 
 - **Worker budget.** An optional positive USD threshold latches once per session on a state change, including late usage. Replay seeds the latch silently. Hidden costs disable the listener's warning path.
-
-- **Terminal transitions.** When one or more workers flip to a terminal status, the listener batches them through a 400 ms debounce and emits one toast (`✓ N workers finished: w1, w2…`). The batch is filtered against current status at flush time to avoid spurious "finished" messages from transient state.
-- **New relay questions.** The listener emits a warning toast with a truncated preview for each newly observed relay reference with a non-empty question. Placeholder and whitespace-only questions are suppressed.
+- **Worker starts and stops.** A shared 400 ms debounce batches starts and terminal transitions separately. A first sighting in `starting` or `running` qualifies for a start toast only if still in either state at flush. Waking a known worker is not another start. A transition into a terminal state qualifies only if still terminal with no pending questions at flush. Clearing a question alone does not queue a new transition.
+- **User escalation.** A nonblank question triggers one warning per pending `relayId` only when marked `awaitingUser`. Routine decisions do not toast. The listener forgets the ID when it leaves the relay queue.
 - **Thinking clamp.** When `WorkerManager` emits `thinking_clamped`, the event listener emits one warning toast for the worker/requested/effective tuple. This surfaces Pi's silent model-family clamp without changing worker liveness.
 
-All are UI-only. The orchestrator prompt explicitly instructs the model to ignore them, because `wait_for_agents` already surfaces terminal transitions and relay wakes as a tool result.
+Toasts are UI-only. They neither consume decisions nor start orchestrator turns.
 
 ### Spinner animation
 
