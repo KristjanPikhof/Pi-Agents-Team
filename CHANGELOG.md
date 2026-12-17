@@ -10,6 +10,11 @@ Open `/team`, press `n` and describe the job. Press Enter to preview the suggest
 - **Verified** adds an independent reviewer for edits. You approve each local check separately. If the reviewer finds a problem, the team can make one round of fixes and check again.
 - If two agents need to edit the same files, you can narrow the file list, wait or explicitly approve the overlap.
 
+### Answering agent questions
+
+- **Awaiting orchestrator** means the orchestrator handles the decision, including for tasks you start from `/team`. **Awaiting you** means it needs your permission or a choice only you can make.
+- Reply in chat through the orchestrator, or use `/team reply` to answer an agent directly. In `/team`, press Enter on a pending question to reply, `d` to inspect it or Esc to leave it open.
+
 ### Dashboard and plans
 
 - `/team` lists questions and errors first. Select a task to see what the agent did most recently.
@@ -19,12 +24,15 @@ Open `/team`, press `n` and describe the job. Press Enter to preview the suggest
 
 ### Costs
 
+- In interactive team mode, unanswered questions can wake the idle orchestrator up to three times between user prompts. These turns can incur charges. Use `/team-enable off` to disable automatic wake-ups without stopping existing agents.
 - The team total updates when agents finish and before you remove them. Idle agents can still incur cache warming charges.
 - Budget alerts warn you but don't stop spending.
 - Optional reporting sends some agent costs to Pi. Adding the team total to Pi's total would count those charges twice.
 
 ### Fixes
 
+- The orchestrator now sees questions raised before it started waiting. Agents with unanswered questions can't be reused for another task.
+- Worker scope paths starting with `~/` now resolve from your home directory. A bare `~` means your entire home directory. Use `./~` for a folder literally named `~`. Existing permission checks still apply.
 - Reused agents keep answers separate for each task. If an agent replaces a pending question, the orchestrator now sees the new one right away.
 - Broadcasts distinguish **Failed** from **Uncertain**. If delivery is uncertain, check the agent before resending.
 - The dashboard can reuse rows that Pi has already drawn. It labels saved summaries separately from live results.
