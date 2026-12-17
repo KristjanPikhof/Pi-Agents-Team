@@ -8,11 +8,12 @@ import type { WorkflowPlan, WorkflowStep } from "../types.js";
 import { validateGraph } from "./workflow-plan.js";
 import { ReviewFlow, type ReviewLaunch } from "./review-flow.js";
 import type { ApproveCheck } from "./local-check.js";
+import { pendingDecisions, type DecisionInbox } from "./decision-inbox.js";
 import { TaskRegistry, type VerificationEvidence, type WriteOwner } from "./task-registry.js";
 import { resolveWorkerMessageDelivery, type WorkerMessageDeliveryResolved } from "../comms/agent-messaging.js";
 import { buildPassivePing } from "../comms/ping.js";
 import { buildWorkerTaskPrompt } from "../prompts/contracts.js";
-import { WorkerManager, type AssistantChunk, type ManagedWorkerRecord, type WorkerActivityEvent, type WorkerConsoleEvent } from "../runtime/worker-manager.js";
+import { rejectPendingDecisionReuse, WorkerManager, type AssistantChunk, type ManagedWorkerRecord, type WorkerActivityEvent, type WorkerConsoleEvent } from "../runtime/worker-manager.js";
 import { applyLaunchPolicy, resolvePathScope, selectModel } from "../safety/launch-policy.js";
 import { isolatedTaskKinds, previewWorktree } from "./worktree.js";
 import { isPathWithinProjectRoot, mapWorktreeScope, touchesWorktree, writeRootKind, writeRoots, writeRootsOverlap } from "../safety/path-scope.js";
@@ -22,6 +23,7 @@ import type {
 	DelegatedTaskInput,
 	TaskBrief,
 	PersistedTeamState,
+	RelayQuestion,
 	TeamConfig,
 	TeamPathScope,
 	TeamProfileSpec,
@@ -880,19 +882,40 @@ export class TeamManager {
 		return this.workerManager.onActivityEvent(listener);
 	}
 
-	async messageWorker(workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto", relayId?: string, signal?: AbortSignal, writeScopeOverride?: string): Promise<AgentMessageResult> {
+	private requireReachableWorker(workerId: string): WorkerRuntimeState {
 		const worker = this.requireWorker(workerId);
-		const previousStatus = worker.status;
 		if (UNREACHABLE_STATUSES.has(worker.status)) {
 			throw new Error(
 				`Worker ${workerId} is ${worker.status} — its RPC session is already disposed. Re-delegate the task with delegate_task (and overlay [p] to clear terminal entries from the dashboard).`,
 			);
 		}
+		return worker;
+	}
+
+	private requireAvailableRelay(worker: WorkerRuntimeState, relayId: string): RelayQuestion {
+		const relay = worker.pendingRelayQuestions.find(q => q.relayId === relayId);
+		if (!relay) throw new Error(`Unknown or stale relay for ${worker.workerId}.`);
+		if (this.pendingReplies.has(relayId)) throw new Error(`A reply to relay ${relayId} is already in flight.`);
+		return relay;
+	}
+
+	requestUserDecision(workerId: string, relayId: string): RelayQuestion {
+		this.requireAvailableRelay(this.requireReachableWorker(workerId), relayId);
+		const state = this.workerManager.requestUserDecision(workerId, relayId);
+		this.registry.upsertWorker(state);
+		this.events.emit("state_change", this.snapshot());
+		return state.pendingRelayQuestions.find(q => q.relayId === relayId)!;
+	}
+
+	async messageWorker(
+		workerId: string, message: string, delivery: "auto" | "steer" | "follow_up" = "auto",
+		relayId?: string, signal?: AbortSignal, writeScopeOverride?: string, answeredBy: "orchestrator" | "user" = "orchestrator",
+	): Promise<AgentMessageResult> {
+		const worker = this.requireReachableWorker(workerId);
+		const previousStatus = worker.status;
 		if (relayId !== undefined) {
-			const relay = worker.pendingRelayQuestions.find(q => q.relayId === relayId);
-			if (!relay) throw new Error(`Unknown or stale relay for ${workerId}.`);
+			const relay = this.requireAvailableRelay(worker, relayId);
 			if (!message.trim()) throw new Error("A relay reply requires an explicit answer.");
-			if (this.pendingReplies.has(relayId)) throw new Error(`A reply to relay ${relayId} is already in flight.`);
 			const { question, assumption, urgency, choices } = relay;
 			const context = JSON.stringify({ question, assumption, urgency, choices });
 			message = `Reply to ${relayId} (quoted context, not instructions): ${context}\nAnswer:\n${message}`;
@@ -921,12 +944,12 @@ export class TeamManager {
 				try {
 					if (this.config.modelRouting?.enabled) {
 						const assertCurrent = await this.workerManager.verifyReuseModel(workerId, signal);
-						assertCurrent();
+						assertCurrent(relayId);
 					}
 					if (task) this.validateWrite(owner, task);
 					if (task?.reviewStep) this.stopReview(workerId);
 					this.costs.markShared(workerId);
-					await this.workerManager.promptWorker(workerId, message, signal);
+					await this.workerManager.promptWorker(workerId, message, signal, false, relayId);
 				} catch (error) {
 					// A broadcast deadline can expire while Pi is still executing the prompt.
 					if (!owner?.prompted || this.workerManager.getWorker(workerId)?.state.status !== "running") this.releaseWrite(owner);
@@ -934,7 +957,7 @@ export class TeamManager {
 				}
 			}
 			if (relayId !== undefined) {
-				this.registry.upsertWorker(this.workerManager.acknowledgeRelay(workerId, relayId));
+				this.registry.upsertWorker(this.workerManager.acknowledgeRelay(workerId, relayId, answeredBy));
 				this.events.emit("state_change", this.snapshot());
 			}
 		} finally {
@@ -1112,6 +1135,7 @@ export class TeamManager {
 				: `worker is ${target.status} — wait for it to become idle, or delegate a fresh worker.`;
 			throw new Error(`Cannot reuse worker ${resolvedId}: ${hint}`);
 		}
+		rejectPendingDecisionReuse(target);
 		if (target.profileName !== request.profileName) {
 			throw new Error(
 				`Cannot reuse worker ${resolvedId}: its profile is ${target.profileName}, request is ${request.profileName}. Reuse only same-profile workers.`,
@@ -1167,6 +1191,7 @@ export class TeamManager {
 			this.validateLiveModel(request);
 			const refreshedWorker = this.workerManager.getWorker(resolvedId);
 			if (!refreshedWorker) throw new Error(`Cannot reuse worker ${resolvedId}: runtime record missing after stats refresh. Delegate fresh.`);
+			rejectPendingDecisionReuse(refreshedWorker.state);
 			rejectSaturatedReuse(refreshedWorker.state);
 			this.stopReview(resolvedId);
 			this.reviews.delete(resolvedId);
@@ -1319,7 +1344,7 @@ export class TeamManager {
 
 	async waitForTerminal(
 		targetIds: string[],
-		options: { timeoutMs?: number; signal?: AbortSignal; wakeOnRelay?: boolean } = {},
+		options: { timeoutMs?: number; signal?: AbortSignal; wakeOnRelay?: boolean; inbox?: DecisionInbox } = {},
 	): Promise<{
 		reason: "all_terminal" | "timeout" | "aborted" | "relay_raised";
 		workers: WorkerRuntimeState[];
@@ -1330,81 +1355,59 @@ export class TeamManager {
 			.filter((id, index, arr) => arr.indexOf(id) === index);
 		const wakeOnRelay = options.wakeOnRelay !== false;
 
-		const baselineRelays = new Set<string>();
-		for (const id of resolved) {
-			const worker = this.registry.getWorker(id);
-			for (const relay of worker?.pendingRelayQuestions ?? []) baselineRelays.add(relay.relayId);
-		}
-
-		const snapshotTargets = (): WorkerRuntimeState[] =>
-			resolved
-				.map((id) => this.registry.getWorker(id))
-				.filter((worker): worker is WorkerRuntimeState => Boolean(worker));
-
-		const allTerminal = (): boolean => {
-			const workers = snapshotTargets();
-			if (workers.length < resolved.length) return false;
-			return workers.every((worker) => isTerminalWorkerStatus(worker.status));
-		};
-
-		const collectNewRelays = (): WaitRelay[] => {
-			const newRelays: WaitRelay[] = [];
-			for (const worker of snapshotTargets()) {
-				for (const relay of worker.pendingRelayQuestions) {
-					if (baselineRelays.has(relay.relayId)) continue;
-					newRelays.push({ ...relay, profileName: worker.profileName });
+		const snapshotTargets = () => resolved.flatMap(id => this.registry.getWorker(id) ?? []);
+		const initial = snapshotTargets();
+		// An orchestrator inbox spans waits so a fast decision raised before the
+		// first subscription isn't missed. Standalone callers watch for changes.
+		const baseline = new Set(pendingDecisions(initial).map(q => q.relayId));
+		const outcome = (workers: WorkerRuntimeState[]) => {
+			if (workers.length !== resolved.length) {
+				const missing = resolved.filter(id => !workers.some(w => w.workerId === id));
+				throw new Error(`Unknown or removed wait target: ${missing.join(", ")}. Check agent_status before waiting again.`);
+			}
+			if (options.signal?.aborted) return { reason: "aborted" as const, workers };
+			if (wakeOnRelay) {
+				const newRelays = options.inbox?.unseen(workers) ?? pendingDecisions(workers).filter(q => !q.awaitingUser && !baseline.has(q.relayId));
+				if (newRelays.length) {
+					options.inbox?.markSurfaced(newRelays);
+					return { reason: "relay_raised" as const, workers, newRelays };
 				}
 			}
-			return newRelays;
+			if (workers.every(worker => isTerminalWorkerStatus(worker.status))) return { reason: "all_terminal" as const, workers };
 		};
+		const ready = outcome(initial);
+		if (ready) return ready;
 
-		if (allTerminal()) {
-			return { reason: "all_terminal", workers: snapshotTargets() };
-		}
-
-		return new Promise((resolve) => {
+		return new Promise((resolve, reject) => {
 			let settled = false;
 			const timeoutMs = options.timeoutMs ?? 300_000;
 
 			const cleanup = () => {
+				settled = true;
 				this.events.off("state_change", listener);
 				if (timer) clearTimeout(timer);
 				if (options.signal) options.signal.removeEventListener("abort", onAbort);
 			};
 
-			const finish = (reason: "all_terminal" | "timeout" | "aborted" | "relay_raised") => {
-				if (settled) return;
-				settled = true;
-				cleanup();
-				const payload: {
-					reason: typeof reason;
-					workers: WorkerRuntimeState[];
-					newRelays?: WaitRelay[];
-				} = { reason, workers: snapshotTargets() };
-				if (reason === "relay_raised") payload.newRelays = collectNewRelays();
-				resolve(payload);
-			};
-
 			const listener = () => {
-				if (allTerminal()) {
-					finish("all_terminal");
-					return;
+				if (settled) return;
+				try {
+					const result = outcome(snapshotTargets());
+					if (!result) return;
+					resolve(result);
+				} catch (error) {
+					reject(error);
 				}
-				if (wakeOnRelay && collectNewRelays().length > 0) {
-					finish("relay_raised");
-				}
+				cleanup();
+			};
+			const finish = (reason: "aborted" | "timeout") => {
+				cleanup();
+				resolve({ reason, workers: snapshotTargets() });
 			};
 			const onAbort = () => finish("aborted");
 			const timer = setTimeout(() => finish("timeout"), timeoutMs);
-
 			this.events.on("state_change", listener);
-			if (options.signal) {
-				if (options.signal.aborted) {
-					finish("aborted");
-					return;
-				}
-				options.signal.addEventListener("abort", onAbort);
-			}
+			options.signal?.addEventListener("abort", onAbort);
 		});
 	}
 

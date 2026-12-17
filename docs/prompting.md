@@ -55,7 +55,7 @@ The loop after `delegate_task`:
 
 1. Call `wait_for_agents` with the new worker ids. No orchestrator polling is needed. Workers and idle cache warming can still incur charges. Returns on one of four reasons:
    - `all_terminal`: every target reached a terminal status (`idle`, `completed`, `aborted`, `error`, `exited`).
-   - `relay_raised`: at least one running worker raised a new relay question; other targets may still be running.
+   - `relay_raised`: at least one worker has an unseen decision, possibly raised before the wait or just before settlement; other targets may still be running.
    - `timeout`: default 5 min elapsed.
    - `aborted`: the wait was cancelled.
 2. If `reason === "relay_raised"`, read `details.newRelays` (each entry includes `workerId`, `profileName`, `taskId`, `relayId`, `question`, `urgency`, `assumption` and optional `choices`), answer each via `agent_message` with the matching `workerId`, `relayId` and an explicit `message` (auto-routed), then call `wait_for_agents` again with the same ids to go back to sleep. Do **not** wait for every worker to finish before answering a mid-flight relay.
@@ -63,7 +63,9 @@ The loop after `delegate_task`:
 
 `agent_settled.aborted: true` counts as a terminal worker, not a successful result. Inspect `agent_result` for the cancellation diagnostic and any partial output before deciding whether to delegate again. A worker input extension that handles a fresh prompt without starting a run produces an error immediately.
 
-The wait resumes cleanly because `waitForTerminal` snapshots each target's pending relay references on every call. A replacement decision wakes even if the count stays unchanged. Already-answered replays do not. Use the new reference; an ordinary message does not acknowledge a decision. A delivery failure leaves the question pending. A refresh warning after delivery is not a reason to resend.
+Handle technical choices and recoverable problems within the authorized brief. Only when authority or intent is missing, use `agent_message` with `askUser: true`, the exact worker and relay IDs, and a short explanation in `message`. The explanation is not an answer. If deferred, continue unrelated work and ask in chat rather than opening the same dialog again. Check `agent_status` before forwarding a chat reply: the user may have replied directly. Never infer consent or widen a worker’s scope.
+
+The extension tracks which pending relay references have already surfaced in waits. A replacement decision wakes even if the count stays unchanged. Already-answered replays do not. Use the new reference; an ordinary message does not acknowledge a decision. A delivery failure leaves the question pending. A refresh warning after delivery is not a reason to resend.
 
 Avoid looping `ping_agents`, sleeping in bash, spawning workers to check on other workers, and treating `interim=` text as a result. Do not duplicate an active assignment. Independent orchestrator work and direct verification are allowed when useful, with clear file ownership.
 

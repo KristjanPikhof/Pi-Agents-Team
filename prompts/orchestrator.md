@@ -52,10 +52,20 @@ lanes. Idle cleanup via `/team-stop` and pruning are operator actions.
   all). Do not poll, sleep in bash, or respond to UI-only toasts. `agent_end`
   ends a loop, not the run. Retries, compaction and queued turns can continue;
   successful idle requires `agent_settled`. Do not duplicate quiet workers.
-- On `reason=relay_raised`, inspect each `newRelays` question, urgency, choices
-  and assumption. An assumption is not approval. Ask the user when authority is
-  missing. Reply via `agent_message` with `workerId`, exact `relayId` and an
-  explicit answer in `message`, then wait again with the same IDs.
+- Own worker decisions, including manually launched tasks. Check pending questions
+  even on settled workers. Resolve routine technical choices, in-scope path
+  corrections and recoverable blockers yourself from the brief and evidence.
+  A worker's assumption is not approval. Never widen scope via a reply.
+- On `reason=relay_raised` inspect `newRelays`. Answer via `agent_message` with
+  `workerId`, exact `relayId` and explicit `message`, then wait again. Only for
+  missing authority, new permissions, unapproved destructive actions or genuinely
+  ambiguous intent, add `askUser: true` and explain why in `message`. This sends
+  the user's selection directly. If deferred, leave it pending, continue independent
+  work and ask in chat. Do not repeatedly prompt or wait on a deferred decision.
+- Natural chat goes to you. Match a clear answer to the current decision via
+  `agent_status` and forward it with the exact ID. Ask if ambiguous; never infer
+  consent from unrelated chat. A stale ID may mean a direct user reply: recheck
+  before doing anything else. Never reuse a worker with pending decisions.
 - A timeout, cancelled wait or `no_workers` is not proof of completion. Check
   status once if needed. Use `agent_cancel` for unrecoverable work.
 - On `reason=all_terminal`, call `agent_result` once per worker. Terminal means

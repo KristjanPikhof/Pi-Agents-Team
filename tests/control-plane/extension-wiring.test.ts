@@ -255,7 +255,7 @@ test("extension registers control-plane tools and operator commands", () => {
 	const optionalParameters: Record<string, string[]> = {
 		delegate_task: ["plan", "cwd", "reviewerProfile", "acceptanceCriteria", "requiredChecks", "contextHints", "expectedOutput", "pathScopeRoots", "pathScopeAllowWrite", "skills", "model", "reuseWorkerId", "writeScopeOverride"],
 		agent_status: ["workerId"],
-		agent_message: ["delivery", "relayId", "writeScopeOverride"],
+		agent_message: ["delivery", "relayId", "askUser", "writeScopeOverride"],
 		ping_agents: ["workerIds", "mode"],
 		wait_for_agents: ["workerIds", "timeoutMs", "wakeOnRelay"],
 	};

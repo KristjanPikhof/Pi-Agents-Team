@@ -6,6 +6,7 @@ import {
 	buildAgentToolCallTitle,
 	buildWorkerActionHint,
 	formatProfileLabel,
+	formatRelayToast,
 	formatWorkerDisplayId,
 	formatWorkerIdListSuffix,
 	formatWorkerLabel,
@@ -73,15 +74,27 @@ test("attention priority and primary action copy are centralized", () => {
 		pendingRelayQuestions: [{ relayId: "r1", workerId: "w1", taskId: "t1", question: "Need input?", assumption: "Use default", urgency: "high", createdAt: 3 }],
 	});
 	assert.equal(getWorkerAttentionPriority(relayWorker), "needs_reply");
-	assert.equal(getWorkerAttentionDisplay("needs_reply").label, "Needs reply");
-	assert.equal(getWorkerPrimaryAction(relayWorker), "Answer relay");
-	assert.equal(buildWorkerActionHint(relayWorker), "Needs reply: Answer relay");
+	assert.equal(getWorkerAttentionDisplay("needs_reply").label, "Decisions");
+	assert.equal(getWorkerPrimaryAction(relayWorker), "Awaiting orchestrator");
+	assert.equal(buildWorkerActionHint(relayWorker), "Decisions: Awaiting orchestrator");
+	relayWorker.status = "idle";
+	relayWorker.finalAnswer = "done";
+	assert.equal(formatWorkerStatusLabel(relayWorker), "Idle");
+	assert.equal(getWorkerStatusGlyph(relayWorker), "?");
+	relayWorker.pendingRelayQuestions[0]!.awaitingUser = true;
+	assert.equal(getWorkerPrimaryAction(relayWorker), "Reply in chat or /team");
 
 	assert.equal(getWorkerAttentionDisplay("in_progress").label, "Working");
 	assert.equal(getWorkerAttentionDisplay("completed_or_idle").label, "Done");
 	assert.equal(getWorkerAttentionPriority(makeWorker({ status: "error", error: "boom" })), "needs_recovery");
 	assert.equal(getWorkerPrimaryAction(makeWorker({ status: "waiting_followup" })), "Send follow-up");
 	assert.equal(getWorkerPrimaryAction(makeWorker({ status: "idle", finalAnswer: "done" })), "Review result");
+});
+
+test("human escalation toast sanitizes worker fields and bounds the preview without clipping the reply cue", () => {
+	const toast = formatRelayToast({ workerId: "w1\r", profileName: "\x1b[2Jfixer" }, `Choose\n\x1b]52;c;secret\x07${"界".repeat(120)}`);
+	assert.match(toast, /^Awaiting you · w1 \(fixer\): Choose 界+… · Reply in chat or \/team$/);
+	assert.ok(visibleWidth(toast.split(": ")[1]!.split(" · ")[0]!) <= 120);
 });
 
 test("display grammar strings are visible-width safe primitives for truncation callers", () => {

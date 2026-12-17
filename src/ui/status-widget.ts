@@ -3,7 +3,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { type PersistedTeamState, type WorkerRuntimeState, type WorkerStatus } from "../types.js";
 import { aggregateWorkerUsage, hasWorkerUsage } from "../usage.js";
 import { buildRosterSections } from "./dashboard.js";
-import { areAllWorkersFinished, formatProfileLabel, formatWorkerDisplayId, formatWorkerStatusLabel, getWorkerAttentionColor, getWorkerAttentionDisplay, getWorkerAttentionPriority, getWorkerPrimaryAction, getWorkerStatusGlyph } from "./display-grammar.js";
+import { RELAY_REPLY_HINT, prioritizedRelays, relayOwnerLabel, areAllWorkersFinished, formatProfileLabel, formatWorkerDisplayId, formatWorkerStatusLabel, getWorkerAttentionColor, getWorkerAttentionDisplay, getWorkerAttentionPriority, getWorkerPrimaryAction, getWorkerStatusGlyph } from "./display-grammar.js";
 import { bold as legacyBold, sanitizeTerminalText, themedPalette, type ThemedPalette } from "./theme.js";
 import { formatCacheUsage, formatCacheUsageWithHit, formatCompactTokenCount } from "./usage-format.js";
 
@@ -54,6 +54,10 @@ export function buildTeamStatusLine(
 	theme?: Theme,
 	width = HEADER_WIDTH,
 ): string {
+	if (state.relayQueue.some(q => q.awaitingUser)) {
+		const line = `Awaiting you · Reply in chat or /team reply`;
+		return truncateToWidth(theme ? themedPalette(theme).warning(line) : line, width);
+	}
 	const activityPlain = orchestratorWorking || hasActiveOrchestratorWork(state) ? "Working..." : "Idle";
 	const status = routingMode === "solo" ? `Orchestrator · Solo · ${activityPlain}` : `Orchestrator · ${activityPlain}`;
 	if (!theme) return truncateToWidth(tip ? `${status} · Tip: ${tip}` : status, width);
@@ -92,7 +96,7 @@ function buildCountsLine(state: PersistedTeamState, palette: ThemedPalette, widt
 	for (const worker of Object.values(state.activeWorkers)) {
 		const attention = getWorkerAttentionPriority(worker);
 		if (attention === "needs_reply") {
-			counts.relay += 1;
+			counts.relay += worker.pendingRelayQuestions.length;
 			continue;
 		}
 		if (attention === "needs_recovery") {
@@ -127,7 +131,7 @@ function buildCountsLine(state: PersistedTeamState, palette: ThemedPalette, widt
 
 	const parts: string[] = [];
 	const relayCount = Math.max(counts.relay, state.relayQueue.length);
-	if (relayCount) parts.push(palette.warning(`? ${relayCount} ${relayCount === 1 ? "needs" : "need"} reply`));
+	if (relayCount) parts.push(palette.warning(`? ${relayCount} decision${relayCount === 1 ? "" : "s"}`));
 	if (counts.recovery) parts.push(palette.danger(`✗ ${counts.recovery} ${counts.recovery === 1 ? "needs" : "need"} recovery`));
 	if (counts.running) parts.push(palette.accent(`▶ ${counts.running} running`));
 	if (counts.starting) parts.push(palette.accent(`◌ ${counts.starting} starting`));
@@ -184,7 +188,8 @@ function buildWorkerLines(workers: WorkerRuntimeState[], frame: number, now: num
 		const attention = getWorkerAttentionPriority(worker);
 		const color = getWorkerAttentionColor(attention, palette);
 		const urgent = attention === "needs_reply" || attention === "needs_recovery";
-		const label = urgent ? getWorkerAttentionDisplay(attention).label : formatWorkerStatusLabel(worker);
+		const [first, ...others] = prioritizedRelays(worker);
+		const label = first ? relayOwnerLabel(first) : urgent ? getWorkerAttentionDisplay(attention).label : formatWorkerStatusLabel(worker);
 		const title = buildWorkerTitle(worker);
 		const identity = workerIdentity(worker, palette);
 		const prefix = `${color(statusGlyph(worker, frame))} ${wide ? truncateToWidth(identity, identityWidth, "…", true) : identity}`;
@@ -196,12 +201,22 @@ function buildWorkerLines(workers: WorkerRuntimeState[], frame: number, now: num
 		const elapsed = formatElapsed(end - (worker.currentTask?.createdAt ?? worker.startedAt));
 		const row = `${prefix}  ${content}`;
 		if (urgent && visibleWidth(row) + visibleWidth(elapsed) + 1 > width) {
-			lines.push(truncateToWidth(`${color(formatWorkerDisplayId(singleLine(worker.workerId)))} ${content}`, width));
+			const id = color(formatWorkerDisplayId(singleLine(worker.workerId)));
+			if (first && visibleWidth(`${id} ${content}`) > width) lines.push(id, content);
+			else lines.push(truncateToWidth(`${id} ${content}`, width));
 		} else lines.push(alignElapsed(row, elapsed, palette, width));
 		if (!wide && !urgent && title !== label) lines.push(truncateToWidth(`  ${palette.dim(title)}`, width, "…"));
-		if (urgent) {
-			const detail = attention === "needs_reply" ? worker.pendingRelayQuestions[0]?.question : worker.error || getWorkerPrimaryAction(worker);
-			if (detail) lines.push(truncateToWidth(`  ${color(singleLine(detail))}`, width, "…"));
+		if (first) {
+			lines.push(truncateToWidth(`  ${color(singleLine(first.question))}`, width, "…"));
+			if (first.awaitingUser === true) lines.push(color(RELAY_REPLY_HINT));
+			for (const relay of others) {
+				const owner = relayOwnerLabel(relay);
+				const question = singleLine(relay.question);
+				if (width < 32) lines.push(color(owner), color(`  ${question}`));
+				else lines.push(truncateToWidth(color(`${owner}: ${question}`), width, "…"));
+			}
+		} else if (urgent) {
+			lines.push(truncateToWidth(`  ${color(singleLine(worker.error || getWorkerPrimaryAction(worker)))}`, width, "…"));
 		}
 	}
 	return lines;
@@ -238,7 +253,7 @@ export function buildTeamWidgetLines(state: PersistedTeamState, options: WidgetR
 	const palette = widgetPalette(options.theme);
 	const allWorkers = buildRosterSections(state).flatMap((section) => section.workers);
 	const workers = allWorkers.filter((worker) => shouldRenderWorker(worker, now));
-	if (routingMode === "solo") {
+	if (routingMode === "solo" && !workers.some(worker => worker.pendingRelayQuestions.length)) {
 		// In solo mode the status line already says "Pi Agents Team — solo".
 		// Only surface the widget when there is actual worker state worth showing.
 		if (allWorkers.length === 0) return [];
@@ -246,7 +261,7 @@ export function buildTeamWidgetLines(state: PersistedTeamState, options: WidgetR
 	}
 	if (allWorkers.length === 0 && (!displayCost || !buildUsageLine(state, palette, width))) return [];
 
-	const title = palette.accent("Pi Agents Team");
+	const title = palette.accent(routingMode === "solo" ? "Pi Agents Team — solo" : "Pi Agents Team");
 	const counts = buildCountsLine(state, palette, width);
 	const header = `${title} ${palette.dim("·")} ${counts}`;
 	const lines = visibleWidth(header) <= width ? [header] : [truncateToWidth(title, width), counts];

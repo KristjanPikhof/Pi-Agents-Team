@@ -1,8 +1,11 @@
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { compareWorkerIds, type PersistedTeamState, type WorkerRuntimeState } from "../types.js";
+import { compareWorkerIds, type PersistedTeamState, type RelayQuestion, type WorkerRuntimeState } from "../types.js";
 import {
+	RELAY_REPLY_HINT,
 	WORKER_ATTENTION_ORDER,
+	prioritizedRelays,
+	relayOwnerLabel,
 	formatWorkerLabel,
 	formatWorkerStatusLabel,
 	getWorkerAttentionDisplay,
@@ -11,7 +14,7 @@ import {
 	getWorkerPrimaryAction,
 	type WorkerAttentionPriority,
 } from "./display-grammar.js";
-import { themedPalette } from "./theme.js";
+import { sanitizeTerminalText, themedPalette } from "./theme.js";
 import { formatCompactTokenCount } from "./usage-format.js";
 
 export type WorkerAttentionGroup = WorkerAttentionPriority;
@@ -31,16 +34,22 @@ export interface TeamDashboardTextOptions {
 }
 
 function sortWorkers(workers: WorkerRuntimeState[]): WorkerRuntimeState[] {
-	return workers.slice().sort((left, right) => compareWorkerIds(left.workerId, right.workerId));
+	const humanDecision = (worker: WorkerRuntimeState) => worker.pendingRelayQuestions.some(q => q.awaitingUser === true);
+	return workers.slice().sort((left, right) => Number(humanDecision(right)) - Number(humanDecision(left))
+		|| compareWorkerIds(left.workerId, right.workerId));
 }
 
 export function getWorkerAttentionGroup(worker: WorkerRuntimeState): WorkerAttentionGroup {
 	return getSharedWorkerAttentionPriority(worker);
 }
 
+function decisionQuestion(relay: RelayQuestion): string {
+	return sanitizeTerminalText(relay.question).replace(/\s+/g, " ").trim();
+}
+
 export function buildWorkerPrioritySnippet(worker: WorkerRuntimeState): string {
-	const relay = worker.pendingRelayQuestions[0]?.question?.trim();
-	if (relay) return `reply: ${relay}`;
+	const relay = prioritizedRelays(worker)[0];
+	if (relay) return `${relayOwnerLabel(relay)}: ${decisionQuestion(relay)}`;
 	if (worker.error?.trim()) return `recovery: ${worker.error.trim()}`;
 	if (worker.lastSummary?.headline?.trim()) return `headline: ${worker.lastSummary.headline.trim()}`;
 	if (worker.currentTask?.title?.trim()) return `task: ${worker.currentTask.title.trim()}`;
@@ -78,7 +87,8 @@ export function buildCompactTeamSummaryLine(state: PersistedTeamState, theme?: T
 	const palette = theme ? themedPalette(theme) : undefined;
 	const workerCount = Object.keys(state.activeWorkers).length;
 	const mode = palette ? palette.accent(String(state.sessionMode)) : state.sessionMode;
-	const relays = palette ? palette.warning(String(state.relayQueue.length)) : state.relayQueue.length;
+	const count = Math.max(state.relayQueue.length, Object.values(state.activeWorkers).reduce((sum, worker) => sum + worker.pendingRelayQuestions.length, 0));
+	const relays = palette ? palette.warning(String(count)) : count;
 	return `workers ${workerCount} · mode ${mode} · relays ${relays} · ${buildActionSummaryLine(state, theme)}`;
 }
 
@@ -117,10 +127,20 @@ export function buildTeamDashboardLines(
 			: `${section.label} (${section.workers.length})`;
 		lines.push(truncateToWidth(sectionHeader, resolvedWidth));
 		for (const worker of section.workers) {
-			lines.push(truncateToWidth(`- ${formatWorkerLabel(worker)} — ${buildWorkerPrioritySnippet(worker)}`, resolvedWidth, "…"));
-			lines.push(
-				truncateToWidth(`  status: ${worker.status} (${formatWorkerStatusLabel(worker)}) · action: ${getWorkerPrimaryAction(worker)}`, resolvedWidth, "…"),
-			);
+			const label = sanitizeTerminalText(formatWorkerLabel(worker)).replace(/\s+/g, " ");
+			if (worker.pendingRelayQuestions.length) {
+				lines.push(truncateToWidth(`- ${label} — status: ${worker.status}`, resolvedWidth, "…"));
+				for (const relay of prioritizedRelays(worker)) {
+					const owner = relayOwnerLabel(relay);
+					const question = decisionQuestion(relay);
+					if (resolvedWidth < 32) lines.push(truncateToWidth(owner, resolvedWidth), truncateToWidth(`  ${question}`, resolvedWidth, "…"));
+					else lines.push(truncateToWidth(`  ${owner}: ${question}`, resolvedWidth, "…"));
+					if (relay.awaitingUser === true) lines.push(truncateToWidth(RELAY_REPLY_HINT, resolvedWidth));
+				}
+			} else {
+				lines.push(truncateToWidth(`- ${label} — ${buildWorkerPrioritySnippet(worker)}`, resolvedWidth, "…"));
+				lines.push(truncateToWidth(`  status: ${worker.status} (${formatWorkerStatusLabel(worker)}) · action: ${getWorkerPrimaryAction(worker)}`, resolvedWidth, "…"));
+			}
 			if (worker.currentTask?.title) lines.push(truncateToWidth(`  task: ${worker.currentTask.title}`, resolvedWidth, "…"));
 			lines.push(
 				truncateToWidth(

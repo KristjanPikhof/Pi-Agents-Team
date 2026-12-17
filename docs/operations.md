@@ -163,6 +163,12 @@ Both the preview and `/team` use the active Pi theme: accent for work in progres
 
 Command tips rotate in the bottom orchestrator status line, for example `Orchestrator · Idle · Tip: Use /team to view workers`. The line switches to `Working...` while the visible orchestrator turn is active, and also while worker/relay activity is active.
 
+### Answer a decision
+
+The orchestrator handles routine choices, including for tasks started from the dashboard. **Awaiting orchestrator** is informational. **Awaiting you** highlights missing permission or intent. Choose an option or type an answer in the main prompt. Esc leaves the question pending. Answer naturally in chat to go through the orchestrator, or run `/team reply` to send a direct response. With several pending questions, select the exact one. Neither the worker’s assumption nor a dismissed prompt is a decision.
+
+In interactive team mode, previously unseen questions can wake the idle orchestrator, at most three automatic starts between user prompts. These turns can incur charges. Questions are grouped and the notice contains worker IDs, not their words. Solo mode, abort, reload and shutdown suppress automatic starts. If the limit is reached, use normal chat or `/team reply`. A targeted reply clears only the selected question after acceptance. Check Activity for who answered. If the status refresh fails after delivery, don't send it again.
+
 ### Dashboard keys
 
 Inside the `/team` overlay:
@@ -172,7 +178,8 @@ Inside the `/team` overlay:
 | `1` / `2` / `3` / `4` | Jump to Workers / Inspect / Console / Cost |
 | `tab` / `shift+tab` | Cycle tabs |
 | `↑` / `↓` (or `j` / `k`) | Select workers or Activity rows; scroll Inspect, Raw Console, or Cost. Manual navigation pauses follow in Inspect / Console |
-| `enter` | Workers: open Inspect. Inspect: show/hide full task, file-list, and assistant-text details. Console Activity: hide/show the selected row’s details |
+| `enter` | Workers and Inspect: reply to a live decision. Pick a question if prompted, type a reply or use ↑↓ to select an option, then Enter to send. Esc cancels. Otherwise open or toggle details. Console Activity: toggle selected row details. |
+| `d` | Open Inspect or toggle full details without replying. |
 | `PgUp` / `PgDn`, `b` / `space`, `ctrl+u` / `ctrl+d` | Page up / page down. The plain-key aliases are Mac-friendly when Page keys are unavailable |
 | `g` / `G` | Top / bottom. In Inspect / Console, `G` also enables follow at the tail |
 | `f` | Toggle follow mode in Inspect / Console |
@@ -200,7 +207,7 @@ Enter previews the task. Quoted paths display spaces as `\u0020` so they stay vi
 
 **Workers** puts questions and problems above work in progress and finished tasks. Each task shows its title and elapsed time, then the agent, role and status. Time stops at the last observed event when the agent stops. `[reuse]` marks idle or waiting sessions that may be reusable, subject to the normal launch and context checks. Isolated sessions cannot be reused for another task. `>` and a highlighted background mark your selection. Page keys move by the number of agents visible. If there are no tasks, press `n` to start one. In solo mode, close the panel and run `/team-enable on` first.
 
-Use **↑↓** to see a question, error, update or result beside the list, or below it in a narrow terminal. **Recent tools** shows up to three actions, newest update first. For example, `▶ Reading a file` means `read` is running; `✓ Read a file` means that tool finished successfully, not that the whole task passed. `✗` marks a failed tool. Use **3** to see the command, path or output in Console. The shortcut reads **Raw console** if you left it in Raw mode. **Enter** opens Inspect, including the full text of questions. Neither action approves anything.
+Use **↑↓** to see a question, error, update or result beside the list, or below it in a narrow terminal. **Recent tools** shows up to three actions, newest update first. For example, `▶ Reading a file` means `read` is running; `✓ Read a file` means that tool finished successfully, not that the whole task passed. `✗` marks a failed tool. Use **3** to see the command, path or output in Console. The shortcut reads **Raw console** if you left it in Raw mode. **d** opens Inspect, including the full text of questions. Neither action approves anything.
 
 **Team cost** includes all agents, even those cleared from the list. The amount beside `w1`, for example, is that agent’s session cost, which may cover more than one task. It is already part of the team total. `est.` flags incomplete accounting. These are Pi’s usage figures, not a provider bill. Press **4** for the breakdown. Turning off `display.cost` hides both figures and the Cost tab.
 
@@ -493,7 +500,7 @@ By default, delegated path scopes may include `/tmp`, sibling repos, or other ab
 
 Containment checks resolve symlinks in existing parent directories even for new files. A narrower scope cannot use a link to escape a role root. That setting only restricts delegated worker path-scope containment. The main orchestrator session and worker prompt-file containment are unchanged; prompt files must remain inside the project/current cwd.
 
-The orchestrator should pair every `delegate_task` with a `wait_for_agents` call, then `agent_result` per worker, and synthesize a single answer. It should not loop `ping_agents`, should not sleep in bash, and should not run investigation tools itself while workers are active. Pi's `agent_end` event is only a model-loop boundary. Successful idle, wait completion, result readiness, and reuse occur at `agent_settled`; waits therefore stay active between those events. Worker-complete and relay toasts are UI-only hints; the tool loop is the authority. See [`../prompts/orchestrator.md`](../prompts/orchestrator.md).
+The orchestrator should pair every `delegate_task` with a `wait_for_agents` call, then `agent_result` per worker, and synthesize a single answer. It should not loop `ping_agents`, should not sleep in bash, and should not run investigation tools itself while workers are active. Pi's `agent_end` event is only a model-loop boundary. Successful idle, wait completion, result readiness, and reuse occur at `agent_settled`; waits therefore stay active between those events. Worker-complete and escalation toasts are UI-only hints; the tool loop is the authority. A worker with pending decisions cannot be reused even when idle. See [`../prompts/orchestrator.md`](../prompts/orchestrator.md).
 
 ### Orchestrator tool output examples
 

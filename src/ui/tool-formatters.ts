@@ -216,6 +216,7 @@ function appendRelayQuestions(lines: string[], worker: WorkerRuntimeState): void
 		lines.push(`  relayId: ${relay.relayId}`);
 		if (relay.choices?.length) lines.push(`  choices: ${relay.choices.map(sanitizeTerminalText).join(", ")}`);
 		lines.push(`  assumption: ${sanitizeTerminalText(relay.assumption)}`);
+		if (relay.awaitingUser) lines.push("  Awaiting user input. Do not infer consent or repeat the dialog.");
 	}
 }
 
@@ -247,7 +248,12 @@ export function formatWorkerListItem(worker: WorkerRuntimeState): string {
 
 export function formatWorkers(workers: readonly WorkerRuntimeState[]): string {
 	if (workers.length === 0) return "No active or persisted workers.";
-	return workers.map((worker) => `- ${formatWorkerListItem(worker)}`).join("\n");
+	const lines: string[] = [];
+	for (const worker of workers) {
+		lines.push(`- ${formatWorkerListItem(worker)}`);
+		appendRelayQuestions(lines, worker);
+	}
+	return lines.join("\n");
 }
 
 export interface DelegateTaskFormatInput {
@@ -301,7 +307,7 @@ function formatWaitReason(reason: WaitForAgentsFormatInput["reason"]): string {
 }
 
 function appendWaitWorkers(lines: string[], workers: readonly WorkerRuntimeState[]): void {
-	lines.push("", "Workers:", formatWorkers(workers));
+	lines.push("", "Workers:", ...workers.map(worker => `- ${formatWorkerListItem(worker)}`));
 }
 
 function appendWaitRelayGuidance(lines: string[], result: WaitForAgentsFormatInput): void {
@@ -327,7 +333,9 @@ export function formatWaitForAgentsResult(result: WaitForAgentsFormatInput): str
 	}
 
 	const lines: string[] = [`${TOOL_SECTION_LABELS.wait}: ${formatWaitReason(result.reason)}`];
-	if (result.reason === "all_terminal") {
+	if (result.reason === "all_terminal" && result.workers.some(worker => worker.pendingRelayQuestions.length)) {
+		return `Wait: agents settled with pending decisions\nNext: resolve outstanding decisions before treating work as finished. Do not re-prompt a deferred user.\n${formatWorkers(result.workers)}`;
+	} else if (result.reason === "all_terminal") {
 		lines.push(
 			`${TOOL_SECTION_LABELS.status}: ${result.workers.length} agent(s) finished or stopped`,
 			`${TOOL_SECTION_LABELS.nextAction}: read results for ${formatWaitWorkerIds(result.workers)}.`,

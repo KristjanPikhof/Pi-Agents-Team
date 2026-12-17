@@ -77,6 +77,8 @@ test("status line shows routing mode, orchestrator state, and optional rotating 
 		createdAt: Date.now(),
 	}];
 	assert.equal(buildTeamStatusLine(state), "Orchestrator · Working...");
+	state.relayQueue[0]!.awaitingUser = true;
+	assert.equal(buildTeamStatusLine(state, "team", getTeamStatusTip(1)), "Awaiting you · Reply in chat or /team reply");
 });
 
 test("status line and widget use the supplied Theme palette roles", () => {
@@ -269,13 +271,34 @@ test("questions and failures use warning and error theme colors before running r
 	const plain = lines.map(stripAnsi);
 	const rows = plain.filter((line) => /\(w\d+\)/.test(line));
 	assert.deepEqual(rows.map((line) => line.match(/\((w\d+)\)/)?.[1]), ["w9", "w10", "w1"]);
-	assert.ok(lines.some((line) => line.includes("\x1b[38;5;214mNeeds reply")));
+	assert.ok(lines.some((line) => line.includes("\x1b[38;5;214mAwaiting orchestrator")));
 	assert.ok(lines.some((line) => line.includes("\x1b[38;5;214mChoose the cleanup scope")));
 	assert.ok(lines.some((line) => line.includes("\x1b[38;5;196mNeeds recovery")));
 	assert.ok(lines.some((line) => line.includes("\x1b[38;5;196mRPC crashed")));
 	assert.match(rows[1]!, /20s$/, "terminal elapsed time must stop at the last event");
 	assert.doesNotMatch(plain.join("\n"), /Old progress|All agents finished/);
-	assert.match(plain.join("\n"), /1 needs reply.*1 needs recovery.*1 running/);
+	assert.match(plain.join("\n"), /1 decision.*1 needs recovery.*1 running/);
+});
+
+test("human decisions lead the capped roster and mixed idle relays remain actionable at narrow widths", () => {
+	const state = createDefaultTeamState();
+	for (let i = 1; i <= 9; i++) {
+		const workerId = `w${i}`;
+		state.activeWorkers[workerId] = makeWorker({ workerId, status: "idle", finalAnswer: "done",
+			pendingRelayQuestions: [{ relayId: `r${i}`, workerId, taskId: "t1", question: `Routine ${i}?`, assumption: "Wait", urgency: "normal", createdAt: 1 }],
+		});
+	}
+	const pending = state.activeWorkers.w9!.pendingRelayQuestions;
+	pending.push({ ...pending[0]!, relayId: "human", awaitingUser: true, question: "Approve?\n\x1b[2J状態" });
+	for (const width of [22, 36, 100]) {
+		const lines = buildTeamWidgetLines(state, { width, theme: makeFakeTheme(), displayCost: false });
+		const text = lines.map(stripAnsi).join("\n");
+		assert.ok(lines.every(line => visibleWidth(line) <= width));
+		assert.match(text, /10 decisions/);
+		assert.match(text, /\(w9\).*Awaiting you.*\n  Approve\? 状態\nReply in chat or \/team\nAwaiting orchestrator/);
+		assert.doesNotMatch(text, /✓|All agents finished|\x1b|\(w8\)/);
+	}
+	assert.equal(pending[0]!.relayId, "r9");
 });
 
 test("overflow counts distinguish hidden active workers from terminal failures", () => {
@@ -370,11 +393,12 @@ test("widget uses attention order, preserves worker-id order within groups, and 
 
 	const lines = buildTeamWidgetLines(state, { frame: 0, now });
 	const plainLines = lines.map(stripAnsi);
-	assert.match(plainLines.join("\n"), /1 needs reply/);
+	assert.match(plainLines.join("\n"), /1 decision/);
 	const workerRows = plainLines.filter((line) => /^[⠋▸◌✓✗○▶] /.test(line) && / \(w\d+\)/.test(line));
 	assert.deepEqual(workerRows.map((line) => line.match(/ \((w\d+)\)/)?.[1]), ["w4", "w1", "w2"]);
 	assert.ok(!workerRows.some((line) => line.includes("w99")), `old hidden worker should stay filtered; got:\n${plainLines.join("\n")}`);
-	assert.ok(plainLines.some((line) => line.includes("Needs reply")));
+	assert.match(plainLines.join("\n"), /Awaiting orchestrator/);
+	assert.doesNotMatch(plainLines.join("\n"), /Awaiting you|Reply in chat/);
 	assert.ok(plainLines.some((line) => line.includes("Need scope decision?")), `expected relay detail; got:\n${plainLines.join("\n")}`);
 	assert.ok(!plainLines.some((line) => line.includes("└ needs_reply:")), `expected no raw attention key; got:\n${plainLines.join("\n")}`);
 });

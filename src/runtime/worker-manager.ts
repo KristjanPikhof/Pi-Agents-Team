@@ -48,6 +48,12 @@ const UNREACHABLE_TERMINAL_STATUSES: ReadonlySet<WorkerStatus> = new Set<WorkerS
 	"exited",
 ]);
 
+export function rejectPendingDecisionReuse(worker: WorkerRuntimeState): void {
+	if (worker.pendingRelayQuestions.length) {
+		throw new Error(`Cannot reuse worker ${worker.workerId}: answer pending decisions first or delegate fresh.`);
+	}
+}
+
 export interface LaunchWorkerOptions {
 	workerId: string;
 	profileName: string;
@@ -113,7 +119,7 @@ export interface WorkerActivityEvent {
 	command?: string;
 	outputSnippet?: string;
 	hiddenLineCount?: number;
-	sourceEvent: NormalizedWorkerEvent["type"] | "worker_text_flush";
+	sourceEvent: NormalizedWorkerEvent["type"] | "worker_text_flush" | "relay_answered";
 	toolCallId?: string;
 	durationMs?: number;
 	finalSummaryFields?: {
@@ -765,6 +771,7 @@ export class WorkerManager {
 				`Worker ${workerId} cannot be reused (status=${record.state.status}). Only idle and waiting_followup workers retain a live RPC session.`,
 			);
 		}
+		rejectPendingDecisionReuse(record.state);
 		record.usageRevision++;
 		record.verification = undefined;
 		record.state.currentTask = structuredClone(task);
@@ -824,9 +831,10 @@ export class WorkerManager {
 		return !!record && !record.closing && record.planPromptGeneration === record.promptGeneration;
 	}
 
-	async promptWorker(workerId: string, message: string, signal?: AbortSignal, planPrompt = false): Promise<void> {
+	async promptWorker(workerId: string, message: string, signal?: AbortSignal, planPrompt = false, relayId?: string): Promise<void> {
 		if (signal?.aborted) throw signal.reason;
 		const record = this.requireMessageableWorker(workerId);
+		if (relayId !== undefined) this.requirePendingRelay(record, relayId);
 		const wasAwaitingSettlement = record.awaitingSettlement;
 		if (!wasAwaitingSettlement) {
 			this.flushPendingText(record);
@@ -840,7 +848,8 @@ export class WorkerManager {
 			// Bind before emitting running: settlement listeners can wake this task again before the scheduler runs.
 			if (planPrompt) record.planPromptGeneration = record.promptGeneration;
 			record.usageRevision++;
-			record.relayReferences.clear();
+			// Targeted wakes continue the decision set, including already answered siblings.
+			if (relayId === undefined) record.relayReferences.clear();
 			record.finalAnswerStreamOpen = false;
 			record.finalAnswerMarkerCarry = "";
 			record.assistantFailure = undefined;
@@ -917,10 +926,29 @@ export class WorkerManager {
 		record.relayReferences = references;
 	}
 
-	acknowledgeRelay(workerId: string, relayId: string): WorkerRuntimeState {
-		const { state } = this.requireWorker(workerId);
+	private requirePendingRelay(record: WorkerRuntimeRecord, relayId: string) {
+		const relay = record.state.pendingRelayQuestions.find(q => q.relayId === relayId);
+		if (!relay) throw new Error(`Unknown or stale relay for ${record.workerId}.`);
+		return relay;
+	}
+
+	requestUserDecision(workerId: string, relayId: string): WorkerRuntimeState {
+		const record = this.requireMessageableWorker(workerId);
+		this.requirePendingRelay(record, relayId).awaitingUser = true;
+		return this.snapshot(workerId)!.state;
+	}
+
+	acknowledgeRelay(workerId: string, relayId: string, answeredBy: "orchestrator" | "user"): WorkerRuntimeState {
+		const record = this.requireWorker(workerId);
+		const { state } = record;
 		state.pendingRelayQuestions = state.pendingRelayQuestions.filter(q => q.relayId !== relayId);
 		if (state.lastSummary) state.lastSummary.relayQuestionCount = state.pendingRelayQuestions.length;
+		const ts = Date.now();
+		this.appendActivity(record, {
+			id: this.nextActivityId(record, "relay_answered", ts), ts, updatedAt: ts,
+			actionKind: "status", status: "info", sourceEvent: "relay_answered",
+			label: "Decision", summary: `Answered by ${answeredBy} · ${relayId}`,
+		});
 		return this.snapshot(workerId)!.state;
 	}
 
@@ -1030,12 +1058,13 @@ export class WorkerManager {
 		}
 		verifySelectedModel(state, launchSnapshot.model);
 		// Recheck synchronously at the point of use, after other pending reads or wakes.
-		return () => {
+		return (relayId?: string) => {
 			if (signal?.aborted || state.isStreaming !== false || this.workers.get(workerId) !== record
 				|| record.closing || record.awaitingSettlement || !REUSABLE_STATUSES.has(record.state.status)
 				|| record.promptGeneration !== promptGeneration || record.state.currentTask?.taskId !== taskId) {
 				throw new Error("Worker changed during model verification. No prompt was sent.");
 			}
+			if (relayId !== undefined) this.requirePendingRelay(record, relayId);
 		};
 	}
 
