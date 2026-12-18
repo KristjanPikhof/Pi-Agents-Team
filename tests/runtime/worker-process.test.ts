@@ -537,7 +537,7 @@ test("voluntary disposal shares one EOF shutdown and lets slow cleanup finish", 
 });
 
 for (const resistant of [false, true]) {
-	test(`${process.platform} early EOF wrapper exit ${resistant ? "reaps a resistant child" : "preserves child cleanup grace"}`, { timeout: 12_000 }, async () => {
+	test(`${process.platform} early EOF wrapper exit ${resistant ? "reaps a resistant child" : "preserves child cleanup grace"}`, { timeout: 12_000 }, async t => {
 		const child = `
 			process.on('SIGTERM', () => {});
 			process.stdin.on('end', () => {
@@ -546,17 +546,24 @@ for (const resistant of [false, true]) {
 				else setTimeout(() => console.log('cleanup-complete'), 400);
 			});
 			process.stdin.resume();
-			console.log(process.pid);`;
+			// Write the PID as plain text: console.log(number) can add ANSI colors.
+			process.stdout.write(String(process.pid) + '\\n');`;
 		const wrapper = `
 			require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: ['pipe', 'inherit', 'inherit'] });
 			process.stdin.on('end', () => process.exit(0));
 			process.stdin.resume();`;
-		const handle = spawnWorkerProcess({ cwd: process.cwd(), command: process.execPath, baseArgs: ["-e", wrapper] });
+		const handle = spawnWorkerProcess({
+			cwd: process.cwd(), command: process.execPath, baseArgs: ["-e", wrapper],
+			// Exercise the colored terminal environment even when CI pipes output.
+			env: { ...process.env, FORCE_COLOR: "1" },
+		});
+		// A failed readiness check must not leave the wrapper waiting for stdin forever.
+		t.after(() => handle.dispose("SIGTERM"));
 		let output = "";
 		handle.transport.stdout.on("data", chunk => { output += chunk; });
-		await once(handle.transport.stdout, "data");
+		await once(handle.transport.stdout, "data", { signal: AbortSignal.timeout(5_000) });
 		const pid = Number(output.trim());
-		assert.ok(Number.isInteger(pid) && pid > 0);
+		assert.ok(Number.isInteger(pid) && pid > 0, "expected the child PID before closing wrapper stdin");
 		const ended = once(handle.transport.stdout, "end", { signal: AbortSignal.timeout(8_000) });
 		const start = performance.now();
 		const exit = await handle.dispose();
