@@ -7,7 +7,7 @@ import { isolatedPiEnv } from "./isolated-pi-env";
 import { RpcClient } from "../../src/runtime/rpc-client";
 import { spawnWorkerProcess } from "../../src/runtime/worker-process";
 
-const endpoints = [["minimum", "1.1.0"], ["target", "1.10.0"]] as const;
+const endpoints = [["minimum", "1.1.0"], ["target", "1.11.0"]] as const;
 
 async function provision(root: string, fixture: string, version: string) {
 	const dir = join(root, version);
