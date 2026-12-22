@@ -31,20 +31,20 @@ test("package manifest exposes only the compiled extension and dist-contained as
 	});
 	assert.deepEqual(packageJson.pi?.extensions, ["./dist/extensions/index.js"]);
 	assert.deepEqual(packageJson.pi?.prompts, [], "internal worker prompts must not be exposed as Pi prompt resources");
-	assert.deepEqual(packageJson.files, ["dist", "README.md", "CHANGELOG.md", "LICENSE"]);
+	assert.deepEqual(packageJson.files, ["dist", "docs", "!docs/pi-1.10-review.md", "README.md", "CHANGELOG.md", "LICENSE"]);
 	assert.ok(!packageJson.files?.includes("src"), "TypeScript sources must not be published");
 	assert.ok(!packageJson.files?.includes("extensions"), "source extension entries must not be published");
 	assert.ok(!packageJson.files?.includes("prompts"), "worker prompts ship under dist only");
 	assert.ok(!packageJson.files?.includes("profiles"), "worker profiles ship under dist only");
 });
 
-test("package manifest pins development checks to Pi 1.10.0", () => {
+test("package manifest pins development checks to Pi 1.11.0", () => {
 	const testedPiVersions = {
 		ai: packageJson.devDependencies?.["@earendil-works/pi-ai"],
 		codingAgent: packageJson.devDependencies?.["@earendil-works/pi-coding-agent"],
 		tui: packageJson.devDependencies?.["@earendil-works/pi-tui"],
 	};
-	assert.deepEqual(testedPiVersions, { ai: "1.10.0", codingAgent: "1.10.0", tui: "1.10.0" });
+	assert.deepEqual(testedPiVersions, { ai: "1.11.0", codingAgent: "1.11.0", tui: "1.11.0" });
 	assert.deepEqual(
 		{
 			ai: packageLock.packages?.[""]?.devDependencies?.["@earendil-works/pi-ai"],

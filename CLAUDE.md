@@ -29,6 +29,7 @@ Single test: `npx tsx --test tests/runtime/worker-manager.test.ts`; avoid `npm t
 | `src/runtime/` | RPC launch/process, JSONL events, `WorkerManager`, final-answer extraction, buffers |
 | `src/ui/` | overlay, widget, dashboard text, copy payloads, terminal sanitizing, width-safe formatting |
 | `src/commands/`, `src/comms/`, `src/prompts/`, `src/profiles/`, `src/project-config/`, `src/safety/` | focused subsystems |
+| `docs/README.md`, `docs/setup.md`, `docs/troubleshooting.md` | user/agent doc index, install/local setup, quick troubleshooting |
 | `docs/architecture.md`, `docs/operations.md`, `docs/profiles.md`, `docs/prompting.md` | deep refs |
 
 `profiles/*.md` and `prompts/agents/*.md` are parity-tested; rename/update together. For installed consumers, both the package export and `pi.extensions` target `./dist/extensions/index.js`; the package export exposes declarations at `./dist/extensions/index.d.ts`. `scripts/build-publish.mjs` rebuilds ignored `dist/` and copies `prompts/` and `profiles/` into it. Do not commit generated output.

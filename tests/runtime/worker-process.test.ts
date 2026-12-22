@@ -320,11 +320,11 @@ test("probe and worker preserve spaced command, entrypoint and argument paths", 
 	try {
 		await writeFile(command, windows ? '@echo off\r\n"%MATRIX_NODE%" %*\r\n' : '#!/bin/sh\nexec "$MATRIX_NODE" "$@"\n', { mode: 0o755 });
 		await writeFile(script, `const args = process.argv.slice(2);
-			console.log(args.length === 1 && args[0] === "--version" ? "1.10.0" : JSON.stringify(args));`);
+			console.log(args.length === 1 && args[0] === "--version" ? "1.11.0" : JSON.stringify(args));`);
 		const options = { cwd, command, baseArgs: [script, "--mode", "rpc", "--no-session"],
 			env: { ...isolatedPiEnv(cwd), MATRIX_NODE: process.execPath } };
 		const probe = await probeWorkerPiVersion(options);
-		assert.equal(probe.workerVersion, "1.10.0", probe.message);
+		assert.equal(probe.workerVersion, "1.11.0", probe.message);
 		const handle = spawnWorkerProcess({ ...options, systemPromptPath: prompt });
 		try {
 			let output = "";

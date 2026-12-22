@@ -70,7 +70,7 @@ export async function smoke() {
 		throw new ProofFailure("Require POSIX, absolute PI_AGENT_TEAM_SMOKE_PI_COMMAND and PI_AGENT_TEAM_SMOKE_MODEL=provider/id");
 	}
 	const version = await probeWorkerPiVersion({ command, cwd: process.cwd() });
-	if (!version.supported || version.workerVersion !== "1.10.0") throw new ProofFailure("Expected Pi CLI 1.10.0");
+	if (!version.supported || version.workerVersion !== "1.11.0") throw new ProofFailure("Expected Pi CLI 1.11.0");
 	const cli = createHash("sha256").update(realpathSync(command)).digest("hex").slice(0, 12);
 	const pids: (number | undefined)[] = [];
 	const manager = new WorkerManager(options => {

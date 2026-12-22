@@ -59,7 +59,7 @@ test("offline CLI binds smoke markers to their own provider and turn without exp
 			});
 			const output = result.stdout + result.stderr;
 			assert.equal(result.status, mode === "valid" ? 0 : 1, output);
-			assert.match(output, /1\.10\.0.*fixture\/offline.*one RPC worker.*group gone/);
+			assert.match(output, /1\.11\.0.*fixture\/offline.*one RPC worker.*group gone/);
 			assert.match(output, mode === "valid" ? /settled idle/ : mode === "split" ? /provider\/model/ : /stale final result/);
 			assert.doesNotMatch(output, /private-path|private-output|smoke-[a-f0-9]{8}/);
 		});

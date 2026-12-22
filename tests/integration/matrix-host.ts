@@ -69,7 +69,7 @@ async function exercisePair() {
 			assert.deepEqual(result.active.sort(), [...tools].sort());
 			assert.deepEqual(result.registered.sort(), [...tools].sort());
 			if (tools.length) assert.deepEqual(result.callable.sort(), [...tools].sort());
-			assert.equal(result.pendingSupported, worker === "1.10.0");
+			assert.equal(result.pendingSupported, worker === "1.11.0");
 			// No prompt means no settlement: close the RPC stream, not an idle worker.
 			record.handle.transport.stdin.end();
 			const exit = await Promise.race([

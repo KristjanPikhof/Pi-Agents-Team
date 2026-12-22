@@ -2,7 +2,7 @@
 import { createInterface } from "node:readline";
 
 if (process.argv.includes("--version")) {
-	console.log("1.10.0");
+	console.log("1.11.0");
 	process.exit(0);
 }
 const emit = event => console.log(JSON.stringify(event));
