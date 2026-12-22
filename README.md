@@ -4,6 +4,10 @@ Give Pi a task in chat. Your main session (the **orchestrator**) assigns work to
 
 [Start a task](#start-a-task) · [Answer a question](#who-answers-worker-questions) · [Commands](#operator-commands) · [Changelog](CHANGELOG.md)
 
+<p align="center">
+  <img height="900" alt="Screenshot 2026-12-22 at 19 48 58" src="https://github.com/user-attachments/assets/a4c2d68a-e075-4be2-a381-cb1e26a7f6db" />
+</p>
+
 ## Install
 
 You need [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) `>=1.1.0` (tested with `1.10.0`), Node `>=22.19.0` and Git.
@@ -63,10 +67,6 @@ Open `/team` and use **↑↓** to choose a task. Questions and errors come firs
 | **4 · Cost** | Pi's estimated worker usage. The selected agent's cost is already included in the total. |
 
 Outside Console, **r** refreshes worker state. Press **?** for shortcuts or **q** to close the dashboard without stopping the team. **p** removes all idle and stopped agents. If this could discard questions, reviews or checks, read the warning before confirming with **P**.
-
-<p align="center">
-  <img width="auto" height="900" alt="Pi Agents Team dashboard" src="https://github.com/user-attachments/assets/5dd744c3-3fef-4c9c-9e1a-29443f0570bb" />
-</p>
 
 ## Operator commands
 
