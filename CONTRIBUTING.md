@@ -4,7 +4,7 @@ Start with [local setup](#local-setup). Before changing how workers start, stop 
 
 ## Local setup
 
-Use Node `>=22.19.0`. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`. npm and `package-lock.json` are the only supported dependency and lock workflow; do not add or regenerate a Bun lock.
+Use Node `>=22.19.0`. Development validation uses exactly Pi `1.11.0`. The supported host and worker minimum is Pi `1.1.0`. npm and `package-lock.json` are the only supported dependency and lock workflow; do not add or regenerate a Bun lock.
 
 ```bash
 git clone git@github.com:KristjanPikhof/Pi-Agents-Team.git

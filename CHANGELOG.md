@@ -1,5 +1,12 @@
 # Pi Agents Team changelog
 
+## 2026.12.23
+
+- Validated against Pi `1.11.0` (minimum supported host and worker version remains `1.1.0`).
+- Rewrote `README.md` as a short quick-start and guide index, added `docs/README.md`, `docs/setup.md`, and `docs/troubleshooting.md`, and shipped user guides inside the npm package.
+- Checked for open decisions on settled workers before reporting completion.
+- Fixed worker process cleanup test handling in colored terminals.
+
 ## 2026.12.17
 
 ### Starting a task

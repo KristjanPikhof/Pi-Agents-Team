@@ -1,8 +1,10 @@
 # Operations guide
 
+See the [docs index](./README.md) for a task-by-task map, [Setup](./setup.md) for install and local checkout instructions, and [Troubleshooting](./troubleshooting.md) for quick symptom lookup.
+
 ## Quick start
 
-You need Node `>=22.19.0` and Git. Development validation uses exactly Pi `1.10.0`. The supported host and worker minimum is Pi `1.1.0`.
+You need Node `>=22.19.0` and Git. Development validation uses exactly Pi `1.11.0`. The supported host and worker minimum is Pi `1.1.0`.
 
 1. Run `pi install npm:pi-agents-team` in your terminal, then start a new Pi session.
 2. Open `/team` and press `n`. Type a goal, such as `Explain how login works without changing any files`.
@@ -20,9 +22,9 @@ You need Node `>=22.19.0` and Git. Development validation uses exactly Pi `1.10.
 
 **Large-session warning:** Older multi-gigabyte sessions may be unsafe to resume. Start a new session or [migrate the log offline](#manage-persisted-session-growth) while Pi is stopped.
 
-## Pi 1.10.0 upgrade
+## Pi 1.11.0 upgrade
 
-Install with `pi install npm:pi-agents-team`. On Pi 1.10.0, use `pi update --extensions` to refresh configured packages. Check `pi list`, restart Pi and open `/team`. See the [compatibility matrix and recovery steps](pi-compatibility.md) if commands are missing or worker probes fail.
+Install with `pi install npm:pi-agents-team`. On Pi 1.10+, use `pi update --extensions` to refresh configured packages. Check `pi list`, restart Pi and open `/team`. See the [compatibility matrix and recovery steps](pi-compatibility.md) if commands are missing or worker probes fail.
 
 - Upgrade the host and any custom worker command to Pi `>=1.1.0`, then restart Pi.
 - Pi now defaults to fullscreen. `/team` uses the same overlay; select `tuiMode: "regular"` in Pi settings if you want terminal scrollback.
@@ -690,7 +692,7 @@ These POSIX source checks send billable requests. First run `npx tsx --test test
 ```bash
 export PI_AGENT_TEAM_SMOKE_PI_COMMAND="$PWD/node_modules/.bin/pi"
 export PI_AGENT_TEAM_SMOKE_MODEL='provider/model-id' # replace with approved public ID
-"$PI_AGENT_TEAM_SMOKE_PI_COMMAND" --version  # require 1.10.0
+"$PI_AGENT_TEAM_SMOKE_PI_COMMAND" --version  # require 1.11.0
 npm run smoke:runtime
 # Stop on failure. Check remaining spend before continuing.
 npm run smoke:team
@@ -700,7 +702,7 @@ Expect one RPC worker per script. Runtime requests one marker; team requests two
 
 ## Local verification commands
 
-Use the [compatibility runner](../CONTRIBUTING.md#compatibility-runner-no-push-required) for the POSIX matrix: both offline package consumers and all four host/worker combinations of 1.1.0 and 1.10.0. Bootstrap and dependency audit require registry access.
+Use the [compatibility runner](../CONTRIBUTING.md#compatibility-runner-no-push-required) for the POSIX matrix: both offline package consumers and all four host/worker combinations of 1.1.0 and 1.11.0. Bootstrap and dependency audit require registry access.
 
 **Known Windows failures:** [CI run 50094722128](https://github.com/KristjanPikhof/Pi-Agents-Team/actions/runs/50094722128) passed on Ubuntu. On Windows, Node `22.19.0` and `24.x` each failed 31 tests, including worktrees, package loading and process cleanup.
 
@@ -717,7 +719,7 @@ npm run build
 pi -e ./dist/extensions/index.js
 ```
 
-[Prime both fixture caches](../CONTRIBUTING.md#local-setup) first. Check the published package contract by packing, installing offline, and importing in clean Pi `1.1.0` and `1.10.0` consumers:
+[Prime both fixture caches](../CONTRIBUTING.md#local-setup) first. Check the published package contract by packing, installing offline, and importing in clean Pi `1.1.0` and `1.11.0` consumers:
 
 ```bash
 npx tsx --test tests/package-manifest.test.ts tests/package-publish.test.ts

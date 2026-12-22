@@ -1,6 +1,6 @@
 # Pi compatibility review
 
-Use [Pi `1.10.0`](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/CHANGELOG.md) for development. The minimum host and worker version is `1.1.0`. You need Node `>=22.19.0`. Both test fixtures use TypeBox `1.3.27`.
+Use [Pi `1.11.0`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/CHANGELOG.md) for development. The minimum host and worker version is `1.1.0`. You need Node `>=22.19.0`. Both test fixtures use TypeBox `1.3.27`.
 
 **Native Windows has known test failures.** See the [platform results](#offline-interoperability-checks) before relying on worktrees or worker cleanup.
 
@@ -8,7 +8,7 @@ Use [Pi `1.10.0`](https://github.com/earendil-works/pi/blob/v1.10.0/packages/cod
 |---|---|
 | Below `1.1.0` | Unsupported host; worker preflight rejects old, missing or malformed versions before RPC launch. |
 | `1.1.0` | Minimum host and worker. Offline consumer with exact siblings including `chord` imports the native ESM tarball and registers seven commands. |
-| `1.10.0` | Development pins for `pi-ai`, `pi-coding-agent` and `pi-tui`. Same installed-package checks with `pi-schema` instead of `chord`, plus source typecheck, tests and build. |
+| `1.11.0` | Development pins for `pi-ai`, `pi-coding-agent` and `pi-tui`. Same installed-package checks with `pi-schema` instead of `chord`, plus source typecheck, tests and build. |
 | Other supported versions | No upper bound or exact match requirement. Different supported host and worker versions warn once per session. Not every pairing has been exercised. |
 
 Both fixtures run their installed CLI and check `get_commands` against `dist/extensions/index.js`, not the source shim. They don't call a paid model.
@@ -44,7 +44,7 @@ After [installing both fixtures](../CONTRIBUTING.md#local-setup), keep their `no
 ## Install and recover
 
 1. Check `pi --version` and run the configured worker command with its CLI prefix and `--version` instead of RPC flags. Update both if necessary. Prefer the target release.
-2. Install the published package with `pi install npm:pi-agents-team` (add `-l` for project scope). On Pi 1.10.0, refresh installed extensions with `pi update --extensions`. Restart Pi and open `/team` interactively.
+2. Install the published package with `pi install npm:pi-agents-team` (add `-l` for project scope). On Pi 1.10+, refresh installed extensions with `pi update --extensions`. Restart Pi and open `/team` interactively.
 3. If commands are missing, check `pi list`, project trust and package activation. Retry installation after restoring registry access. For a regression, reinstall a known-good published version with `pi install npm:pi-agents-team@<version>` in the same scope, then restart. For failed worker probes, fix `PATH` or `rpc.command` and retry.
 4. Restoring a session recovers compact summaries, not live processes. Relaunch detached workers. For oversized legacy sessions, start a new session and preserve the original for offline recovery. See [operations](operations.md#manage-persisted-session-growth).
 

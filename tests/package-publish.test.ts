@@ -216,27 +216,35 @@ test("the package publish timeout covers every subprocess budget and filesystem 
 	);
 });
 
-test("package docs distinguish the Pi 1.10.0 target from the 1.1.0 minimum", async () => {
-	const [readme, contributing, operations, architecture, compatibility, changelog] = await Promise.all(
-		["README.md", "CONTRIBUTING.md", "docs/operations.md", "docs/architecture.md", "docs/pi-compatibility.md", "CHANGELOG.md"].map((path) =>
-			readFile(join(projectRoot, path), "utf8"),
-		),
+test("package docs distinguish the Pi 1.11.0 target from the 1.1.0 minimum", async () => {
+	const [readme, setup, troubleshooting, docsIndex, contributing, operations, architecture, compatibility, changelog] = await Promise.all(
+		[
+			"README.md",
+			"docs/setup.md",
+			"docs/troubleshooting.md",
+			"docs/README.md",
+			"CONTRIBUTING.md",
+			"docs/operations.md",
+			"docs/architecture.md",
+			"docs/pi-compatibility.md",
+			"CHANGELOG.md",
+		].map((path) => readFile(join(projectRoot, path), "utf8")),
 	);
-	const combinedDocumentation = [readme, contributing, operations, architecture, compatibility, changelog].join("\n");
+	const combinedDocumentation = [readme, setup, troubleshooting, docsIndex, contributing, operations, architecture, compatibility, changelog].join("\n");
 	assert.doesNotMatch(combinedDocumentation, /\b2026\.10\.8\b/);
 	for (const notes of [compatibility, changelog]) {
-		assert.match(notes, /\b1\.10\.0\b/);
+		assert.match(notes, /\b1\.11\.0\b/);
 		assert.match(notes, /\b1\.1\.0\b/);
 	}
 
 	assert.doesNotMatch(combinedDocumentation, /\b0\.80\.7\b/);
 	assert.doesNotMatch(combinedDocumentation, /pi -e \.\/extensions\/index\.ts -p ["']\/team["']/);
 	assert.doesNotMatch(combinedDocumentation, /That smoke command exercises the shipped package entrypoint/);
-	assert.match(readme, /`>=1\.1\.0` \(tested with `1\.10\.0`\)/);
-	assert.match(readme, /This checks the source path only; it does not validate the compiled or published package entrypoint\./);
+	assert.match(readme, /`>=1\.1\.0` \(tested with `1\.11\.0`\)/);
+	assert.match(setup, /This checks the source path only; it does not validate the compiled or published package entrypoint\./);
 	assert.match(
 		contributing,
-		/Development validation uses exactly Pi `1\.10\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\.[\s\S]*Do not use `-p "\/team"` as an overlay check/,
+		/Development validation uses exactly Pi `1\.11\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\.[\s\S]*Do not use `-p "\/team"` as an overlay check/,
 	);
 	assert.match(
 		operations,
@@ -244,15 +252,15 @@ test("package docs distinguish the Pi 1.10.0 target from the 1.1.0 minimum", asy
 	);
 	assert.match(
 		operations,
-		/Development validation uses exactly Pi `1\.10\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
+		/Development validation uses exactly Pi `1\.11\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
 	);
 	assert.match(
 		architecture,
-		/Repository development dependencies and validation use exactly Pi `1\.10\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
+		/Repository development dependencies and validation use exactly Pi `1\.11\.0`\. The supported host and worker minimum is Pi `1\.1\.0`\./,
 	);
 });
 
-for (const [fixture, version] of [["minimum-consumer", "1.1.0"], ["target-consumer", "1.10.0"]] as const) {
+for (const [fixture, version] of [["minimum-consumer", "1.1.0"], ["target-consumer", "1.11.0"]] as const) {
 	test(`clean publish artifact loads offline with Pi ${version}`, { timeout: PACKAGE_TEST_TIMEOUT_MS }, () =>
 		verifyConsumer(fixture, version));
 }
@@ -269,7 +277,7 @@ async function verifyConsumer(fixture: string, version: string) {
 		for (const file of ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "tsconfig.json", "tsconfig.publish.json"]) {
 			await cp(join(projectRoot, file), join(cleanSource, file));
 		}
-		for (const directory of ["extensions", "src", "prompts", "profiles", "scripts"]) {
+		for (const directory of ["extensions", "src", "prompts", "profiles", "scripts", "docs"]) {
 			await cp(join(projectRoot, directory), join(cleanSource, directory), { recursive: true });
 		}
 		await symlink(join(projectRoot, "node_modules"), join(cleanSource, "node_modules"), "junction");
@@ -304,6 +312,14 @@ async function verifyConsumer(fixture: string, version: string) {
 		assert.deepEqual(commands.sort(), EXPECTED_EXTENSION_COMMANDS);
 		for (const [, target] of readme.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
 			if (!target.startsWith("https://")) assert.ok(existsSync(join(installedPackage, target)), `Missing README target: ${target}`);
+		}
+		assert.equal(existsSync(join(installedPackage, "docs", "README.md")), true);
+		assert.equal(existsSync(join(installedPackage, "docs", "setup.md")), true);
+		assert.equal(existsSync(join(installedPackage, "docs", "troubleshooting.md")), true);
+		assert.equal(existsSync(join(installedPackage, "docs", "pi-1.10-review.md")), false, "internal review notes must not leak into the package");
+		const docsIndex = await readFile(join(installedPackage, "docs", "README.md"), "utf8");
+		for (const [, target] of docsIndex.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+			if (!target.startsWith("https://")) assert.ok(existsSync(join(installedPackage, "docs", target)), `Missing docs/README.md target: ${target}`);
 		}
 		assert.equal(existsSync(join(installedPackage, "src")), false, "source must not leak into the package");
 		const installedManifest = JSON.parse(await readFile(join(installedPackage, "package.json"), "utf8")) as {
