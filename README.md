@@ -1,6 +1,6 @@
-# Pi Agents Team
+# Pi-Agents-Team
 
-Turn one [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) session into a multi-agent team. Your main session (the **orchestrator**) delegates work to background RPC workers, handles routine questions, and brings back compact summaries and final answers rather than raw transcripts.
+**Pi-Agents-Team** turns one [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) session into a multi-agent team. Your main session (the **orchestrator**) delegates work to background agents, handles routine questions, and brings you the results without making you read everyone's homework.
 
 ## Try your first task
 
@@ -17,11 +17,18 @@ No configuration file is required. In chat, try a read-only task:
 Find where login is handled and explain how the tests cover it. Don't edit any files.
 ```
 
-Pi handles small questions itself and delegates larger work to background agents. Open `/team` to watch live progress, inspect activity, or press **n** to choose an agent and editable paths yourself. If `/team` doesn't load or a worker fails to start, check [troubleshooting](./docs/troubleshooting.md).
+
+Ask **Pi-Agents-Team** what 2 + 2 is and it'll tell you. Ask it to build a calculator and suddenly you've got two librarians researching Windows XP.
+
+For bigger tasks, Pi-Agents-Team delegates work to background agents. Open `/team` to watch them work, inspect their activity, or press **n** to micromanage them yourself by choosing an agent and which files it can edit.
+
+If `/team` doesn't load or an agent calls in sick, check [troubleshooting](./docs/troubleshooting.md).
 
 <p align="center">
-  <img height="900" alt="Pi Agents Team /team dashboard" src="https://github.com/user-attachments/assets/a4c2d68a-e075-4be2-a381-cb1e26a7f6db" />
+  <img height="900" alt="Pi-Agents-Team /team dashboard" src="https://github.com/user-attachments/assets/a4c2d68a-e075-4be2-a381-cb1e26a7f6db" />
 </p>
+
+**P.S.** In case you were wondering whether we really needed three AI agents to build a Windows XP calculator… probably not. But here's [Rusty Calculator](https://github.com/KristjanPikhof/Rusty-Calculator).
 
 ## Working with the team
 
